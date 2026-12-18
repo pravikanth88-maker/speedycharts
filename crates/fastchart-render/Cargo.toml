@@ -1,0 +1,14 @@
+[package]
+name = "fastchart-render"
+description = "wgpu rendering for fastchart: pipelines, WGSL shaders, frame structure"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+wgpu.workspace = true
+bytemuck.workspace = true
+log.workspace = true

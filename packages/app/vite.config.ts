@@ -1,0 +1,58 @@
+import react from "@vitejs/plugin-react";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { defineConfig, type Plugin } from "vite";
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+/** Dev-only endpoint the ?bench=1 page posts its results to; writes bench/results/*.json. */
+function benchResults(): Plugin {
+  return {
+    name: "fastchart-bench-results",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use("/__bench", (req, res) => {
+        if (req.method !== "POST") {
+          res.statusCode = 405;
+          res.end();
+          return;
+        }
+        let body = "";
+        req.on("data", (c: Buffer) => (body += c.toString("utf8")));
+        req.on("end", () => {
+          try {
+            JSON.parse(body); // only valid JSON is written
+            const dir = join(repoRoot, "bench", "results");
+            mkdirSync(dir, { recursive: true });
+            const file = join(dir, `m0-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
+            writeFileSync(file, body);
+            res.setHeader("content-type", "application/json");
+            res.end(JSON.stringify({ file: relative(repoRoot, file).replaceAll("\\", "/") }));
+          } catch {
+            res.statusCode = 400;
+            res.end();
+          }
+        });
+      });
+    },
+  };
+}
+
+// Cross-origin isolation enables SharedArrayBuffer, used for the shared input block.
+// Without these headers the chart still works, falling back to per-frame input messages.
+const isolation = {
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Embedder-Policy": "require-corp",
+};
+
+export default defineConfig({
+  plugins: [react(), benchResults()],
+  server: { port: 5173, strictPort: true, headers: isolation },
+  preview: { port: 4173, strictPort: true, headers: isolation },
+  worker: { format: "es" },
+  optimizeDeps: { exclude: ["@fastchart/chart"] },
+  build: { target: "es2022" },
+  // Tauri expects a fixed port in dev and serves the built files from dist/.
+  clearScreen: false,
+});

@@ -2,7 +2,7 @@
 
 A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rendering, React for the UI, and pluggable market data sources.
 
-> **Status: design stage.** No usable code yet. The architecture and roadmap are open for feedback.
+> **Status: M0 (foundation).** The render spike runs: a WASM engine drawing with WebGPU or WebGL2, either in a Web Worker or on the main thread, with a debug overlay. There are no charts yet. The architecture and roadmap are open for feedback.
 
 ## Why
 
@@ -45,6 +45,25 @@ These are goals, not measurements. Benchmarks will be published in `bench/RESULT
 - [Roadmap](docs/ROADMAP.md): milestones with acceptance criteria.
 - [Research](docs/RESEARCH.md): user problems, similar projects, and what we learned from them.
 - [Contributing](CONTRIBUTING.md)
+
+## Run it locally
+
+You need Rust (stable, with the `wasm32-unknown-unknown` target), Node 22+, pnpm, and `wasm-bindgen-cli` at the version pinned in `Cargo.toml`:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+pnpm install
+```
+
+| Command | What it does |
+|---|---|
+| `pnpm dev` | Build the WASM engine (debug) and start the web app at http://localhost:5173 |
+| `pnpm desktop` | The same app in the Tauri desktop window |
+| `pnpm build` | Release WASM + production web build |
+| `cargo test --workspace` | Rust tests |
+
+Open http://localhost:5173/?bench=1, or start the desktop app with the environment variable `FASTCHART_BENCH=1`, to run the M0 frame-pacing bench. Results are saved to `bench/results/`.
 
 ## Tech
 

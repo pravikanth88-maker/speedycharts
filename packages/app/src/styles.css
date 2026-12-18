@@ -1,0 +1,47 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  background: #111318;
+  color: #d8dce4;
+}
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; }
+
+.app { display: flex; flex-direction: column; height: 100%; }
+.toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 16px;
+  padding: 8px 12px; border-bottom: 1px solid #262a33; background: #161920;
+}
+.toolbar label { display: flex; align-items: center; gap: 6px; }
+.toolbar select { background: #1d212a; color: inherit; border: 1px solid #323744; border-radius: 4px; padding: 3px 6px; }
+
+.stage { position: relative; flex: 1; min-height: 0; }
+.chart { position: absolute; inset: 0; }
+
+.overlay {
+  position: absolute; top: 10px; right: 10px; width: 300px;
+  padding: 10px 12px; border-radius: 6px;
+  background: rgb(16 18 23 / 0.88); border: 1px solid #2b303b;
+  font-variant-numeric: tabular-nums; pointer-events: none;
+}
+.overlay .row { display: flex; justify-content: space-between; gap: 12px; padding: 1px 0; }
+.overlay .row span { color: #8a91a0; }
+.overlay .row b { font-weight: 500; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; }
+.overlay hr { border: 0; border-top: 1px solid #2b303b; margin: 6px 0; }
+.overlay .warn { color: #f0b429; }
+.overlay .error { color: #ff6b6b; margin-top: 4px; white-space: pre-wrap; }
+.spark { display: block; margin-top: 6px; }
+.spark polyline { fill: none; stroke: #4fc3f7; stroke-width: 1.5; }
+.spark .budget { stroke: #3a4050; stroke-dasharray: 3 3; }
+.muted { color: #8a91a0; }
+.small { font-size: 11px; }
+
+.bench {
+  position: absolute; left: 10px; right: 10px; bottom: 10px;
+  border-collapse: collapse; background: rgb(16 18 23 / 0.9); font-variant-numeric: tabular-nums;
+}
+.bench th, .bench td { padding: 3px 8px; border-bottom: 1px solid #262a33; text-align: right; white-space: nowrap; }
+.bench th:nth-child(-n+4), .bench td:nth-child(-n+4) { text-align: left; }
+.bench td:nth-child(4) { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.bench tr.fail td { color: #ff6b6b; }

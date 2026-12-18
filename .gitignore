@@ -31,3 +31,9 @@ bench/out/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Generated WASM bindings
+packages/chart/src/wasm/
+
+# Tauri generated
+apps/desktop/src-tauri/gen/

@@ -89,6 +89,8 @@ pub trait Host {
 
 Two hosts are kept working from M0: **WorkerHost** (default) and **MainThreadHost** (fallback). Switching is a startup option, so a WebView limitation found later costs a configuration change, not a redesign.
 
+As built in M0, the boundary sits one level higher than the sketch above. Each host is TypeScript (`packages/chart`): it owns the frame clock (`requestAnimationFrame`), reads input from the control block, and calls a passive engine through wasm-bindgen (`setInput`, `frame(now)`). The only host-specific Rust is which canvas type creates the surface. The Rust `Host` trait comes in only when a native-window host needs it. See [decisions/0001-render-host.md](decisions/0001-render-host.md).
+
 ### Input path: shared control block
 
 Pointer position, buttons, wheel delta, modifier keys and canvas size/DPR are written by the main thread into a small `SharedArrayBuffer` control block (a fixed layout of a few dozen bytes, with a sequence counter). The worker reads it at the start of each frame. Discrete events (click, key press, drag end) still go as messages so none are lost. This avoids one `postMessage` per mouse move and keeps input-to-photon at one frame. Mochart uses the same technique. SharedArrayBuffer needs cross-origin isolation (COOP/COEP), which the Tauri custom protocol sets; without it, the host falls back to per-frame coalesced messages.

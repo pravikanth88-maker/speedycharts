@@ -1,0 +1,13 @@
+{
+  "name": "@fastchart/desktop",
+  "version": "0.0.1",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "tauri": "tauri",
+    "icons": "tauri icon icon.svg"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

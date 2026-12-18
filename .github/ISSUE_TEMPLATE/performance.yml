@@ -1,0 +1,24 @@
+name: Performance report
+description: Dropped frames, slow input, high CPU or memory. Performance bugs are bugs here.
+labels: [performance]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What feels slow?
+    validations:
+      required: true
+  - type: textarea
+    id: numbers
+    attributes:
+      label: Numbers
+      description: Debug overlay values (FPS, frame interval p50/p99, engine CPU, dropped frames, input latency), dataset size, number of panes and indicators.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "OS, browser or desktop app version, GPU, display refresh rate"
+    validations:
+      required: true

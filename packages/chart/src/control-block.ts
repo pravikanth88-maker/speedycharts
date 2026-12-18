@@ -1,0 +1,99 @@
+// Shared-memory input block between the main thread (writer) and the chart host (reader).
+//
+// The main thread writes pointer, button and size state on every DOM event; the host
+// reads it once per frame. No message per mouse move, so input reaches the next frame.
+// A sequence counter works as a seqlock: odd while writing, even when stable.
+//
+// Layout (48 bytes):
+//   i32[0]  seq           i32[1] buttons     i32[2] inside (0/1)   i32[3] reserved
+//   f32[4]  pointerX      f32[5] pointerY    f32[6] cssWidth       f32[7] cssHeight
+//   f32[8]  devicePixelRatio                 f32[9] reserved
+//   f64[5]  eventTime (ms, absolute: performance.timeOrigin + performance.now())
+
+export const CONTROL_BLOCK_BYTES = 48;
+
+export interface InputSnapshot {
+  seq: number;
+  buttons: number;
+  inside: boolean;
+  pointerX: number;
+  pointerY: number;
+  cssWidth: number;
+  cssHeight: number;
+  dpr: number;
+  /** Absolute time of the DOM event that produced this state (ms since epoch). */
+  eventTime: number;
+}
+
+export function emptySnapshot(): InputSnapshot {
+  return { seq: 0, buttons: 0, inside: false, pointerX: 0, pointerY: 0, cssWidth: 1, cssHeight: 1, dpr: 1, eventTime: 0 };
+}
+
+/** Absolute timestamp comparable across the main thread and workers. */
+export function absNow(): number {
+  return performance.timeOrigin + performance.now();
+}
+
+export class ControlBlockWriter {
+  private readonly i32: Int32Array;
+  private readonly f32: Float32Array;
+  private readonly f64: Float64Array;
+
+  constructor(readonly buffer: SharedArrayBuffer) {
+    this.i32 = new Int32Array(buffer);
+    this.f32 = new Float32Array(buffer);
+    this.f64 = new Float64Array(buffer);
+  }
+
+  write(s: Omit<InputSnapshot, "seq">): void {
+    const seq = Atomics.load(this.i32, 0);
+    Atomics.store(this.i32, 0, seq + 1); // odd: writing
+    this.i32[1] = s.buttons;
+    this.i32[2] = s.inside ? 1 : 0;
+    this.f32[4] = s.pointerX;
+    this.f32[5] = s.pointerY;
+    this.f32[6] = s.cssWidth;
+    this.f32[7] = s.cssHeight;
+    this.f32[8] = s.dpr;
+    this.f64[5] = s.eventTime;
+    Atomics.store(this.i32, 0, seq + 2); // even: stable
+  }
+}
+
+export class ControlBlockReader {
+  private readonly i32: Int32Array;
+  private readonly f32: Float32Array;
+  private readonly f64: Float64Array;
+  private last: InputSnapshot = emptySnapshot();
+
+  constructor(buffer: SharedArrayBuffer) {
+    this.i32 = new Int32Array(buffer);
+    this.f32 = new Float32Array(buffer);
+    this.f64 = new Float64Array(buffer);
+  }
+
+  /** Latest consistent snapshot; returns the previous one if a write is in progress. */
+  read(): InputSnapshot {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const s1 = Atomics.load(this.i32, 0);
+      if (s1 & 1) continue;
+      if (s1 === this.last.seq) return this.last;
+      const snap: InputSnapshot = {
+        seq: s1,
+        buttons: this.i32[1] ?? 0,
+        inside: this.i32[2] === 1,
+        pointerX: this.f32[4] ?? 0,
+        pointerY: this.f32[5] ?? 0,
+        cssWidth: this.f32[6] ?? 1,
+        cssHeight: this.f32[7] ?? 1,
+        dpr: this.f32[8] ?? 1,
+        eventTime: this.f64[5] ?? 0,
+      };
+      if (Atomics.load(this.i32, 0) === s1) {
+        this.last = snap;
+        return snap;
+      }
+    }
+    return this.last;
+  }
+}

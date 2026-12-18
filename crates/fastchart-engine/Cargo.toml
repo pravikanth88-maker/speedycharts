@@ -1,0 +1,13 @@
+[package]
+name = "fastchart-engine"
+description = "fastchart engine: panes, input, camera, crosshair, drawings, frame scheduling"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fastchart-render.workspace = true
+log.workspace = true

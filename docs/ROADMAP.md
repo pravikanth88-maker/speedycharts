@@ -22,6 +22,13 @@ Set up the repo so every later change is built, tested and measured.
 
 **Done when:** the desktop app shows a WebGPU-rendered triangle from the worker with the overlay visible, the render-host decision is recorded, and CI is green on Windows, macOS and Linux.
 
+**Status (2026-12-18):** workspaces, both hosts, the WebGPU/WebGL2 fallback, the shared-memory input block, the debug overlay, the Tauri shell, the CI workflow, `deny.toml` and issue templates are in. Still open:
+- bench numbers and the remaining spike checks listed in [decision 0001](decisions/0001-render-host.md);
+- GPU timing in the overlay (needs timestamp queries);
+- `pnpm lint` / `pnpm test` (CI runs typecheck for now);
+- the synthetic OHLCV generator;
+- the PR template and code of conduct.
+
 ## M1: Candles that move
 
 - P0 `fastchart-model`: bar-index scale, price scale (linear), chunked SoA series, price origin per chunk.

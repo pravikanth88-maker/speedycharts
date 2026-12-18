@@ -1,0 +1,29 @@
+name: Bug report
+description: Something renders wrong, stutters, crashes or loses data.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Open ... 2. Zoom to ... 3. See ..."
+    validations:
+      required: true
+  - type: textarea
+    id: overlay
+    attributes:
+      label: Debug overlay values
+      description: Host, backend, adapter, FPS and frame-interval p99 from the debug overlay, if relevant.
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "OS, browser or desktop app version, GPU"
+    validations:
+      required: true
