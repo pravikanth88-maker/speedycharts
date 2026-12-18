@@ -25,6 +25,7 @@ Speed is the start, not the whole point. fastchart also aims to fix what chart u
 - **Your data stays yours**: open formats, export anything, no account.
 - **Works without WebGPU**, via a WebGL2 fallback.
 - **Analyses that last**: drawings anchored to time and price (correct on every timeframe, through splits and futures rolls), layers for alternate wave counts, full revision history, tracked targets, and an open file format to share analyses and templates.
+- **Replay stories and share links**: replay "what happened after my projection" candle by candle with target hits marked, export it as GIF/MP4, or share an interactive chart as a single file or link that others can explore but that carries only the data you chose.
 - **Embed anywhere**: an npm library plus drop-in web widgets (full chart, ticker tape, mini chart, overview) that work on any website with your own data.
 
 ## Targets

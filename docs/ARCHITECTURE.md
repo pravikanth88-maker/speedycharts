@@ -17,7 +17,8 @@ fastchart is a financial charting engine and desktop app, built to be:
 - Order entry and trading. fastchart displays data; trading belongs to applications that embed it.
 - A scripting language like Pine. Indicators are Rust (built-in) at first; a plugin story comes later (see roadmap).
 - Mobile apps.
-- Order-book heatmaps (Bookmap-style). The architecture leaves room for them (see 13), but they are not in the first releases.
+- A hosted cloud service run by the project. Sharing works through files and hosting the user controls (section 10).
+- Order-book heatmaps (Bookmap-style). The architecture leaves room for them (see 14), but they are not in the first releases.
 
 ## 2. Principles
 
@@ -294,15 +295,82 @@ Beyond lines, channels and Fibonacci (roadmap M5):
 
 Analyses live in the `AppStore` (SQLite by default): an `analyses` table plus an append-only `analysis_revisions` table holding each revision as the same JSON as the file format. Import/export is therefore lossless. An optional "analyses folder" mode keeps one `.fcanalysis` file per analysis on disk as the source of truth, for users who sync with git or cloud folders.
 
-## 10. Data feeds
+## 10. Replay stories and sharing
 
-### 10.1 Adapter interface (native side)
+Two related needs: show **what happened after a projection** ("on 15 Dec I said 4650 and 4850; here is every daily candle since"), and **share a working chart** with someone who can explore it, the way a Power BI report is shared as a link with working filters.
+
+### 10.1 Replay stories
+
+A replay story is built from an analysis revision:
+
+```
+Story
+ ├─ analysis + revision (the projection as it was made, e.g. 2026-12-15)
+ ├─ instrument(s), timeframe (daily / weekly, from the saved view)
+ ├─ start = revision date, end = today or a chosen date
+ ├─ pacing: frames per bar, hold on events, intro/outro hold
+ └─ captions: title block, date counter, price and % change since projection
+```
+
+Playback starts with the chart frozen at the projection date (future bars hidden, drawings visible), then reveals one candle per step. **Events** pause the playback briefly and are labelled on the chart: a target zone touched or hit, an invalidation level broken, the projection path left behind. A closing frame summarises the outcome (targets hit with dates, maximum favourable and adverse move).
+
+The same story can be:
+- **watched** in the app (play, pause, step, scrub);
+- **exported** as GIF, MP4 or WebM for WhatsApp, X, Telegram or a report;
+- **shared** as an interactive link or file (10.2), where the viewer can press play themselves.
+
+Export renders frames off-screen with the same engine (exact same look), then encodes:
+- MP4/WebM via the browser's **WebCodecs** `VideoEncoder` (hardware-accelerated in WebView2/Chromium) and an MIT-licensed muxer;
+- GIF via the `gif` crate with `color_quant` (both permissive licences). AGPL/GPL encoders (e.g. gifski, libimagequant) are avoided to keep fastchart MIT/Apache-2.0.
+
+A month of daily candles is about 22 steps; with holds that is a 10–15 second clip, typically well under 2 MB as MP4.
+
+### 10.2 Share packages and links
+
+A **share package** contains exactly what the view needs and nothing else:
+
+| Included | Not included |
+|---|---|
+| The analysis (selected revisions or all), layers, notes, story settings | Other analyses, watchlists, settings |
+| Bars for the shared instruments, timeframe and date range only, as compressed binary columns | The rest of the local data, other timeframes' raw data |
+| Indicator definitions (computed in the viewer from the bars) | API keys, tokens, account data, file paths |
+| Optional "filters": a symbol picker over the bundled instruments, date range, layer and indicator toggles, revision timeline | |
+
+Delivery options, from simplest to most controlled:
+
+1. **Single HTML file.** Everything (viewer + data) in one self-contained file. Send it by email or chat; it opens offline in any modern browser (WebGPU or WebGL2). No server, no account.
+2. **Static link.** `fastchart publish` writes a static folder you upload to any static host you control (GitHub Pages, Cloudflare R2/Pages, S3). Optional **end-to-end encryption**: the package is encrypted and the key travels only in the URL fragment (`…/s/abc#key=…`), which browsers never send to the server, so the host stores data it cannot read.
+3. **Self-hosted share server** (optional, later, `apps/share-server`): viewer sign-in, expiry, revocation, view counts, per-viewer watermark, and data served per viewport instead of as one package.
+
+fastchart the project runs **no hosted service**; links always live on infrastructure the sharer controls.
+
+### 10.3 "Can explore but can't download": what is actually possible
+
+Anything a browser displays can, with effort, be extracted (developer tools, screen capture). Power BI's "no export" works the same way: it removes export features and limits what is sent; it does not make visible data secret. fastchart is honest about this and offers **deterrence**, not false guarantees:
+
+- no export or copy features in the viewer; data shipped as compressed binary columns, never CSV/JSON;
+- only the shared instruments, timeframe and range are included (a weekly share contains weekly bars, not the daily history behind them);
+- optional encryption at rest and in transit (10.2 option 2), expiry and revocation (option 3);
+- visible watermark (sharer, and the viewer's name with the share server);
+- **video/GIF** when the data must not leave at all: the recipient gets pixels, not numbers.
+
+### 10.4 Data licensing when sharing
+
+Sharing a chart sends market data to other people. Broker and exchange terms usually allow personal use but restrict **redistribution**, especially of real-time data. The share dialog therefore:
+- shows the data source and its licence note for each instrument (each adapter declares whether its data may be redistributed, and as what: real-time, delayed, end-of-day, or images only);
+- defaults to the safest option the source allows (for example images/video only, or end-of-day bars), and warns before including anything else.
+This is guidance, not legal advice; the sharer is responsible for their data's terms.
+
+## 11. Data feeds
+
+### 11.1 Adapter interface (native side)
 
 ```rust
 #[async_trait]
 pub trait Source: Send + Sync {
     fn id(&self) -> SourceId;
-    fn capabilities(&self) -> Capabilities;        // live?, history intervals, max lookback, rate limits
+    fn capabilities(&self) -> Capabilities;        // live?, history intervals, max lookback, rate limits,
+                                                   // redistribution policy (none / images only / EOD / delayed / real-time)
     async fn instruments(&self) -> Result<Vec<InstrumentDef>>;
     async fn history(&self, req: HistoryRequest) -> Result<BarStream>; // paged, rate-limited internally
     async fn subscribe(&self, ids: &[InstrumentRef], kind: StreamKind) -> Result<TickStream>;
@@ -316,7 +384,7 @@ The feed hub:
 - applies **backpressure** with bounded channels; marks a stream stale on lag or disconnect, and shows that in the UI instead of silently drawing old data;
 - writes completed bars to the store in batches, never per tick.
 
-### 10.2 Planned adapters
+### 11.2 Planned adapters
 
 | Adapter | Type | Notes |
 |---|---|---|
@@ -328,7 +396,7 @@ The feed hub:
 
 Credentials (API keys, access tokens) are stored in the OS keychain, never in config files or logs.
 
-### 10.3 Store
+### 11.3 Store
 
 Both default engines are embedded libraries (no server, nothing to install), which suits Windows desktops.
 
@@ -344,7 +412,7 @@ Both default engines are embedded libraries (no server, nothing to install), whi
 
 The default stays embedded on purpose: a public desktop charting app should not require users to install and run a database server.
 
-## 11. Public API (embedding)
+## 12. Public API (embedding)
 
 ### TypeScript (`@fastchart/chart`)
 
@@ -414,7 +482,7 @@ A hosted **widget builder** page (pick a widget, symbols, theme → copy the emb
 
 The engine crates are usable directly from Rust (native wgpu surface), which is how a future native host or the analytics suite's native views would embed it.
 
-## 12. Performance targets
+## 13. Performance targets
 
 Reference machine for targets: a mid-range desktop (8-core CPU, 2017-era 8 GB GPU, 1080p/1440p display). Benchmarks also report the machine used.
 
@@ -431,7 +499,7 @@ Reference machine for targets: a mid-range desktop (8-core CPU, 2017-era 8 GB GP
 
 Baselines: the same scenarios run with lightweight-charts (Canvas 2D) and ChartGPU (WebGPU, main thread), plus SciChart's JavaScript Chart Performance Suite as an external yardstick. Every published result states hardware, OS, browser/WebView version, dataset, warm-up, run count and percentiles. Results are published in `bench/RESULTS.md` per release.
 
-## 13. Future extensions the design allows
+## 14. Future extensions the design allows
 
 - **Heatmaps / order-book depth:** a texture-based pipeline sharing the same camera and scales.
 - **Footprint / volume profile:** instanced cells per price level, from tick data.
@@ -440,7 +508,7 @@ Baselines: the same scenarios run with lightweight-charts (Canvas 2D) and ChartG
 - **Python bindings** for `fastchart-ta` via PyO3.
 - **MCP server** (`apps/mcp`): lets an AI assistant drive the chart app through the Model Context Protocol. Tools such as `open_chart(symbol, interval)`, `add_indicator`, `draw_level` / `draw_trendline`, `set_visible_range`, `get_visible_bars` (downsampled summary), `snapshot` (PNG), `list_drawings`. Local stdio transport only, view-only (fastchart has no trading). Useful for "show me RELIANCE daily with 50/200 EMA and mark last year's high", and for automated visual testing of the engine.
 
-## 14. Testing strategy
+## 15. Testing strategy
 
 - **Unit tests:** scales, time math, LOD correctness (bucket extremes equal brute force), indicator math.
 - **Property tests (`proptest`):** batch == incremental for every indicator; LOD at every level preserves min/max.
@@ -449,7 +517,7 @@ Baselines: the same scenarios run with lightweight-charts (Canvas 2D) and ChartG
 - **Soak tests:** 8-hour replay of a recorded feed; memory and frame time must stay flat.
 - **Benchmarks:** `criterion` for Rust hot paths; a browser harness (Playwright) that records frame times from the debug overlay.
 
-## 15. Security and privacy
+## 16. Security and privacy
 
 - No telemetry.
 - Broker credentials and tokens only in the OS keychain; never logged.

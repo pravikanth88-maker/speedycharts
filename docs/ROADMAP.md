@@ -119,6 +119,20 @@ Set up the repo so every later change is built, tested and measured.
 
 **Done when:** an Elliott count drawn in 2026, revised three times and exported, imports on another machine with identical drawings, its full revision history, and correct placement after a stock split.
 
+## M8b: Replay stories and sharing (release 0.2, after M8)
+
+Builds on M8's revisions and M6's bar replay. See Architecture section 10.
+
+- P0 Replay story from an analysis revision: chart frozen at the projection date, candles revealed one per step at the saved timeframe, event pauses (target hit, invalidation broken), outcome summary frame.
+- P0 Export story as MP4/WebM (WebCodecs) and GIF (`gif` + `color_quant`); same rendering as on screen; captions (title, date counter, price and % since projection).
+- P0 Share package: only the shared instruments, timeframe and range; analysis, story and indicator definitions; no keys or other local data.
+- P0 Single self-contained HTML share file that opens offline; viewer can pan/zoom, toggle layers and indicators, pick among bundled symbols, scrub revisions and play the story; no export features.
+- P0 Per-adapter redistribution policy and a share dialog that defaults to what the data source allows and warns otherwise.
+- P1 `fastchart publish` to a static folder for any static host, with optional end-to-end encryption (key in the URL fragment).
+- P2 Self-hosted share server: sign-in, expiry, revocation, view counts, viewer watermark, per-viewport data serving.
+
+**Done when:** from a projection saved on one date, the app produces a GIF and an MP4 of the following month's daily candles with target-hit events marked, and a single HTML file that another person opens offline, explores and replays, containing only that instrument's bars for that range.
+
 ## M9: Web widgets (release 0.3)
 
 - P0 `@fastchart/widgets` Web Components: `fc-chart`, `fc-ticker-tape`, `fc-ticker`, `fc-mini-chart`, `fc-overview`.
