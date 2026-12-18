@@ -17,7 +17,7 @@ fastchart is a financial charting engine and desktop app, built to be:
 - Order entry and trading. fastchart displays data; trading belongs to applications that embed it.
 - A scripting language like Pine. Indicators are Rust (built-in) at first; a plugin story comes later (see roadmap).
 - Mobile apps.
-- Order-book heatmaps (Bookmap-style). The architecture leaves room for them (see 12), but they are not in the first releases.
+- Order-book heatmaps (Bookmap-style). The architecture leaves room for them (see 13), but they are not in the first releases.
 
 ## 2. Principles
 
@@ -112,6 +112,7 @@ fastchart/
     protocol/           TypeScript types + codecs for worker and feed messages (generated from Rust)
     chart/              @fastchart/chart: framework-free TS wrapper that owns the worker
     react/              @fastchart/react: React bindings (<Chart/>, <ChartLayout/>, hooks)
+    widgets/            @fastchart/widgets: Web Components (fc-chart, fc-ticker-tape, fc-mini-chart, …)
     app/                the desktop/web app UI (React)
   bench/                benchmark harness, datasets, baseline comparisons
   examples/             minimal embeds (vanilla TS, React)
@@ -189,6 +190,7 @@ f32 has a 24-bit mantissa (about 7 decimal digits). Two traps and their fixes:
 | Grid, separators, crosshair | Instanced pixel-snapped lines. |
 | Drawings | Lines, rays, rectangles, channels, fib levels generated on the CPU (few vertices), drawn in one batched call. |
 | Markers (trades, signals) | Instanced sprites from an icon atlas. |
+| Regime / state strips | Instanced quads per state run (e.g. Bullish/Bearish bands) in their own pane. |
 
 Hairlines are pixel-snapped in the vertex shader using the device pixel ratio, so 1 px lines stay crisp at every DPR.
 
@@ -235,9 +237,66 @@ v1 set: SMA, EMA, WMA, RSI, MACD, ATR, Bollinger Bands, Donchian, Keltner, VWAP 
 
 This crate has no GPU or I/O dependencies on purpose: applications that embed fastchart (for example a backtesting engine) can reuse the identical indicator code.
 
-## 9. Data feeds
+## 9. Analyses: annotations that last
 
-### 9.1 Adapter interface (native side)
+Analysts treat their drawings as **work products**, not decoration: an Elliott wave count kept for years and revised as the market unfolds; signal arrows, target zones and a projected path published in a report; a template handed to a colleague. So drawings are designed to outlive sessions, timeframes, data corrections and machines.
+
+### 9.1 Anchors: time and price, never bar index
+
+Drawings are stored as anchors of **(UTC timestamp, price, price basis)**. The bar index is computed at render time for whatever timeframe is on screen.
+
+- **Any timeframe.** A count drawn on daily shows correctly on weekly or 15-minute. A timestamp inside a higher-timeframe bar snaps to the bar containing it.
+- **Into the future.** Projections, target boxes and time cycles extend beyond the last bar. The time axis projects future bars from the exchange calendar (sessions, weekends, holidays), so a target drawn "3 weeks out" stays at the same date as new bars arrive.
+- **Data backfills and gaps** never move drawings, because nothing is tied to a bar's position.
+- **Price basis.** Each drawing records whether its prices are raw or corporate-action adjusted (and as of which adjustment). When a split or bonus happens, a 2019 wave count is rescaled with the chart instead of floating off it. On continuous futures, drawings record the roll-adjustment method and shift with the series when a roll changes back-adjusted prices.
+
+### 9.2 Analysis = layers + drawings + notes, versioned
+
+```
+Analysis
+ ├─ id, title, instrument (portable identity), tags, author
+ ├─ view: timeframe, visible range, indicators and their params, price basis
+ ├─ layers: [ { name: "Primary count", visible, locked, style }, { name: "Alternate count" }, { name: "Targets" } ]
+ ├─ drawings: [ { id, layer, tool, anchors[], style, text, created, modified } ]
+ ├─ notes: markdown, optionally pinned to a time/price
+ └─ revisions: append-only history
+```
+
+- **Layers** keep alternate scenarios side by side (primary vs alternate wave count), each toggled, locked or coloured independently.
+- **Revisions.** Every save appends a revision with a timestamp and an optional note ("wave 4 low revised"). A timeline slider shows the analysis as it stood on any date, and a diff view highlights drawings added, moved or removed between two revisions. Nothing is ever lost by editing.
+- **Targets and invalidation levels as first-class objects.** A target zone, stop or invalidation line knows its price (and optional time window). The app tracks status (open / hit / invalidated, with the date) and lists them per analysis. Over time this becomes the analyst's own track record. Drawing-based alerts use the same objects.
+- **Publish snapshot.** Freezes a revision plus the data version and renders a PNG/SVG with a title block (instrument, timeframe, "CMP on <date> = <price>", author), ready for a report or a post.
+
+### 9.3 Tools for analyst workflows
+
+Beyond lines, channels and Fibonacci (roadmap M5):
+
+| Tool | Notes |
+|---|---|
+| Text labels and callouts | Anchored to time/price; optional leader line |
+| Signal markers | Up/down arrows with label ("MACD buy signal"), anchored to a bar's high/low |
+| Zones | Rectangles for consolidation boxes and target areas, with price labels at edges |
+| Projection path | Polyline into the future (expected route to target) |
+| Elliott wave | Impulse (1–5), corrective (A–B–C, W–X–Y), triangles; wave degrees with conventional label styles; optional rule checks shown as warnings (wave 3 not the shortest, wave 4 not overlapping wave 1, wave 2 not beyond the start of wave 1) |
+| Fibonacci extensions and time zones | Measured from wave anchors |
+| Regime strip | A pane showing categorical states over time (e.g. Bullish/Bearish bands from an indicator or drawn by hand) |
+
+### 9.4 Sharing and templates
+
+- **Open file format `.fcanalysis`** (JSON, versioned schema, documented in `docs/formats/`). It contains a portable instrument identity (exchange + symbol, plus ISIN/contract code where known; never internal IDs), UTC anchors, price basis, layers, styles, notes and optionally the revision history. Keys are written in a stable order, one analysis per file, so analyses diff cleanly and can be kept in **git or a synced folder** for team sharing.
+- **Import** resolves the instrument through the local instrument master; unresolved symbols are mapped by the user once. Imported analyses open as a separate read-only layer until accepted.
+- **Templates**, two kinds:
+  - *Style templates* (symbol-independent): tool styles, layer setup, indicator set, colour scheme.
+  - *Pattern templates*: a group of drawings stored relative to an anchor (bar offsets and % price offsets), so a standard target/fib/zone layout can be stamped onto any chart with one click.
+- Shared files are **data only**: no code runs on import.
+
+### 9.5 Storage
+
+Analyses live in the `AppStore` (SQLite by default): an `analyses` table plus an append-only `analysis_revisions` table holding each revision as the same JSON as the file format. Import/export is therefore lossless. An optional "analyses folder" mode keeps one `.fcanalysis` file per analysis on disk as the source of truth, for users who sync with git or cloud folders.
+
+## 10. Data feeds
+
+### 10.1 Adapter interface (native side)
 
 ```rust
 #[async_trait]
@@ -257,7 +316,7 @@ The feed hub:
 - applies **backpressure** with bounded channels; marks a stream stale on lag or disconnect, and shows that in the UI instead of silently drawing old data;
 - writes completed bars to the store in batches, never per tick.
 
-### 9.2 Planned adapters
+### 10.2 Planned adapters
 
 | Adapter | Type | Notes |
 |---|---|---|
@@ -269,7 +328,7 @@ The feed hub:
 
 Credentials (API keys, access tokens) are stored in the OS keychain, never in config files or logs.
 
-### 9.3 Store
+### 10.3 Store
 
 Both default engines are embedded libraries (no server, nothing to install), which suits Windows desktops.
 
@@ -285,7 +344,7 @@ Both default engines are embedded libraries (no server, nothing to install), whi
 
 The default stays embedded on purpose: a public desktop charting app should not require users to install and run a database server.
 
-## 10. Public API (embedding)
+## 11. Public API (embedding)
 
 ### TypeScript (`@fastchart/chart`)
 
@@ -301,11 +360,61 @@ chart.setVisibleRange({ from, to });
 
 `@fastchart/react` wraps this as `<Chart/>`, `<ChartLayout/>`, and hooks. The React layer only passes commands and receives throttled events.
 
+Data comes from the embedder through a provider interface, so any backend works:
+
+```ts
+interface DataProvider {
+  resolve(symbol: string): Promise<InstrumentInfo>;            // name, exchange, tick size, sessions, timezone
+  getBars(req: { symbol; interval; from; to }): Promise<BarColumns>;
+  subscribe?(symbol: string, interval: string, onBar: (bar) => void): Unsubscribe;
+}
+```
+
+Analyses (section 9) load and save through `chart.analyses.import(json)` / `export()`, so websites can show an analyst's published drawings on a live chart.
+
+### Web widgets (`@fastchart/widgets`)
+
+Drop-in widgets for any website, in the spirit of lightweight-charts plus TradingView-style widgets, as **Web Components** (framework-free, Shadow DOM for style isolation):
+
+```html
+<script type="module" src="https://cdn.jsdelivr.net/npm/@fastchart/widgets/dist/widgets.js"></script>
+
+<fc-chart symbol="NSE:RELIANCE" interval="1D" data-src="https://example.com/api" theme="dark"></fc-chart>
+<fc-ticker-tape symbols="NSE:NIFTY,NSE:BANKNIFTY,MCX:GOLD" data-src="https://example.com/api"></fc-ticker-tape>
+<fc-mini-chart symbol="BINANCE:BTCUSDT" range="1M"></fc-mini-chart>
+```
+
+| Widget | Renders with | Size budget (gzip) |
+|---|---|---|
+| `fc-ticker-tape` (scrolling prices) | DOM + CSS transform animation; pauses on hover, respects `prefers-reduced-motion` | ≤ 15 KB |
+| `fc-ticker` / `fc-quote` (single or few symbols) | DOM | ≤ 10 KB |
+| `fc-mini-chart` (sparkline/area with change %) | Canvas 2D | ≤ 25 KB |
+| `fc-overview` (symbol card: price, change, mini chart, key stats) | DOM + Canvas 2D | ≤ 30 KB |
+| `fc-market-table` / `fc-heatmap` (sector/index constituents) | DOM / Canvas 2D | ≤ 40 KB |
+| `fc-chart` (full interactive chart, indicators, drawings, analyses) | The fastchart engine (WASM, WebGPU/WebGL2), loaded lazily | Engine budget set in M1 and enforced in CI |
+
+Light widgets never load the WASM engine; only `fc-chart` does, and only when it scrolls into view.
+
+**Data and licensing (the important difference from TradingView widgets):** TradingView's widgets ship with data TradingView licenses from exchanges. fastchart does not run a data service and cannot redistribute exchange data (real-time NSE/BSE/MCX redistribution needs an exchange licence). Widgets therefore get data from:
+- the embedder's own API, via `data-src` (a documented REST + WebSocket convention) or a JavaScript `DataProvider`;
+- built-in providers for public sources whose terms allow display (for example crypto exchanges' public market data), clearly labelled.
+Every widget shows its data source and state (live / delayed / end-of-day), in line with principle 9.
+
+**Constraints of running on other people's websites:**
+- **No cross-origin isolation.** Most host pages don't send COOP/COEP headers, so SharedArrayBuffer is unavailable. Web embeds default to message-based input (the fallback in section 3); the desktop app keeps the shared control block.
+- **Cross-origin workers.** Browsers refuse a worker script from a CDN origin, so the worker is bootstrapped from a `blob:` URL that imports the CDN module. If the page's Content-Security-Policy blocks blob workers or WASM (`'wasm-unsafe-eval'`), the widget falls back to the main-thread host or, for light widgets, needs nothing special. A CSP guide documents the exact directives.
+- **Many widgets on one page** share one worker and one GPU device; each chart widget gets its own canvas. An `IntersectionObserver` pauses widgets that are off-screen, so a page with 20 widgets costs little.
+- **Accessibility and SEO:** every widget renders a text fallback in the DOM (symbol, last price, change, data time), readable by screen readers and search engines.
+- **Theming** through CSS custom properties (`--fc-up-color`, `--fc-font`, …) so widgets match the host site.
+- **Licence:** MIT/Apache-2.0 allows commercial embedding with no required attribution link.
+
+A hosted **widget builder** page (pick a widget, symbols, theme → copy the embed code) comes after the widgets themselves.
+
 ### Rust
 
 The engine crates are usable directly from Rust (native wgpu surface), which is how a future native host or the analytics suite's native views would embed it.
 
-## 11. Performance targets
+## 12. Performance targets
 
 Reference machine for targets: a mid-range desktop (8-core CPU, 2017-era 8 GB GPU, 1080p/1440p display). Benchmarks also report the machine used.
 
@@ -322,7 +431,7 @@ Reference machine for targets: a mid-range desktop (8-core CPU, 2017-era 8 GB GP
 
 Baselines: the same scenarios run with lightweight-charts (Canvas 2D) and ChartGPU (WebGPU, main thread), plus SciChart's JavaScript Chart Performance Suite as an external yardstick. Every published result states hardware, OS, browser/WebView version, dataset, warm-up, run count and percentiles. Results are published in `bench/RESULTS.md` per release.
 
-## 12. Future extensions the design allows
+## 13. Future extensions the design allows
 
 - **Heatmaps / order-book depth:** a texture-based pipeline sharing the same camera and scales.
 - **Footprint / volume profile:** instanced cells per price level, from tick data.
@@ -331,7 +440,7 @@ Baselines: the same scenarios run with lightweight-charts (Canvas 2D) and ChartG
 - **Python bindings** for `fastchart-ta` via PyO3.
 - **MCP server** (`apps/mcp`): lets an AI assistant drive the chart app through the Model Context Protocol. Tools such as `open_chart(symbol, interval)`, `add_indicator`, `draw_level` / `draw_trendline`, `set_visible_range`, `get_visible_bars` (downsampled summary), `snapshot` (PNG), `list_drawings`. Local stdio transport only, view-only (fastchart has no trading). Useful for "show me RELIANCE daily with 50/200 EMA and mark last year's high", and for automated visual testing of the engine.
 
-## 13. Testing strategy
+## 14. Testing strategy
 
 - **Unit tests:** scales, time math, LOD correctness (bucket extremes equal brute force), indicator math.
 - **Property tests (`proptest`):** batch == incremental for every indicator; LOD at every level preserves min/max.
@@ -340,7 +449,7 @@ Baselines: the same scenarios run with lightweight-charts (Canvas 2D) and ChartG
 - **Soak tests:** 8-hour replay of a recorded feed; memory and frame time must stay flat.
 - **Benchmarks:** `criterion` for Rust hot paths; a browser harness (Playwright) that records frame times from the debug overlay.
 
-## 14. Security and privacy
+## 15. Security and privacy
 
 - No telemetry.
 - Broker credentials and tokens only in the OS keychain; never logged.

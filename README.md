@@ -24,6 +24,8 @@ Speed is the start, not the whole point. fastchart also aims to fix what chart u
 - **Market-aware time axis**: exchange sessions, holidays, adjusted/unadjusted prices, futures roll markers.
 - **Your data stays yours**: open formats, export anything, no account.
 - **Works without WebGPU**, via a WebGL2 fallback.
+- **Analyses that last**: drawings anchored to time and price (correct on every timeframe, through splits and futures rolls), layers for alternate wave counts, full revision history, tracked targets, and an open file format to share analyses and templates.
+- **Embed anywhere**: an npm library plus drop-in web widgets (full chart, ticker tape, mini chart, overview) that work on any website with your own data.
 
 ## Targets
 

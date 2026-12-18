@@ -71,12 +71,15 @@ Set up the repo so every later change is built, tested and measured.
 
 ## M5: Drawing tools
 
-- P0 Tools: trendline, ray, extended line, horizontal/vertical line, rectangle, parallel channel, Fibonacci retracement, text note, price range, date range.
+- P0 **Anchors in (UTC time, price, price basis)**, never bar index; correct on every timeframe; future bars projected from the exchange calendar so drawings can extend past the last bar.
+- P0 Tools: trendline, ray, extended line, horizontal/vertical line, rectangle/zone, parallel channel, Fibonacci retracement and extension, text label and callout, signal arrows, projection path, price range, date range.
 - P0 Create/select/move/resize with handles, snapping to OHLC (magnet mode), undo/redo.
-- P0 R-tree hit-testing; drawings persisted per instrument in SQLite.
-- P1 Drawing templates and styles; lock/hide; drawings shared across timeframes.
+- P0 Layers (named, toggle, lock, colour); R-tree hit-testing; drawings persisted in the app store.
+- P1 Elliott wave tools (impulse, corrective, triangles, degrees) with optional rule-check warnings.
+- P1 Regime strip pane (categorical states such as Bullish/Bearish over time).
+- P1 Corporate-action and futures-roll aware price basis (drawings rescale/shift with adjusted series).
 
-**Done when:** a chart with 1,000 drawings hit-tests in < 0.1 ms and stays inside frame targets.
+**Done when:** a chart with 1,000 drawings hit-tests in < 0.1 ms and stays inside frame targets, and a drawing made on daily appears at the same time and price on weekly and 15-minute charts.
 
 ## M6: The daily-use app
 
@@ -103,6 +106,32 @@ Set up the repo so every later change is built, tested and measured.
 
 **Done when:** a new user can install, connect a source, and chart within five minutes, and the npm packages embed in a fresh Vite app.
 
+## M8: Analyses that last (release 0.2)
+
+- P0 Analysis model: layers, drawings, notes, view settings (Architecture section 9).
+- P0 Append-only revisions with notes; timeline slider ("as of" view); diff between two revisions.
+- P0 Targets, stops and invalidation levels as tracked objects (open / hit / invalidated, with dates); per-analysis list.
+- P0 Open `.fcanalysis` file format (JSON schema documented in `docs/formats/`), stable key order; import with instrument resolution; imported analyses as read-only layers until accepted.
+- P0 Publish snapshot: PNG/SVG with title block (instrument, timeframe, date, current price, author).
+- P1 Style templates and pattern templates (relative anchors, stamp onto any chart).
+- P1 "Analyses folder" mode: one file per analysis on disk, for git or cloud-folder sharing.
+- P1 Alerts on drawings and targets.
+
+**Done when:** an Elliott count drawn in 2026, revised three times and exported, imports on another machine with identical drawings, its full revision history, and correct placement after a stock split.
+
+## M9: Web widgets (release 0.3)
+
+- P0 `@fastchart/widgets` Web Components: `fc-chart`, `fc-ticker-tape`, `fc-ticker`, `fc-mini-chart`, `fc-overview`.
+- P0 `DataProvider` interface and `data-src` REST + WebSocket convention (documented, with a reference server example).
+- P0 Runs without cross-origin isolation (message-based input), blob-bootstrapped worker, main-thread fallback under strict CSP; CSP guide.
+- P0 Size budgets enforced in CI; light widgets never load WASM; `fc-chart` loads lazily when visible.
+- P0 One shared worker and GPU device per page; off-screen widgets paused.
+- P0 Text fallback in the DOM for accessibility and SEO; theming via CSS custom properties.
+- P1 `fc-market-table`, `fc-heatmap`; `fc-chart` displaying a published `.fcanalysis`.
+- P1 Widget builder page (choose widget, symbols, theme → embed code).
+
+**Done when:** a static HTML page with 20 widgets from a CDN loads in under 1 s on a mid-range laptop, stays under 5% CPU when idle, and works with no special server headers.
+
 ---
 
 ## After 0.1 (unordered backlog)
@@ -110,13 +139,12 @@ Set up the repo so every later change is built, tested and measured.
 - MSDF text rendering in WebGPU.
 - Volume profile (visible range, session), footprint charts from ticks.
 - Order-book heatmap pipeline.
-- Alerts (price, indicator, drawing crossing) evaluated in the feed hub.
+- Alerts (price and indicator) evaluated in the feed hub (drawing alerts arrive in M8).
 - Plugin indicators as sandboxed WASM components.
 - Python bindings for `fastchart-ta` (PyO3).
 - MCP server so AI assistants can open charts, add indicators, draw levels and take snapshots (view-only).
 - More adapters: Upstox, Dhan, Angel One, Alpaca, Polygon, Interactive Brokers.
 - Native host mode (wgpu window, no WebView) for a maximum-performance viewer.
-- Chart export (PNG/SVG), snapshot sharing.
 - Multi-monitor workspaces: tear-off chart windows with linked symbol, crosshair and time.
 
 ## Risks and mitigations
