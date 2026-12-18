@@ -85,6 +85,44 @@ impl Live {
         }
     }
 
+    /// Start from history: every bar but the last is closed; the last one may still
+    /// be forming (revise it with [`Live::revise_last`]). As fast as [`batch`], and
+    /// gives the same values.
+    pub fn with_history(mut ind: Box<dyn Indicator>, bars: &Bars) -> Self {
+        let n = bars.len();
+        let k = ind.outputs();
+        let mut columns: Columns = vec![Vec::with_capacity(n + 1024); k];
+        let mut out = vec![f64::NAN; k];
+        for i in 0..n.saturating_sub(1) {
+            ind.update(&Bar::of(bars, i), &mut out);
+            for (c, &v) in columns.iter_mut().zip(&out) {
+                c.push(v);
+            }
+        }
+        let mut live = Self {
+            closed: ind.boxed_clone(),
+            current: ind,
+            columns,
+            out,
+        };
+        if n > 0 {
+            live.current.update(&Bar::of(bars, n - 1), &mut live.out);
+            for (c, &v) in live.columns.iter_mut().zip(&live.out) {
+                c.push(v);
+            }
+        }
+        live
+    }
+
+    /// Bars seen.
+    pub fn len(&self) -> usize {
+        self.columns.first().map_or(0, Vec::len)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// A new bar opened: the previous one is now closed and final.
     pub fn push(&mut self, bar: &Bar) {
         if !self.columns[0].is_empty() {

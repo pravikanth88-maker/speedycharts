@@ -12,4 +12,6 @@ publish = false
 speedycharts-model.workspace = true
 speedycharts-render.workspace = true
 speedycharts-ta.workspace = true
+speedycharts-feed.workspace = true
+bytemuck.workspace = true
 log.workspace = true

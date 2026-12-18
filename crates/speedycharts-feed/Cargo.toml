@@ -1,5 +1,6 @@
 [package]
 name = "speedycharts-feed"
+description = "SpeedyCharts feed core: ticks to bars with session rules, data-state rules"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,3 +9,4 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+speedycharts-model.workspace = true

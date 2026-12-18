@@ -5,6 +5,7 @@ import {
   type Backend,
   type ChartHandle,
   type ChartStyle,
+  type FeedSpec,
   type FrameStats,
   type HostKind,
   type IndicatorDef,
@@ -22,6 +23,19 @@ const DEMO = "__demo__";
 const DEMO_1M = "__demo_1m__";
 /** Ten years of synthetic 1-minute bars in NSE sessions (about 940,000 bars). */
 const DEMO_INTRADAY = "__demo_1min__";
+
+/** Streaming sources, by symbol value. */
+const FEEDS: Record<string, { label: string; spec: FeedSpec }> = {
+  "live:BTCUSDT:1s": { label: "BTCUSDT · Binance live, 1 s", spec: { kind: "binance", symbol: "BTCUSDT", interval: "1s", historyBars: 10_000 } },
+  "live:BTCUSDT:1m": { label: "BTCUSDT · Binance live, 1 min", spec: { kind: "binance", symbol: "BTCUSDT", interval: "1m", historyBars: 10_000 } },
+  "live:ETHUSDT:1m": { label: "ETHUSDT · Binance live, 1 min", spec: { kind: "binance", symbol: "ETHUSDT", interval: "1m", historyBars: 10_000 } },
+  "replay:1k": { label: "Replay, 1,000 trades/s", spec: { kind: "replay", ticksPerSecond: 1_000 } },
+  "replay:200k": { label: "Replay, 200,000 trades/s", spec: { kind: "replay", ticksPerSecond: 200_000 } },
+  "replay:200k:1m": {
+    label: "Replay, 200,000 trades/s on 1,000,000 bars",
+    spec: { kind: "replay", ticksPerSecond: 200_000, historyBars: 1_000_000 },
+  },
+};
 
 /** Blocks the main thread for `ms` every second, to show what the worker host protects against. */
 function useMainThreadJank(enabled: boolean, ms: number) {
@@ -96,6 +110,7 @@ export function App() {
       continuous,
       look: { style, scale, volume, theme, lastBarForming: forming },
       onStats: (s) => live && setStats(s),
+      onFeedReport: (r) => live && setLoadError(r.error ?? r.info ?? null),
     });
     chartRef.current = chart;
     applied.current = new Map();
@@ -146,6 +161,11 @@ export function App() {
     const chart = chartRef.current;
     if (!chart || !symbol) return;
     setLoadError(null);
+    const feed = FEEDS[symbol];
+    if (feed) {
+      chart.setFeed(feed.spec);
+      return;
+    }
     if (symbol === DEMO) {
       chart.setSyntheticBars(5000, 7);
       return;
@@ -185,6 +205,13 @@ export function App() {
             <option value={DEMO}>DEMO (synthetic)</option>
             <option value={DEMO_1M}>DEMO, 1,000,000 bars</option>
             <option value={DEMO_INTRADAY}>DEMO, 10 years of 1-minute bars</option>
+            <optgroup label="Streaming">
+              {Object.entries(FEEDS).map(([value, f]) => (
+                <option key={value} value={value}>
+                  {f.label}
+                </option>
+              ))}
+            </optgroup>
           </select>
         </label>
         <label>

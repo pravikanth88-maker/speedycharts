@@ -2,7 +2,8 @@
 // decide whether to draw, draws the engine's labels on the text layer, and records
 // timing. The engine does no GPU work when idle.
 import { absNow, type InputSnapshot } from "./control-block";
-import type { ChartLook, DataCommand, IndicatorDef, IndicatorSpec } from "./protocol";
+import { startFeed, type FeedHandle, type FeedReport } from "./feed";
+import type { ChartLook, DataCommand, FeedSpec, IndicatorDef, IndicatorSpec } from "./protocol";
 import { StatsCollector, type FrameStats } from "./stats";
 import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
 
@@ -14,6 +15,8 @@ export interface LoopHandle {
   setContinuous(on: boolean): void;
   data(command: DataCommand): void;
   options(o: ChartLook): void;
+  /** Start a streaming source (replacing any other), or stop it with null. */
+  feed(spec: FeedSpec | null): void;
   stop(): void;
 }
 
@@ -82,7 +85,11 @@ export function runLoop(
   host: FrameStats["host"],
   report: (s: FrameStats) => void,
   onCursor: (cursor: string) => void = () => {},
+  onFeed: FeedReport = () => {},
 ): LoopHandle {
+  let feed: FeedHandle | null = null;
+  let ticksSeen = 0;
+  let ticksAt = performance.now();
   let cursor = "";
   const { raf, cancel } = frameScheduler();
   const ctx = text.getContext("2d") as TextContext | null;
@@ -131,6 +138,7 @@ export function runLoop(
     const t0 = performance.now();
     let rendered = false;
     try {
+      feed?.flush(now);
       rendered = engine.frame(now);
       if (rendered && ctx) drawLabels(ctx, text, engine.labels() as unknown[], dpr);
       if (rendered) {
@@ -153,16 +161,35 @@ export function runLoop(
     }
     stats.frame(now, rendered, cpu, latency);
     const s = stats.take(now, 500, engine.deviceLost() ?? null);
-    if (s) report(s);
+    if (s) {
+      const ticks = engine.feedTicks();
+      const t = performance.now();
+      s.ticksPerSec = ticks >= ticksSeen ? ((ticks - ticksSeen) * 1000) / Math.max(1, t - ticksAt) : 0;
+      ticksSeen = ticks;
+      ticksAt = t;
+      s.bars = engine.barCount();
+      report(s);
+    }
     id = raf(tick);
   };
   id = raf(tick);
 
   return {
     setContinuous: (on) => engine.setContinuous(on),
-    data: (command) => applyData(engine, command),
+    data: (command) => {
+      feed?.stop();
+      feed = null;
+      applyData(engine, command);
+    },
+    feed: (spec) => {
+      feed?.stop();
+      feed = spec ? startFeed(engine, spec, onFeed) : null;
+      ticksSeen = 0;
+    },
     options: (o) => applyLook(engine, o),
     stop: () => {
+      feed?.stop();
+      feed = null;
       running = false;
       cancel(id);
     },

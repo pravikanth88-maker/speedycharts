@@ -3443,7 +3443,9 @@ dependencies = [
 name = "speedycharts-engine"
 version = "0.0.1"
 dependencies = [
+ "bytemuck",
  "log",
+ "speedycharts-feed",
  "speedycharts-model",
  "speedycharts-render",
  "speedycharts-ta",
@@ -3452,6 +3454,9 @@ dependencies = [
 [[package]]
 name = "speedycharts-feed"
 version = "0.0.1"
+dependencies = [
+ "speedycharts-model",
+]
 
 [[package]]
 name = "speedycharts-model"

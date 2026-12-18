@@ -22,6 +22,7 @@ import type {
   ChartLook,
   ChartStyle,
   DataCommand,
+  FeedSpec,
   FromWorker,
   IndicatorDef,
   IndicatorSpec,
@@ -39,6 +40,7 @@ export type {
   BarData,
   ChartLook,
   ChartStyle,
+  FeedSpec,
   FrameStats,
   IndicatorDef,
   IndicatorSpec,
@@ -59,6 +61,8 @@ export interface ChartOptions {
   onStats?: (s: FrameStats) => void;
   /** An indicator could not be shown (e.g. unknown kind). */
   onIndicatorError?: (id: number, message: string) => void;
+  /** A streaming source failed (error) or changed state (info, e.g. reconnecting). */
+  onFeedReport?: (r: { error?: string; info?: string }) => void;
 }
 
 export interface ChartHandle {
@@ -71,6 +75,11 @@ export interface ChartHandle {
   setBars(data: BarData): void;
   /** Show a reproducible synthetic series: daily bars, or 1-minute bars with `intraday`. */
   setSyntheticBars(count: number, seed?: number, intraday?: boolean): void;
+  /**
+   * Show a streaming source: its history, then live updates. Replaces the bars;
+   * `setBars`, `setSyntheticBars` or `null` stop it.
+   */
+  setFeed(spec: FeedSpec | null): void;
   /** Change chart style, price scale, volume placement and/or theme. */
   setLook(look: ChartLook): void;
   /** The built-in indicators; resolves with `ready`. */
@@ -292,6 +301,7 @@ function workerHost(
         resolveCatalog(m.catalog);
         resolve(m.info);
       } else if (m.type === "indicatorError") opts.onIndicatorError?.(m.id, m.message);
+      else if (m.type === "feedReport") opts.onFeedReport?.({ error: m.error, info: m.info });
       else if (m.type === "error") reject(new Error(m.message));
       else if (m.type === "stats") opts.onStats?.(m.stats);
       else if (m.type === "cursor") canvas.style.cursor = m.cursor;
@@ -311,6 +321,7 @@ function workerHost(
     sharedInput: shared,
     setBars: (d) => data({ type: "bars", data: d }),
     setSyntheticBars: (count, seed = 1, intraday = false) => data({ type: "synthetic", count, seed, intraday }),
+    setFeed: (spec) => send({ type: "feed", spec }),
     setLook: (look) => send({ type: "look", look }),
     indicatorCatalog,
     setIndicator: (id, spec) => send({ type: "indicator", id, spec }),
@@ -349,6 +360,7 @@ function mainThreadHost(
   let loop: LoopHandle | null = null;
   let continuous = opts.continuous ?? false;
   let pendingData: DataCommand | null = null;
+  let pendingFeed: FeedSpec | null = null;
   let look: ChartLook = opts.look ?? {};
   let destroyed = false;
   let engineRef: ChartEngine | null = null;
@@ -382,12 +394,16 @@ function mainThreadHost(
       "main",
       (s) => opts.onStats?.(s),
       (c) => (canvas.style.cursor = c),
+      (r) => opts.onFeedReport?.(r),
     );
     loop.setContinuous(continuous);
+    if (pendingFeed) loop.feed(pendingFeed);
+    pendingFeed = null;
     return engine.info() as RendererInfo;
   })();
 
   const data = (command: DataCommand) => {
+    pendingFeed = null;
     if (loop) loop.data(command);
     else pendingData = command;
   };
@@ -398,6 +414,13 @@ function mainThreadHost(
     sharedInput: shared,
     setBars: (d) => data({ type: "bars", data: d }),
     setSyntheticBars: (count, seed = 1, intraday = false) => data({ type: "synthetic", count, seed, intraday }),
+    setFeed: (spec) => {
+      if (loop) loop.feed(spec);
+      else {
+        pendingFeed = spec;
+        if (spec) pendingData = null;
+      }
+    },
     setLook: (l) => {
       look = { ...look, ...l };
       loop?.options(l);

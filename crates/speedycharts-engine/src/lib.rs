@@ -13,16 +13,23 @@
 //! hundred. Text is returned as [`Label`]s for the host's 2D layer.
 //!
 //! Indicators (from `speedycharts-ta`) draw over the price or in panes of their own.
+//!
+//! Live data: the host either replaces the newest bars ([`Engine::update_bars`]) or
+//! streams trades ([`Engine::push_ticks`]) that are aggregated into bars here. Either
+//! way only the changed tail is recomputed and re-uploaded, and a badge on the chart
+//! says whether the data is live, delayed, a replay, stale or disconnected.
 
 mod data;
 mod layout;
 mod studies;
 mod theme;
 
-use data::{Chunk, Series};
+use data::{Chunk, LOD_MIN_GROUPS, Series, free_levels};
+use speedycharts_feed::{BarBuilder, FeedStatus};
+pub use speedycharts_feed::{DataState, FeedKind, Interval, Session, Tick};
 pub use speedycharts_model::ScaleMode;
 use speedycharts_model::{Bars, TimeScale, scale};
-use speedycharts_render::{BarStyle, ChartFrame, Draw, Rect};
+use speedycharts_render::{BarStyle, ChartFrame, ChunkKind, Draw, Rect};
 pub use speedycharts_render::{RenderError, Renderer, RendererInfo};
 use std::borrow::Cow;
 use studies::Study;
@@ -252,6 +259,29 @@ pub struct Engine {
     /// The last bar is still forming (live data): indicator values on it are drawn as
     /// provisional.
     forming: bool,
+    feed: Option<Feed>,
+    /// Time of the frame being drawn (host clock, ms).
+    now_ms: f64,
+}
+
+/// A live or replayed stream feeding the chart.
+struct Feed {
+    /// Aggregates streamed trades; None when the host sends bars itself.
+    builder: Option<BarBuilder>,
+    status: FeedStatus,
+    source: String,
+    /// What the badge showed last frame (redraw only when it changes).
+    badge: String,
+    /// Trades received (for the debug overlay).
+    ticks: u64,
+}
+
+/// The data-state badge, as drawn.
+pub(crate) struct Badge {
+    pub text: String,
+    pub color: &'static str,
+    /// The newest bar may be drawn as current.
+    pub current: bool,
 }
 
 impl Engine {
@@ -294,6 +324,8 @@ impl Engine {
             draws: Vec::new(),
             studies: Vec::new(),
             forming: false,
+            feed: None,
+            now_ms: 0.0,
         }
     }
 
@@ -338,6 +370,7 @@ impl Engine {
         if wants_derived != self.derived.is_some() {
             self.derived = wants_derived.then(|| Series::new(self.source.bars.heikin_ashi()));
             self.upload_bars();
+            self.drop_lines();
         }
         self.chart_type = t;
         self.ensure_lines();
@@ -422,7 +455,7 @@ impl Engine {
                 if self.studies[i].def.id == next.def.id
                     && self.studies[i].params == next.params =>
             {
-                next.columns = std::mem::take(&mut self.studies[i].columns);
+                next.live = self.studies[i].live.take();
                 next.chunks = std::mem::take(&mut self.studies[i].chunks);
                 self.studies[i] = next;
             }
@@ -456,40 +489,255 @@ impl Engine {
         self.dirty = true;
     }
 
-    /// The series being drawn as bars (derived if there is one).
-    fn drawn(&self) -> &Series {
-        self.derived.as_ref().unwrap_or(&self.source)
+    fn upload_bars(&mut self) {
+        free_levels(&mut self.bar_chunks, ChunkKind::Bars, &mut self.renderer);
+        let series = self.derived.as_ref().unwrap_or(&self.source);
+        series.sync_bar_chunks(&mut self.bar_chunks, 0, &mut self.renderer);
     }
 
-    fn upload_bars(&mut self) {
-        let mut uploads = Vec::new();
-        self.bar_chunks = self.drawn().bar_chunks(&mut uploads);
-        self.renderer.set_chunks(&uploads);
+    fn drop_lines(&mut self) {
+        if let Some(mut l) = self.line_chunks.take() {
+            free_levels(&mut l, ChunkKind::Lines, &mut self.renderer);
+        }
     }
 
     fn ensure_lines(&mut self) {
         if self.chart_type.is_line() && self.line_chunks.is_none() {
-            let mut uploads = Vec::new();
-            self.line_chunks = Some(self.source.line_chunks(&mut uploads));
-            self.renderer.set_line_chunks(&uploads);
+            let mut chunks = Vec::new();
+            self.source
+                .sync_line_chunks(&mut chunks, 0, &mut self.renderer);
+            self.line_chunks = Some(chunks);
         }
+    }
+
+    /// Replace the newest bars: every bar from `tail`'s first time on is replaced by
+    /// `tail` (a forming bar edited in place, new bars appended, or a backfilled
+    /// stretch). Only the changed tail of the pyramid, the GPU chunks and the
+    /// indicators is recomputed. If the newest bar was in view, the view follows.
+    pub fn update_bars(&mut self, tail: &Bars) {
+        if tail.is_empty() {
+            return;
+        }
+        let reaches_end = self
+            .source
+            .bars
+            .time
+            .last()
+            .is_none_or(|&t| tail.time[tail.len() - 1] >= t);
+        if let Some(builder) = self.feed.as_mut().and_then(|f| f.builder.as_mut())
+            && reaches_end
+        {
+            // Continue from the newest bar the host sent.
+            let i = tail.len() - 1;
+            builder.seed(speedycharts_feed::Bar {
+                time: tail.time[i],
+                open: tail.open[i],
+                high: tail.high[i],
+                low: tail.low[i],
+                close: tail.close[i],
+                volume: tail.volume[i],
+            });
+        }
+        self.apply_tail(tail);
+    }
+
+    fn apply_tail(&mut self, tail: &Bars) {
+        let old_n = self.source.bars.len();
+        if old_n == 0 {
+            let info = self.info.clone();
+            return self.set_bars_keep_view(tail.clone(), info, false);
+        }
+        let following = self.time.right >= old_n as f64 - 1.0;
+        let from = self.source.bars.splice_tail(tail);
+        let n = self.source.bars.len();
+        self.source
+            .pyramid
+            .update_from(&self.source.bars, from, LOD_MIN_GROUPS);
+        if let Some(d) = self.derived.as_mut() {
+            self.source.bars.heikin_ashi_update(&mut d.bars, from);
+            d.pyramid.update_from(&d.bars, from, LOD_MIN_GROUPS);
+        }
+        let series = self.derived.as_ref().unwrap_or(&self.source);
+        series.sync_bar_chunks(&mut self.bar_chunks, from, &mut self.renderer);
+        if let Some(l) = self.line_chunks.as_mut() {
+            self.source.sync_line_chunks(l, from, &mut self.renderer);
+        }
+        let ks = self.level_ks();
+        for s in &mut self.studies {
+            s.update(&self.source.bars, &ks, from, &mut self.renderer);
+        }
+        if !self.has_volume {
+            self.has_volume = self.source.bars.max_volume(from, n) > 0.0;
+        }
+        if following && self.has_view {
+            self.time.right += n as f64 - old_n as f64;
+        }
+        self.dirty = true;
+    }
+
+    /// Start a live or replayed stream. With an `interval`, trades sent with
+    /// [`Engine::push_ticks`] are aggregated into bars of that interval (continuing
+    /// from the newest bar); without, the host sends bars with [`Engine::update_bars`].
+    /// The stream counts as stale after `stale_after_ms` without a message.
+    pub fn start_feed(
+        &mut self,
+        kind: FeedKind,
+        source: &str,
+        interval: Option<(Interval, Session, bool)>,
+        stale_after_ms: f64,
+        now_ms: f64,
+    ) {
+        let builder = interval.map(|(iv, session, fill)| {
+            let mut b = BarBuilder::new(iv, session, fill);
+            let bars = &self.source.bars;
+            if let Some(i) = bars.len().checked_sub(1) {
+                b.seed(speedycharts_feed::Bar {
+                    time: bars.time[i],
+                    open: bars.open[i],
+                    high: bars.high[i],
+                    low: bars.low[i],
+                    close: bars.close[i],
+                    volume: bars.volume[i],
+                });
+            }
+            b
+        });
+        self.feed = Some(Feed {
+            builder,
+            status: FeedStatus {
+                kind,
+                connected: false,
+                last_message_ms: now_ms,
+                stale_after_ms,
+            },
+            source: source.to_string(),
+            badge: String::new(),
+            ticks: 0,
+        });
+        self.forming = true;
+        self.dirty = true;
+    }
+
+    /// Stop showing a stream (the chart becomes a plain historical chart).
+    pub fn stop_feed(&mut self) {
+        self.feed = None;
+        self.forming = false;
+        self.dirty = true;
+    }
+
+    /// The stream connected or dropped. A connect counts as a message.
+    pub fn set_feed_connected(&mut self, connected: bool, now_ms: f64) {
+        if let Some(f) = self.feed.as_mut() {
+            f.status.connected = connected;
+            if connected {
+                f.status.last_message_ms = now_ms;
+            }
+        }
+    }
+
+    /// A message (trades or a heartbeat) arrived: the stream is alive.
+    pub fn feed_heartbeat(&mut self, now_ms: f64) {
+        if let Some(f) = self.feed.as_mut() {
+            f.status.last_message_ms = now_ms;
+        }
+    }
+
+    /// Trades from the stream, oldest first. They are aggregated right away (O(1)
+    /// each) and drawn once at the next frame, however many arrive.
+    pub fn push_ticks(&mut self, ticks: &[Tick], now_ms: f64) {
+        let Some(f) = self.feed.as_mut() else {
+            return;
+        };
+        f.status.last_message_ms = now_ms;
+        f.ticks += ticks.len() as u64;
+        if let Some(b) = f.builder.as_mut() {
+            for t in ticks {
+                b.push(t);
+            }
+        }
+    }
+
+    /// Trades received since the feed started.
+    pub fn feed_ticks(&self) -> u64 {
+        self.feed.as_ref().map_or(0, |f| f.ticks)
+    }
+
+    /// Bars the builder produced since the last frame, applied as one update.
+    fn drain_feed(&mut self) {
+        let Some(updates) = self
+            .feed
+            .as_mut()
+            .and_then(|f| f.builder.as_mut())
+            .map(BarBuilder::take)
+        else {
+            return;
+        };
+        if updates.is_empty() {
+            return;
+        }
+        let mut tail = Bars::default();
+        for b in updates.closed.iter().chain(updates.forming.iter()) {
+            tail.push(b.time, b.open, b.high, b.low, b.close, b.volume);
+        }
+        // A forming bar that did not change this frame is still the newest bar: keep it.
+        if updates.forming.is_none()
+            && let Some(f) = self
+                .feed
+                .as_ref()
+                .and_then(|f| f.builder.as_ref())
+                .and_then(BarBuilder::forming)
+            && tail.time.last().is_some_and(|&t| t < f.time)
+        {
+            tail.push(f.time, f.open, f.high, f.low, f.close, f.volume);
+        }
+        self.apply_tail(&tail);
+    }
+
+    /// The badge for the current data state, if a stream is attached.
+    pub(crate) fn badge(&self, now_ms: f64) -> Option<Badge> {
+        let f = self.feed.as_ref()?;
+        let state = f.status.state(now_ms);
+        let age = ((now_ms - f.status.last_message_ms) / 1000.0).max(0.0);
+        let (color, extra) = match state {
+            DataState::Live => ("#26a69a", String::new()),
+            DataState::Delayed => ("#f5a623", String::new()),
+            DataState::Replay => ("#2962ff", String::new()),
+            DataState::Stale => ("#ef5350", format!(" · no data for {}", age_text(age))),
+            DataState::Disconnected => ("#ef5350", format!(" · last data {} ago", age_text(age))),
+        };
+        Some(Badge {
+            text: format!("● {} · {}{extra}", state.label(), f.source),
+            color,
+            current: state.is_current(),
+        })
     }
 
     /// Replace the series. Builds the LOD pyramid, uploads every level to the GPU once
     /// in chunks, and resets the view.
     pub fn set_bars(&mut self, bars: Bars, info: SeriesInfo) {
+        // A new series ends any stream that fed the old one.
+        self.feed = None;
+        self.forming = false;
+        self.set_bars_keep_view(bars, info, true);
+    }
+
+    fn set_bars_keep_view(&mut self, bars: Bars, info: SeriesInfo, reset_view: bool) {
         self.has_volume = bars.max_volume(0, bars.len()) > 0.0;
         self.intraday = scale::is_intraday(&bars.time);
         self.source = Series::new(bars);
         self.derived = (self.chart_type == ChartType::HeikinAshi)
             .then(|| Series::new(self.source.bars.heikin_ashi()));
-        self.line_chunks = None;
+        self.drop_lines();
         self.upload_bars();
         self.ensure_lines();
         for i in 0..self.studies.len() {
             self.compute_study(i);
         }
         self.info = info;
+        self.dirty = true;
+        if !reset_view {
+            return;
+        }
         self.has_view = false;
         for p in &mut self.panes {
             p.zoom = 1.0;
@@ -747,6 +995,16 @@ impl Engine {
         if self.continuous || self.kinetic.active {
             self.dirty = true;
         }
+        self.now_ms = now_ms;
+        self.drain_feed();
+        // The badge's state and age change with time alone: redraw when its text does.
+        if let Some(text) = self.badge(now_ms).map(|b| b.text)
+            && let Some(f) = self.feed.as_mut()
+            && f.badge != text
+        {
+            f.badge = text;
+            self.dirty = true;
+        }
         if !self.dirty {
             self.last_frame_ms = now_ms;
             return Ok(FrameOutcome::Idle);
@@ -766,6 +1024,17 @@ impl Engine {
         self.renderer.render(&frame)?;
         self.dirty = false;
         Ok(FrameOutcome::Rendered)
+    }
+}
+
+/// "4 s", "3 min", "2 h".
+fn age_text(secs: f64) -> String {
+    if secs < 90.0 {
+        format!("{:.0} s", secs.floor())
+    } else if secs < 5400.0 {
+        format!("{:.0} min", (secs / 60.0).floor())
+    } else {
+        format!("{:.0} h", (secs / 3600.0).floor())
     }
 }
 

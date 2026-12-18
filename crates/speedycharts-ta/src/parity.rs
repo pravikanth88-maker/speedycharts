@@ -494,3 +494,30 @@ fn create_rejects_unknown_and_clamps() {
     let cols = batch(create("sma", &[0.0]).unwrap(), &bars);
     assert_eq!(cols[0], bars.close);
 }
+
+#[test]
+fn live_from_history_matches_batch_and_continues() {
+    let bars = synthetic::daily(800, 250.0, 31);
+    let mut head = bars.clone();
+    head.truncate(500);
+    for def in crate::catalog() {
+        let make = || crate::create(def.id, &[]).unwrap();
+        let full = crate::batch(make(), &bars);
+        let mut live = Live::with_history(make(), &head);
+        assert_eq!(live.len(), 500);
+        // The last history bar was forming: revise it with its final values, then go on.
+        live.revise_last(&Bar::of(&bars, 499));
+        for i in 500..bars.len() {
+            live.push(&Bar::of(&bars, i));
+        }
+        for (o, col) in full.iter().enumerate() {
+            for (i, (&a, &b)) in col.iter().zip(&live.columns()[o]).enumerate() {
+                assert!(
+                    a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+                    "{} output {o} bar {i}: {a} vs {b}",
+                    def.id
+                );
+            }
+        }
+    }
+}

@@ -60,6 +60,8 @@ export function DebugOverlay({ host, info, error, stats, sharedInput, isolated, 
           <div className="row"><span>Dropped (window)</span><b className={stats.dropped > 0 ? "warn" : ""}>{stats.dropped}</b></div>
           <div className="row"><span>Input → frame p50 / p99</span><b>{stats.inputLatencyP50 ? `${ms(stats.inputLatencyP50)} / ${ms(stats.inputLatencyP99)}` : "move pointer"}</b></div>
           <div className="row"><span>Rendered / idle frames</span><b>{stats.renderedFrames} / {stats.idleFrames}</b></div>
+          {stats.bars !== undefined && <div className="row"><span>Bars</span><b>{stats.bars.toLocaleString("en")}</b></div>}
+          {!!stats.ticksPerSec && <div className="row"><span>Trades streamed</span><b>{Math.round(stats.ticksPerSec).toLocaleString("en")} /s</b></div>}
           {stats.deviceLost && <div className="error">GPU device lost: {stats.deviceLost}</div>}
           <Sparkline values={history} budget={budget} />
           <div className="muted small">frame interval p99, last 60 s; line = one refresh{jank ? " · jank ON" : ""}</div>

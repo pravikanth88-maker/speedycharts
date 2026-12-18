@@ -403,15 +403,21 @@ impl Engine {
                             .push(label(pw + 8.0, y, tick.label, Align::Left, t.text));
                     }
 
-                    // Last price tag.
+                    // Last price tag; grey when the data is not current (stale or
+                    // disconnected), so an old price never looks live.
                     let last = drawn.bars.close[n - 1];
                     let last_up = n < 2 || last >= drawn.bars.close[n - 2];
+                    let current = self.badge(self.now_ms).is_none_or(|b| b.current);
                     let ly = ps.y_of(last);
                     if (top..=top + height).contains(&ly) {
-                        let c = if last_up { t.up } else { t.down };
+                        let (c, css) = match (current, last_up) {
+                            (false, _) => ([0.47, 0.48, 0.53, 1.0], "#787b86"),
+                            (true, true) => (t.up, t.up_css),
+                            (true, false) => (t.down, t.down_css),
+                        };
                         self.back.push(hline(ly, 0.0, pw, with_alpha(c, 0.35)));
                         self.labels.push(Label {
-                            background: Some(if last_up { t.up_css } else { t.down_css }),
+                            background: Some(css),
                             bold: true,
                             ..label(
                                 pw + 4.0,
@@ -647,6 +653,12 @@ impl Engine {
                 t.text_strong,
             )
         });
+        if let Some(b) = self.badge(self.now_ms) {
+            self.labels.push(Label {
+                bold: true,
+                ..label(14.0, 13.0, b.text, Align::After, b.color)
+            });
+        }
         let f = |v: f64| format::price(v, price_decimals.min(4));
         let mut text = if is_line {
             format!(
@@ -684,8 +696,8 @@ impl Engine {
             labels.push(label(10.0, y, s.title(), Align::Left, t.text));
             // Outputs without a value here (e.g. Supertrend's inactive side) are left
             // out, unless none has one yet (warm-up).
-            let any = s.columns.iter().any(|c| c[i].is_finite());
-            for (o, col) in s.columns.iter().enumerate() {
+            let any = s.columns().iter().any(|c| c[i].is_finite());
+            for (o, col) in s.columns().iter().enumerate() {
                 if any && !col[i].is_finite() {
                     continue;
                 }

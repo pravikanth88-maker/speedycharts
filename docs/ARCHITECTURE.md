@@ -57,8 +57,9 @@ See [RESEARCH.md](RESEARCH.md) for the user problems and competing projects behi
 │    local store: DuckDB (bars, over Parquet) · SQLite (instruments, layouts, drawings, settings)      │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
 
-Browser build: the same main thread + worker; the feed hub runs as a separate local process and is
-reached over WebSocket (binary frames). Nothing else changes.
+Browser build: the same main thread + worker. Sources that a browser can reach directly (public
+exchange streams such as Binance) run in the chart's worker; brokers and files go through the
+feed hub, a separate local process reached over WebSocket (binary frames). Nothing else changes.
 ```
 
 ### Why a worker + WASM + WebGPU, inside Tauri
@@ -425,6 +426,19 @@ pub trait Source: Send + Sync {
     async fn subscribe(&self, ids: &[InstrumentRef], kind: StreamKind) -> Result<TickStream>;
 }
 ```
+
+**What runs where (as built in M3).** `speedycharts-feed` holds the parts with no I/O: the `Tick` /
+`Bar` types, intervals and exchange sessions (`Interval`, `Session`: NSE hourly bars start at 09:15;
+daily, weekly and monthly bars at local midnight), the tick → bar `BarBuilder` (O(1) per trade,
+drained once per frame, late and out-of-session trades counted and dropped, empty intervals filled
+for sources that do so), and the data-state rules (`FeedStatus` → live / delayed / replay / stale /
+disconnected). Because it has no I/O it also compiles to WASM: in the browser, a source in the
+worker hands trades to the engine, which aggregates them, merges the changed tail into the bars and
+updates only that tail of the pyramid, the GPU chunks (written in place; buffers grow by GPU copy)
+and every indicator (through `Live`, so closed bars never change). A badge on every chart shows the
+state, the source and, when stale or disconnected, how long ago data last arrived; the last-price
+tag turns grey whenever the data is not current. The `Source` trait below, for the native hub, is
+still to come.
 
 The feed hub:
 - normalises every source to one `Tick` / `Bar` schema (UTC ns, f64 prices, source and quality flags);

@@ -46,16 +46,32 @@ impl Level {
             close: Vec::with_capacity(groups),
             volume: Vec::with_capacity(groups),
         };
-        for g in 0..groups {
+        out.rebuild_from(0, o, h, l, c, v);
+        out
+    }
+
+    /// Recompute groups `g0..` from the level below (columns `o..v`).
+    fn rebuild_from(&mut self, g0: usize, o: &[f64], h: &[f64], l: &[f64], c: &[f64], v: &[f64]) {
+        let groups = o.len().div_ceil(2);
+        let g0 = g0.min(self.len());
+        for col in [
+            &mut self.open,
+            &mut self.high,
+            &mut self.low,
+            &mut self.close,
+            &mut self.volume,
+        ] {
+            col.truncate(g0);
+        }
+        for g in g0..groups {
             let a = 2 * g;
             let b = (a + 1).min(o.len() - 1);
-            out.open.push(o[a]);
-            out.high.push(fmax(h[a], h[b]));
-            out.low.push(fmin(l[a], l[b]));
-            out.close.push(c[b]);
-            out.volume.push(if a == b { v[a] } else { v[a] + v[b] });
+            self.open.push(o[a]);
+            self.high.push(fmax(h[a], h[b]));
+            self.low.push(fmin(l[a], l[b]));
+            self.close.push(c[b]);
+            self.volume.push(if a == b { v[a] } else { v[a] + v[b] });
         }
-        out
     }
 }
 
@@ -102,6 +118,52 @@ impl Pyramid {
 
     /// Level number (0 = raw bars) whose groups are at least `min_px` wide at `spacing`
     /// pixels per bar, or the coarsest level available.
+    /// Bring the pyramid up to date after bars changed from index `from` onwards
+    /// (edited, appended or removed). Only the affected groups of each level are
+    /// recomputed: O(changed bars), not O(all bars).
+    pub fn update_from(&mut self, bars: &Bars, from: usize, min_groups: usize) {
+        let mut g = from;
+        for j in 0..self.levels.len() {
+            g /= 2;
+            let (below, rest) = self.levels.split_at_mut(j);
+            let level = &mut rest[0];
+            match below.last() {
+                None => level.rebuild_from(
+                    g,
+                    &bars.open,
+                    &bars.high,
+                    &bars.low,
+                    &bars.close,
+                    &bars.volume,
+                ),
+                Some(p) => level.rebuild_from(g, &p.open, &p.high, &p.low, &p.close, &p.volume),
+            }
+        }
+        // Levels the series has outgrown or no longer needs.
+        let top = |p: &Self| p.levels.last().map_or(bars.len(), Level::len);
+        while top(self) > min_groups.max(1) {
+            let next = match self.levels.last() {
+                None => Level::from_columns(
+                    2,
+                    &bars.open,
+                    &bars.high,
+                    &bars.low,
+                    &bars.close,
+                    &bars.volume,
+                ),
+                Some(p) => {
+                    Level::from_columns(p.k * 2, &p.open, &p.high, &p.low, &p.close, &p.volume)
+                }
+            };
+            self.levels.push(next);
+        }
+        while self.levels.len() >= 2
+            && self.levels[self.levels.len() - 2].len() <= min_groups.max(1)
+        {
+            self.levels.pop();
+        }
+    }
+
     pub fn level_for(&self, spacing: f64, min_px: f64) -> usize {
         let mut j = 0;
         let mut k = 1.0;
@@ -176,5 +238,29 @@ mod tests {
         assert_eq!(p.level_for(6.0, 2.5), 0);
         assert_eq!(p.level_for(1.0, 2.5), 2);
         assert_eq!(p.level_for(0.001, 2.5), 12);
+    }
+
+    #[test]
+    fn incremental_update_matches_a_full_build() {
+        let all = bars(5000);
+        let mut part = all.clone();
+        part.truncate(3000);
+        let mut p = Pyramid::build(&part, 16);
+        // Append in uneven steps, editing the last bar each time like a live feed.
+        let mut n = 3000;
+        for step in [1usize, 7, 64, 500, 1428] {
+            let from = n - 1;
+            n += step;
+            let mut b = all.clone();
+            b.truncate(n);
+            b.close[n - 1] += 0.25; // forming bar, not final yet
+            p.update_from(&b, from, 16);
+            assert_eq!(p, Pyramid::build(&b, 16), "after {n} bars");
+        }
+        // Shrinking (a backfill that replaced the tail with fewer bars).
+        let mut b = all.clone();
+        b.truncate(40);
+        p.update_from(&b, 30, 16);
+        assert_eq!(p, Pyramid::build(&b, 16));
     }
 }

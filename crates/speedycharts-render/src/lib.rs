@@ -132,6 +132,35 @@ pub enum DrawKind {
     Histogram,
 }
 
+/// The three kinds of GPU chunk store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChunkKind {
+    /// [`BarInstance`]s, for `Bars` and `Volume` draws.
+    Bars = 0,
+    /// [`LinePoint`]s, for `Line` and `Fill` draws.
+    Lines = 1,
+    /// One f32 per point, for `Series` and `Histogram` draws.
+    Series = 2,
+}
+
+/// Where chunk data goes. The renderer is one; tests use a plain in-memory one.
+pub trait ChunkSink {
+    /// Write `items` (elements of `stride` bytes) at element `offset` of chunk `id`,
+    /// or of a new chunk when `id` is None, and set its length to `len` elements.
+    /// The chunk grows as needed, keeping what is before `offset`. Returns the id.
+    fn write_chunk(
+        &mut self,
+        kind: ChunkKind,
+        id: Option<u32>,
+        offset: u32,
+        items: &[u8],
+        stride: u32,
+        len: u32,
+    ) -> u32;
+    /// Free a chunk; its id may be reused.
+    fn free_chunk(&mut self, kind: ChunkKind, id: u32);
+}
+
 /// One instanced draw from one chunk, with its own camera, inside one pane.
 #[derive(Clone, Debug)]
 pub struct Draw {
@@ -199,10 +228,9 @@ pub struct Renderer {
     uniform_staging: Vec<u8>,
     bgl: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
-    chunks: Vec<(wgpu::Buffer, u32)>,
-    line_chunks: Vec<(wgpu::Buffer, u32)>,
-    /// Indicator data; slots are reused after removal.
-    series_chunks: Vec<Option<(wgpu::Buffer, u32)>>,
+    /// Chunk stores by [`ChunkKind`]: buffer and length in elements. Slots are
+    /// reused after a chunk is freed.
+    stores: [Vec<Option<(wgpu::Buffer, u32)>>; 3],
     rect_buffer: wgpu::Buffer,
     rect_capacity: u64,
     info: RendererInfo,
@@ -427,9 +455,7 @@ impl Renderer {
             uniform_staging: Vec::new(),
             bgl,
             bind_group,
-            chunks: Vec::new(),
-            line_chunks: Vec::new(),
-            series_chunks: Vec::new(),
+            stores: [Vec::new(), Vec::new(), Vec::new()],
             rect_buffer,
             rect_capacity,
             info,
@@ -489,55 +515,9 @@ impl Renderer {
         })
     }
 
-    fn upload<T: bytemuck::Pod>(&self, label: &str, items: &[T]) -> (wgpu::Buffer, u32) {
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            // Room for one extra element, so a second binding can start one later.
-            size: (std::mem::size_of_val(items) + std::mem::size_of::<T>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        if !items.is_empty() {
-            self.queue
-                .write_buffer(&buffer, 0, bytemuck::cast_slice(items));
-        }
-        (buffer, items.len() as u32)
-    }
-
-    /// Replace all bar chunks. Done once per dataset, not per frame; chunk `i` of the
-    /// slice is referred to as `Draw::chunk == i` for bar and volume draws.
-    pub fn set_chunks(&mut self, chunks: &[Vec<BarInstance>]) {
-        self.chunks = chunks.iter().map(|c| self.upload("bar chunk", c)).collect();
-    }
-
-    /// Replace all line chunks (for line and fill draws). Each chunk should repeat the
-    /// next chunk's first point at its end, so lines continue across chunks.
-    pub fn set_line_chunks(&mut self, chunks: &[Vec<LinePoint>]) {
-        self.line_chunks = chunks
-            .iter()
-            .map(|c| self.upload("line chunk", c))
-            .collect();
-    }
-
-    /// Upload one series chunk (indicator values relative to an origin, `SERIES_GAP`
-    /// for gaps) and return its id for `Draw::chunk`. A chunk should repeat the next
-    /// chunk's first value at its end, so lines continue across chunks.
-    pub fn add_series_chunk(&mut self, values: &[f32]) -> u32 {
-        let entry = Some(self.upload("series chunk", values));
-        if let Some(i) = self.series_chunks.iter().position(Option::is_none) {
-            self.series_chunks[i] = entry;
-            i as u32
-        } else {
-            self.series_chunks.push(entry);
-            (self.series_chunks.len() - 1) as u32
-        }
-    }
-
-    /// Free a series chunk; its id may be reused.
-    pub fn remove_series_chunk(&mut self, id: u32) {
-        if let Some(slot) = self.series_chunks.get_mut(id as usize) {
-            *slot = None;
-        }
+    /// Chunks currently held, per kind (for tests and the debug overlay).
+    pub fn chunk_count(&self, kind: ChunkKind) -> usize {
+        self.stores[kind as usize].iter().flatten().count()
     }
 
     /// Write slot 0 (canvas camera) and one slot per draw, growing the buffer if needed.
@@ -633,14 +613,14 @@ impl Renderer {
                 if vw == 0 || vh == 0 {
                     continue;
                 }
-                let chunk = match d.kind {
-                    DrawKind::Bars | DrawKind::Volume => self.chunks.get(d.chunk as usize),
-                    DrawKind::Line | DrawKind::Fill => self.line_chunks.get(d.chunk as usize),
-                    DrawKind::Series | DrawKind::Histogram => self
-                        .series_chunks
-                        .get(d.chunk as usize)
-                        .and_then(Option::as_ref),
+                let kind = match d.kind {
+                    DrawKind::Bars | DrawKind::Volume => ChunkKind::Bars,
+                    DrawKind::Line | DrawKind::Fill => ChunkKind::Lines,
+                    DrawKind::Series | DrawKind::Histogram => ChunkKind::Series,
                 };
+                let chunk = self.stores[kind as usize]
+                    .get(d.chunk as usize)
+                    .and_then(Option::as_ref);
                 let needs_next =
                     matches!(d.kind, DrawKind::Line | DrawKind::Fill | DrawKind::Series) as u32;
                 let Some((buffer, count)) = chunk else {
@@ -728,6 +708,138 @@ impl Renderer {
                 "could not acquire a surface texture".into(),
             )),
         }
+    }
+}
+
+impl ChunkSink for Renderer {
+    fn write_chunk(
+        &mut self,
+        kind: ChunkKind,
+        id: Option<u32>,
+        offset: u32,
+        items: &[u8],
+        stride: u32,
+        len: u32,
+    ) -> u32 {
+        let store = &mut self.stores[kind as usize];
+        let id = match id {
+            Some(id) => id,
+            None => match store.iter().position(Option::is_none) {
+                Some(i) => i as u32,
+                None => {
+                    store.push(None);
+                    (store.len() - 1) as u32
+                }
+            },
+        };
+        let stride = stride as u64;
+        let offset_bytes = offset as u64 * stride;
+        // Room for one element past the end, so a second binding can start one later.
+        let need = (offset_bytes + items.len() as u64).max(len as u64 * stride) + stride;
+        let slot = &mut store[id as usize];
+        let fits = slot.as_ref().is_some_and(|(b, _)| b.size() >= need);
+        if !fits {
+            // Grow geometrically so a live tail re-allocates rarely; keep the prefix.
+            let old = slot.take();
+            let size = old
+                .as_ref()
+                .map_or(need, |(b, _)| need.max(b.size() * 2))
+                .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(match kind {
+                    ChunkKind::Bars => "bar chunk",
+                    ChunkKind::Lines => "line chunk",
+                    ChunkKind::Series => "series chunk",
+                }),
+                size,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            if let Some((prev, _)) = old {
+                let keep = offset_bytes.min(prev.size()) / 4 * 4;
+                if keep > 0 {
+                    let mut enc =
+                        self.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("chunk grow"),
+                            });
+                    enc.copy_buffer_to_buffer(&prev, 0, &buffer, 0, keep);
+                    self.queue.submit([enc.finish()]);
+                }
+            }
+            *slot = Some((buffer, 0));
+        }
+        let (buffer, count) = slot.as_mut().expect("just ensured");
+        if !items.is_empty() {
+            self.queue.write_buffer(buffer, offset_bytes, items);
+        }
+        *count = len;
+        id
+    }
+
+    fn free_chunk(&mut self, kind: ChunkKind, id: u32) {
+        if let Some(slot) = self.stores[kind as usize].get_mut(id as usize) {
+            *slot = None;
+        }
+    }
+}
+
+/// An in-memory [`ChunkSink`], for tests of chunk bookkeeping without a GPU.
+#[derive(Default)]
+pub struct MemorySink {
+    /// Bytes per chunk, per kind; `None` once freed.
+    pub stores: [Vec<Option<Vec<u8>>>; 3],
+    pub lens: [Vec<u32>; 3],
+}
+
+impl MemorySink {
+    /// Elements of a chunk, decoded.
+    pub fn read<T: bytemuck::Pod>(&self, kind: ChunkKind, id: u32) -> Vec<T> {
+        let k = kind as usize;
+        let bytes = self.stores[k][id as usize].as_ref().expect("live chunk");
+        let n = self.lens[k][id as usize] as usize;
+        bytemuck::pod_collect_to_vec::<u8, T>(&bytes[..n * std::mem::size_of::<T>()])
+    }
+
+    pub fn live(&self, kind: ChunkKind) -> usize {
+        self.stores[kind as usize].iter().flatten().count()
+    }
+}
+
+impl ChunkSink for MemorySink {
+    fn write_chunk(
+        &mut self,
+        kind: ChunkKind,
+        id: Option<u32>,
+        offset: u32,
+        items: &[u8],
+        stride: u32,
+        len: u32,
+    ) -> u32 {
+        let k = kind as usize;
+        let id = id.unwrap_or_else(|| match self.stores[k].iter().position(Option::is_none) {
+            Some(i) => i as u32,
+            None => {
+                self.stores[k].push(None);
+                self.lens[k].push(0);
+                (self.stores[k].len() - 1) as u32
+            }
+        });
+        let buf = self.stores[k][id as usize].get_or_insert_with(Vec::new);
+        let at = (offset * stride) as usize;
+        let need = (at + items.len()).max((len * stride) as usize);
+        if buf.len() < need {
+            buf.resize(need, 0);
+        }
+        buf[at..at + items.len()].copy_from_slice(items);
+        self.lens[k][id as usize] = len;
+        id
+    }
+
+    fn free_chunk(&mut self, kind: ChunkKind, id: u32) {
+        self.stores[kind as usize][id as usize] = None;
     }
 }
 

@@ -2,7 +2,7 @@
 
 A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rendering, React for the UI, and pluggable market data sources.
 
-> **Status: M4.** A WASM engine draws candles, hollow candles, OHLC, Heikin-Ashi, line, area and baseline charts with WebGPU or WebGL2, in a Web Worker or on the main thread. Linear, log and percent price scales; volume overlaid or in its own resizable pane. 15 indicators (SMA, EMA, WMA, Bollinger, Donchian, Keltner, VWAP, Supertrend, RSI, MACD, Stochastic, ATR, ADX, OBV, volume MA), parity-tested and repaint-free, over the price or in their own panes. It pans, zooms and stays at 60 fps from one day to ten years of 1-minute bars through a level-of-detail pyramid. Dark and light themes. No drawings or live data yet. The architecture and roadmap are open for feedback.
+> **Status: M3 + M4.** A WASM engine draws candles, hollow candles, OHLC, Heikin-Ashi, line, area and baseline charts with WebGPU or WebGL2, in a Web Worker or on the main thread. Linear, log and percent price scales; volume overlaid or in its own resizable pane. 15 indicators (SMA, EMA, WMA, Bollinger, Donchian, Keltner, VWAP, Supertrend, RSI, MACD, Stochastic, ATR, ADX, OBV, volume MA), parity-tested and repaint-free, over the price or in their own panes. It pans, zooms and stays at 60 fps from one day to ten years of 1-minute bars through a level-of-detail pyramid. Dark and light themes. Live data: streams Binance trades (or a synthetic replay at up to 200,000 trades/s) into the chart, updating only the newest bars and indicators, with a live/stale badge on every chart. No drawings or data store yet. The architecture and roadmap are open for feedback.
 
 ## Why
 

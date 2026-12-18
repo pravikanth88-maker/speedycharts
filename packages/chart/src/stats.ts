@@ -18,6 +18,10 @@ export interface FrameStats {
   renderedFrames: number;
   idleFrames: number;
   deviceLost: string | null;
+  /** Trades per second streamed into the chart (0 without a feed). */
+  ticksPerSec?: number;
+  /** Bars in the chart. */
+  bars?: number;
 }
 
 function percentile(sorted: number[], p: number): number {

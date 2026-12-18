@@ -1,6 +1,6 @@
 use speedycharts_engine::{
-    Align, ChartType, Engine, FrameOutcome, InputState, Renderer, ScaleMode, SeriesInfo, Theme,
-    VolumeMode,
+    Align, ChartType, Engine, FeedKind, FrameOutcome, InputState, Interval, Renderer, ScaleMode,
+    SeriesInfo, Session, Theme, Tick, VolumeMode,
 };
 use speedycharts_model::{Bars, synthetic};
 use wasm_bindgen::prelude::*;
@@ -316,6 +316,106 @@ impl ChartEngine {
             },
         );
         Ok(())
+    }
+
+    /// Replace the newest bars from `time[0]` on (a forming bar edited in place, new
+    /// bars appended, or a backfilled stretch). Only the changed tail is recomputed.
+    #[wasm_bindgen(js_name = updateBars)]
+    pub fn update_bars(
+        &mut self,
+        time: Vec<f64>,
+        open: Vec<f64>,
+        high: Vec<f64>,
+        low: Vec<f64>,
+        close: Vec<f64>,
+        volume: Vec<f64>,
+    ) -> Result<(), JsValue> {
+        let time = time.into_iter().map(|t| t as i64).collect();
+        let bars = Bars::new(time, open, high, low, close, volume).map_err(err)?;
+        self.engine.update_bars(&bars);
+        Ok(())
+    }
+
+    /// Attach a stream. `kind`: "live", "delayed" or "replay". With `interval` ("1s",
+    /// "1m", "1h", "1d", …), trades from `pushTicks` are aggregated into bars here,
+    /// in `session` ("always" or "nse") with `utc_offset_secs` for daily and longer
+    /// bars; `fill_gaps` adds flat bars for intervals without trades.
+    #[wasm_bindgen(js_name = startFeed)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_feed(
+        &mut self,
+        kind: &str,
+        source: &str,
+        interval: Option<String>,
+        session: &str,
+        utc_offset_secs: f64,
+        fill_gaps: bool,
+        stale_after_ms: f64,
+        now_ms: f64,
+    ) -> Result<(), JsValue> {
+        let kind = match kind {
+            "live" => FeedKind::Live,
+            "delayed" => FeedKind::Delayed,
+            "replay" => FeedKind::Replay,
+            k => return Err(JsValue::from_str(&format!("unknown feed kind '{k}'"))),
+        };
+        let interval = match interval {
+            None => None,
+            Some(iv) => {
+                let iv = Interval::parse(&iv)
+                    .ok_or_else(|| JsValue::from_str(&format!("bad interval '{iv}'")))?;
+                let session = match session {
+                    "nse" => Session::nse(),
+                    _ => Session::always(utc_offset_secs as i64),
+                };
+                Some((iv, session, fill_gaps))
+            }
+        };
+        self.engine
+            .start_feed(kind, source, interval, stale_after_ms, now_ms);
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = stopFeed)]
+    pub fn stop_feed(&mut self) {
+        self.engine.stop_feed();
+    }
+
+    #[wasm_bindgen(js_name = setFeedConnected)]
+    pub fn set_feed_connected(&mut self, connected: bool, now_ms: f64) {
+        self.engine.set_feed_connected(connected, now_ms);
+    }
+
+    #[wasm_bindgen(js_name = feedHeartbeat)]
+    pub fn feed_heartbeat(&mut self, now_ms: f64) {
+        self.engine.feed_heartbeat(now_ms);
+    }
+
+    /// Trades, oldest first: times in ms since the Unix epoch, prices, sizes.
+    #[wasm_bindgen(js_name = pushTicks)]
+    pub fn push_ticks(&mut self, time_ms: &[f64], price: &[f64], size: &[f64], now_ms: f64) {
+        let ticks: Vec<Tick> = time_ms
+            .iter()
+            .zip(price)
+            .zip(size)
+            .map(|((&t, &p), &s)| Tick {
+                time_ms: t as i64,
+                price: p,
+                size: s,
+            })
+            .collect();
+        self.engine.push_ticks(&ticks, now_ms);
+    }
+
+    /// Trades received since the feed started.
+    #[wasm_bindgen(js_name = feedTicks)]
+    pub fn feed_ticks(&self) -> f64 {
+        self.engine.feed_ticks() as f64
+    }
+
+    #[wasm_bindgen(js_name = barCount)]
+    pub fn bar_count(&self) -> f64 {
+        self.engine.bar_count() as f64
     }
 
     /// Load a reproducible synthetic series (for demos and benchmarks): daily bars,

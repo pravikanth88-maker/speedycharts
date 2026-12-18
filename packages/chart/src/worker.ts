@@ -2,7 +2,7 @@
 // WorkerHost: the engine and its frame loop live here, away from the page's main thread.
 import { ControlBlockReader, type InputSnapshot } from "./control-block";
 import { applyIndicator, catalogOf, runLoop, type InputSource, type LoopHandle } from "./loop";
-import type { ChartLook, DataCommand, FromWorker, IndicatorSpec, RendererInfo, ToWorker } from "./protocol";
+import type { ChartLook, DataCommand, FeedSpec, FromWorker, IndicatorSpec, RendererInfo, ToWorker } from "./protocol";
 import init, { createEngineOffscreen, type ChartEngine } from "./wasm/speedycharts_wasm.js";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -13,6 +13,7 @@ let latest: InputSnapshot | null = null; // used only without SharedArrayBuffer
 // Settings and data can arrive before the engine is ready.
 let continuous = false;
 let pendingData: DataCommand | null = null;
+let pendingFeed: FeedSpec | null = null;
 let look: ChartLook = {};
 let engineRef: ChartEngine | null = null;
 const indicators = new Map<number, IndicatorSpec>();
@@ -41,12 +42,15 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
           "worker",
           (stats) => post({ type: "stats", stats }),
           (cursor) => post({ type: "cursor", cursor }),
+          (r) => post({ type: "feedReport", ...r }),
         );
         loop.setContinuous(continuous);
         loop.options(look);
         engineRef = engine;
         if (pendingData) loop.data(pendingData);
         pendingData = null;
+        if (pendingFeed) loop.feed(pendingFeed);
+        pendingFeed = null;
         for (const [id, spec] of indicators) indicator(id, spec);
         post({ type: "ready", info: engine.info() as RendererInfo, catalog: catalogOf(engine) });
       } catch (e) {
@@ -62,8 +66,16 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
       loop?.setContinuous(msg.on);
       break;
     case "data":
+      pendingFeed = null;
       if (loop) loop.data(msg.command);
       else pendingData = msg.command;
+      break;
+    case "feed":
+      if (loop) loop.feed(msg.spec);
+      else {
+        pendingFeed = msg.spec;
+        if (msg.spec) pendingData = null;
+      }
       break;
     case "look":
       look = { ...look, ...msg.look };

@@ -117,6 +117,92 @@ impl Bars {
         out
     }
 
+    /// Recompute Heikin-Ashi bars `from..` into `ha` (which holds this series' HA
+    /// bars, possibly stale from `from` on).
+    pub fn heikin_ashi_update(&self, ha: &mut Bars, from: usize) {
+        let from = from.min(ha.len());
+        ha.truncate(from);
+        let (mut po, mut pc) = if from > 0 {
+            (ha.open[from - 1], ha.close[from - 1])
+        } else {
+            (0.0, 0.0)
+        };
+        for i in from..self.len() {
+            let c = (self.open[i] + self.high[i] + self.low[i] + self.close[i]) * 0.25;
+            let o = if i == 0 {
+                (self.open[0] + self.close[0]) * 0.5
+            } else {
+                (po + pc) * 0.5
+            };
+            ha.time.push(self.time[i]);
+            ha.volume.push(self.volume[i]);
+            ha.open.push(o);
+            ha.close.push(c);
+            ha.high.push(self.high[i].max(o).max(c));
+            ha.low.push(self.low[i].min(o).min(c));
+            po = o;
+            pc = c;
+        }
+    }
+
+    /// Keep the first `len` bars.
+    pub fn truncate(&mut self, len: usize) {
+        self.time.truncate(len);
+        for c in [
+            &mut self.open,
+            &mut self.high,
+            &mut self.low,
+            &mut self.close,
+            &mut self.volume,
+        ] {
+            c.truncate(len);
+        }
+    }
+
+    /// Append one bar (times must keep increasing; not checked here).
+    pub fn push(&mut self, time: i64, open: f64, high: f64, low: f64, close: f64, volume: f64) {
+        self.time.push(time);
+        self.open.push(open);
+        self.high.push(high);
+        self.low.push(low);
+        self.close.push(close);
+        self.volume.push(volume);
+    }
+
+    /// Merge `other` (sorted by time) into the end of the series: bars from
+    /// `other.time[0]` up to its last time are replaced by `other`, and newer bars are
+    /// kept (a backfill or repair in the middle leaves the forming bar alone). Returns
+    /// the index of the first changed bar.
+    pub fn splice_tail(&mut self, other: &Bars) -> usize {
+        let (Some(&t0), Some(&t1)) = (other.time.first(), other.time.last()) else {
+            return self.len();
+        };
+        let from = self.time.partition_point(|&t| t < t0);
+        let after = self.time.partition_point(|&t| t <= t1);
+        let keep = Bars {
+            time: self.time.split_off(after),
+            open: self.open.split_off(after),
+            high: self.high.split_off(after),
+            low: self.low.split_off(after),
+            close: self.close.split_off(after),
+            volume: self.volume.split_off(after),
+        };
+        self.truncate(from);
+        for src in [other, &keep] {
+            for i in 0..src.len() {
+                self.push(
+                    src.time[i],
+                    src.open[i],
+                    src.high[i],
+                    src.low[i],
+                    src.close[i],
+                    src.volume[i],
+                );
+            }
+        }
+        from
+    }
+
     /// Highest volume over `[from, to)`.
     pub fn max_volume(&self, from: usize, to: usize) -> f64 {
         let to = to.min(self.len());
@@ -190,5 +276,55 @@ mod tests {
         assert_eq!(b.price_range(1, 2), Some((10.0, 13.0)));
         assert_eq!(b.price_range(2, 2), None);
         assert_eq!(b.max_volume(0, 99), 300.0);
+    }
+
+    #[test]
+    fn heikin_ashi_update_matches_full() {
+        let b = crate::synthetic::daily(500, 100.0, 9);
+        let mut ha = b.heikin_ashi();
+        ha.close[450] = -1.0; // stale from 450 on
+        b.heikin_ashi_update(&mut ha, 450);
+        let full = b.heikin_ashi();
+        assert_eq!(ha.open, full.open);
+        assert_eq!(ha.close, full.close);
+        assert_eq!(ha.time, full.time);
+    }
+
+    #[test]
+    fn splice_replaces_overlap_and_appends() {
+        let mut b = Bars::new(
+            vec![1, 2, 3],
+            vec![1.0; 3],
+            vec![1.0; 3],
+            vec![1.0; 3],
+            vec![1.0; 3],
+            vec![0.0; 3],
+        )
+        .unwrap();
+        let tail = Bars::new(
+            vec![3, 4],
+            vec![2.0; 2],
+            vec![2.0; 2],
+            vec![2.0; 2],
+            vec![2.0; 2],
+            vec![0.0; 2],
+        )
+        .unwrap();
+        assert_eq!(b.splice_tail(&tail), 2);
+        assert_eq!(b.time, vec![1, 2, 3, 4]);
+        assert_eq!(b.close, vec![1.0, 1.0, 2.0, 2.0]);
+        // A repair in the middle keeps the newer bars.
+        let mid = Bars::new(
+            vec![2],
+            vec![9.0],
+            vec![9.0],
+            vec![9.0],
+            vec![9.0],
+            vec![0.0],
+        )
+        .unwrap();
+        assert_eq!(b.splice_tail(&mid), 1);
+        assert_eq!(b.time, vec![1, 2, 3, 4]);
+        assert_eq!(b.close, vec![1.0, 9.0, 2.0, 2.0]);
     }
 }

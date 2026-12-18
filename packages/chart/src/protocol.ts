@@ -81,6 +81,16 @@ export interface IndicatorSpec {
   overlay?: boolean;
 }
 
+/**
+ * A streaming source. The chart loads its history, then streams trades into bars of
+ * `interval` ("1s", "1m", "5m", "1h", "1d", …) and shows the data state on the chart.
+ */
+export type FeedSpec =
+  /** Binance public market data (no key): history over REST, trades over WebSocket. */
+  | { kind: "binance"; symbol: string; interval: string; historyBars?: number }
+  /** Synthetic trades at a fixed rate after a synthetic 1-second history (stress tests). */
+  | { kind: "replay"; ticksPerSecond: number; historyBars?: number; startPrice?: number; seed?: number };
+
 export type DataCommand =
   | { type: "bars"; data: BarData }
   | { type: "synthetic"; count: number; seed: number; intraday?: boolean };
@@ -102,11 +112,13 @@ export type ToWorker =
   | { type: "look"; look: ChartLook }
   /** Add or replace indicator `id`; `spec` null removes it. */
   | { type: "indicator"; id: number; spec: IndicatorSpec | null }
+  | { type: "feed"; spec: FeedSpec | null }
   | { type: "dispose" };
 
 export type FromWorker =
   | { type: "ready"; info: RendererInfo; catalog: IndicatorDef[] }
   | { type: "indicatorError"; id: number; message: string }
+  | { type: "feedReport"; error?: string; info?: string }
   | { type: "error"; message: string }
   | { type: "stats"; stats: FrameStats }
   | { type: "cursor"; cursor: string };
