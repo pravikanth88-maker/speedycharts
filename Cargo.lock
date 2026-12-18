@@ -3446,6 +3446,7 @@ dependencies = [
  "log",
  "speedycharts-model",
  "speedycharts-render",
+ "speedycharts-ta",
 ]
 
 [[package]]
@@ -3473,6 +3474,9 @@ version = "0.0.1"
 [[package]]
 name = "speedycharts-ta"
 version = "0.0.1"
+dependencies = [
+ "speedycharts-model",
+]
 
 [[package]]
 name = "speedycharts-wasm"
@@ -3485,6 +3489,7 @@ dependencies = [
  "speedycharts-engine",
  "speedycharts-model",
  "speedycharts-render",
+ "speedycharts-ta",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

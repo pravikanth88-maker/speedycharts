@@ -1,5 +1,6 @@
 [package]
 name = "speedycharts-ta"
+description = "SpeedyCharts technical indicators: one implementation for history and live bars"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,3 +9,4 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+speedycharts-model.workspace = true

@@ -2,14 +2,21 @@
 //! axis labels, crosshair and legend.
 
 use crate::data::{Chunk, Series};
+use crate::studies::{Study, split_forming, value_text};
 use crate::{AXIS_H, AXIS_W, Align, ChartType, Engine, LOD_MIN_PX, Label, PaneKind, VolumeMode};
 use speedycharts_model::{PriceScale, ScaleMode, format, scale, time::Date};
 use speedycharts_render::{Draw, DrawKind, Rect, ViewUniform};
+use speedycharts_ta::Plot;
+use std::borrow::Cow;
 
-/// Room for the two legend lines at the top of the first pane.
+/// Height of the symbol and OHLC lines at the top of the price pane.
 const LEGEND_H: f64 = 44.0;
+/// Height of each overlay indicator's legend line.
+const LEGEND_ROW: f64 = 19.0;
 /// Share of the price pane used by overlaid volume.
 const VOLUME_OVERLAY: f64 = 0.17;
+/// Opacity factor for values on the forming (provisional) bar.
+const PROVISIONAL_ALPHA: f32 = 0.4;
 
 /// How a pane maps values to y, for the crosshair tag.
 #[derive(Clone, Copy)]
@@ -17,10 +24,23 @@ enum PaneScale {
     Price(PriceScale),
     /// Bottom y, top y and value at the top.
     Volume(f64, f64, f64),
+    Study(PriceScale),
 }
 
 fn with_alpha(c: [f32; 4], a: f32) -> [f32; 4] {
     [c[0], c[1], c[2], a]
+}
+
+fn label(x: f64, y: f64, text: String, align: Align, color: impl Into<Cow<'static, str>>) -> Label {
+    Label {
+        x: x as f32,
+        y: y as f32,
+        text,
+        align,
+        color: color.into(),
+        background: None,
+        bold: false,
+    }
 }
 
 /// Text for a price on a pane's axis: % change in percent mode, the price otherwise.
@@ -45,6 +65,105 @@ fn visible_chunks(
     })
 }
 
+/// Maps a pane's values to clip space: clip_y = value * ys + yo.
+#[derive(Clone, Copy)]
+struct Camera {
+    xs: f64,
+    xo: f64,
+    ys: f64,
+    yo: f64,
+    log: bool,
+}
+
+impl Camera {
+    fn view(&self, c: &Chunk, base: &ViewUniform) -> ViewUniform {
+        let mut v = *base;
+        v.xform = [
+            self.xs as f32,
+            (self.xo + c.base * self.xs) as f32,
+            self.ys as f32,
+            if self.log {
+                self.yo as f32
+            } else {
+                (self.yo + c.origin * self.ys) as f32
+            },
+        ];
+        v.yaxis = [if self.log { 1.0 } else { 0.0 }, c.origin as f32, 0.0, 0.0];
+        v
+    }
+}
+
+/// What the study draws of one frame need to know.
+struct StudyFrame {
+    level: usize,
+    k: usize,
+    gf: usize,
+    gt: usize,
+    /// Groups in the level.
+    groups: usize,
+    forming: bool,
+    viewport: [u32; 4],
+    down: [f32; 4],
+}
+
+/// Draws for every output of a study: histograms behind, lines on top, with the
+/// forming bar's part split off and faded.
+fn study_draws(draws: &mut Vec<Draw>, s: &Study, f: &StudyFrame, cam: &Camera, base: &ViewUniform) {
+    let order = s
+        .def
+        .outputs
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.plot == Plot::Histogram)
+        .chain(
+            s.def
+                .outputs
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.plot == Plot::Line),
+        );
+    for (o, out) in order {
+        let color = s.gpu_colors[o];
+        let (kind, from, last) = match out.plot {
+            // Segment i joins points i and i + 1; start one early so the line enters
+            // from the left edge.
+            Plot::Line => (
+                DrawKind::Series,
+                f.gf.saturating_sub(1),
+                f.groups.saturating_sub(2),
+            ),
+            Plot::Histogram => (DrawKind::Histogram, f.gf, f.groups.saturating_sub(1)),
+        };
+        for (c, s0, s1) in visible_chunks(&s.chunks[o][f.level], from, f.gt) {
+            let last_local = last.wrapping_sub(c.first) as u32;
+            let (main, provisional) = if f.forming {
+                split_forming(s0..s1, last_local)
+            } else {
+                (s0..s1, None)
+            };
+            for (range, alpha) in [(Some(main), 1.0), (provisional, PROVISIONAL_ALPHA)] {
+                let Some(range) = range.filter(|r| !r.is_empty()) else {
+                    continue;
+                };
+                let mut v = cam.view(c, base);
+                let half = (f.k as f32 - 1.0) * 0.5;
+                v.yaxis[2] = f.k as f32;
+                v.yaxis[3] = range.start as f32 * f.k as f32 + half;
+                v.line_color = with_alpha(color, color[3] * alpha);
+                v.fill_top = with_alpha(color, 0.75 * alpha);
+                v.fill_bottom = with_alpha(f.down, 0.75 * alpha);
+                draws.push(Draw {
+                    kind,
+                    chunk: c.id,
+                    instances: range,
+                    view: v,
+                    viewport: f.viewport,
+                });
+            }
+        }
+    }
+}
+
 impl Engine {
     /// Compute the cameras and draw list, grid/crosshair rectangles and labels for this
     /// frame. Returns the canvas camera (for the pixel-space rectangles).
@@ -63,6 +182,8 @@ impl Engine {
         let drawn: &Series = self.derived.as_ref().unwrap_or(&self.source);
         let is_line = self.chart_type.is_line();
         let overlay_volume = self.volume_mode == VolumeMode::Overlay && self.has_volume;
+        let overlays: Vec<&Study> = self.studies.iter().filter(|s| s.overlay).collect();
+        let legend_h = LEGEND_H + LEGEND_ROW * overlays.len() as f64;
 
         // The pyramid level whose groups are a few pixels wide.
         let level = drawn.pyramid.level_for(self.time.spacing, LOD_MIN_PX);
@@ -111,6 +232,7 @@ impl Engine {
             fill_bottom: with_alpha(t.line, 0.02),
             yaxis: [0.0; 4],
         };
+        let study_line_hw = (1.3 * dpr * 0.5) as f32;
 
         let reference = if n > 0 {
             self.source.bars.close[from.min(n - 1)]
@@ -134,10 +256,33 @@ impl Engine {
             let mut view = base_view;
             view.widths[2] = (2.0 / (height * dpr)) as f32;
             view.line[2] = (height * dpr) as f32;
+            let camera_for = |ps: &PriceScale| {
+                let span = (ps.max - ps.min).max(1e-12);
+                let ys = 2.0 * (ps.bottom - ps.top) / (span * height);
+                Camera {
+                    xs: x_scale,
+                    xo: x_offset,
+                    ys,
+                    yo: clip_y(ps.bottom) - ps.min * ys,
+                    log: ps.mode == ScaleMode::Log,
+                }
+            };
+            let study_frame = StudyFrame {
+                level,
+                k,
+                gf,
+                gt,
+                groups: n.div_ceil(k),
+                forming: self.forming,
+                viewport,
+                down: t.down,
+            };
+            let mut study_view = view;
+            study_view.line[0] = study_line_hw;
 
             match pane.kind {
                 PaneKind::Price => {
-                    let area_top = top + if pi == 0 { LEGEND_H } else { 10.0 };
+                    let area_top = top + if pi == 0 { legend_h } else { 10.0 };
                     let area_bottom = (top + height
                         - if overlay_volume {
                             height * (VOLUME_OVERLAY + 0.03)
@@ -145,7 +290,12 @@ impl Engine {
                             12.0
                         })
                     .max(area_top + 10.0);
-                    let (range, _) = drawn.range(level, gf, gt, is_line);
+                    let (mut range, _) = drawn.range(level, gf, gt, is_line);
+                    for s in &overlays {
+                        if let Some((lo, hi)) = s.full_range(k, gf, gt) {
+                            range = Some(range.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+                        }
+                    }
                     let fallback = self.source.bars.close[n - 1];
                     let (lo, hi) = range.unwrap_or((fallback, fallback));
                     let mut ps = PriceScale::fit_mode(
@@ -158,25 +308,7 @@ impl Engine {
                         reference,
                     );
                     ps.stretch(pane.zoom);
-                    let log = ps.mode == ScaleMode::Log;
-                    let span = (ps.max - ps.min).max(1e-12);
-                    let y_scale = 2.0 * (ps.bottom - ps.top) / (span * height);
-                    let y_offset = clip_y(ps.bottom) - ps.min * y_scale;
-                    let camera = |c: &Chunk, view: &ViewUniform| {
-                        let mut v = *view;
-                        v.xform = [
-                            x_scale as f32,
-                            (x_offset + c.base * x_scale) as f32,
-                            y_scale as f32,
-                            if log {
-                                y_offset as f32
-                            } else {
-                                (y_offset + c.origin * y_scale) as f32
-                            },
-                        ];
-                        v.yaxis = [if log { 1.0 } else { 0.0 }, c.origin as f32, 0.0, 0.0];
-                        v
-                    };
+                    let cam = camera_for(&ps);
 
                     // Volume along the bottom of the pane, behind the price.
                     if overlay_volume && vol_max > 0.0 {
@@ -190,7 +322,7 @@ impl Engine {
                                 kind: DrawKind::Volume,
                                 chunk: c.id,
                                 instances: s0..s1,
-                                view: camera(c, &v),
+                                view: cam.view(c, &v),
                                 viewport,
                             });
                         }
@@ -211,8 +343,6 @@ impl Engine {
                                 }
                                 _ => {}
                             }
-                            // Segment i joins points i and i + 1; start one early so the
-                            // line enters from the left edge.
                             let sf = gf.saturating_sub(1);
                             let kinds: &[DrawKind] = if self.chart_type == ChartType::Line {
                                 &[DrawKind::Line]
@@ -225,7 +355,7 @@ impl Engine {
                                         kind,
                                         chunk: c.id,
                                         instances: s0..s1,
-                                        view: camera(c, &v),
+                                        view: cam.view(c, &v),
                                         viewport,
                                     });
                                 }
@@ -237,10 +367,13 @@ impl Engine {
                                 kind: DrawKind::Bars,
                                 chunk: c.id,
                                 instances: s0..s1,
-                                view: camera(c, &view),
+                                view: cam.view(c, &view),
                                 viewport,
                             });
                         }
+                    }
+                    for s in &overlays {
+                        study_draws(&mut self.draws, s, &study_frame, &cam, &study_view);
                     }
                     if self.chart_type == ChartType::Baseline {
                         let y = ps.y_of(reference);
@@ -266,15 +399,8 @@ impl Engine {
                             continue;
                         }
                         self.back.push(hline(y, 0.0, pw, t.grid));
-                        self.labels.push(Label {
-                            x: (pw + 8.0) as f32,
-                            y: y as f32,
-                            text: tick.label,
-                            align: Align::Left,
-                            color: t.text,
-                            background: None,
-                            bold: false,
-                        });
+                        self.labels
+                            .push(label(pw + 8.0, y, tick.label, Align::Left, t.text));
                     }
 
                     // Last price tag.
@@ -285,13 +411,15 @@ impl Engine {
                         let c = if last_up { t.up } else { t.down };
                         self.back.push(hline(ly, 0.0, pw, with_alpha(c, 0.35)));
                         self.labels.push(Label {
-                            x: (pw + 4.0) as f32,
-                            y: ly as f32,
-                            text: axis_text(&ps, last, price_decimals),
-                            align: Align::Left,
-                            color: t.tag_text,
                             background: Some(if last_up { t.up_css } else { t.down_css }),
                             bold: true,
+                            ..label(
+                                pw + 4.0,
+                                ly,
+                                axis_text(&ps, last, price_decimals),
+                                Align::Left,
+                                t.tag_text,
+                            )
                         });
                     }
                     scales.push(Some(PaneScale::Price(ps)));
@@ -325,19 +453,65 @@ impl Engine {
                         while q <= vol_max {
                             let y = vb - q / vol_max * (vb - vt);
                             self.back.push(hline(y, 0.0, pw, t.grid));
-                            self.labels.push(Label {
-                                x: (pw + 8.0) as f32,
-                                y: y as f32,
-                                text: format::volume(q),
-                                align: Align::Left,
-                                color: t.text,
-                                background: None,
-                                bold: false,
-                            });
+                            self.labels.push(label(
+                                pw + 8.0,
+                                y,
+                                format::volume(q),
+                                Align::Left,
+                                t.text,
+                            ));
                             q += step;
                         }
                     }
                     scales.push(Some(PaneScale::Volume(vb, vt, vol_max)));
+                }
+                PaneKind::Study(id) => {
+                    let Some(s) = self.studies.iter().find(|s| s.id == id) else {
+                        scales.push(None);
+                        continue;
+                    };
+                    let (lo, hi, pad) = match s.def.range {
+                        Some((lo, hi)) => (lo, hi, 0.04),
+                        None => {
+                            let (lo, hi) = s.full_range(k, gf, gt).unwrap_or((0.0, 1.0));
+                            (lo, hi, 0.08)
+                        }
+                    };
+                    let mut ps = PriceScale::fit_mode(
+                        lo,
+                        hi,
+                        top + 24.0,
+                        top + height - 8.0,
+                        pad,
+                        ScaleMode::Linear,
+                        0.0,
+                    );
+                    ps.stretch(pane.zoom);
+                    let cam = camera_for(&ps);
+                    for &lv in s.def.levels {
+                        let y = ps.y_of(lv);
+                        if (top..top + height).contains(&y) {
+                            self.back.push(hline(y, 0.0, pw, t.border));
+                        }
+                    }
+                    study_draws(&mut self.draws, s, &study_frame, &cam, &study_view);
+                    let grid = ps.grid(36.0, |p, step| {
+                        if step >= 1e4 {
+                            format::volume(p)
+                        } else {
+                            format::price(p, format::decimals_for_step(step))
+                        }
+                    });
+                    for tick in grid {
+                        let y = ps.y_of(tick.price);
+                        if y < top + 8.0 || y > top + height - 6.0 {
+                            continue;
+                        }
+                        self.back.push(hline(y, 0.0, pw, t.grid));
+                        self.labels
+                            .push(label(pw + 8.0, y, tick.label, Align::Left, t.text));
+                    }
+                    scales.push(Some(PaneScale::Study(ps)));
                 }
             }
         }
@@ -368,13 +542,14 @@ impl Engine {
                 if tick.major { t.grid_major } else { t.grid },
             ));
             self.labels.push(Label {
-                x: x as f32,
-                y: (ph + AXIS_H * 0.5) as f32,
-                text: tick.label.clone(),
-                align: Align::Center,
-                color: if tick.major { t.text_strong } else { t.text },
-                background: None,
                 bold: tick.major,
+                ..label(
+                    x,
+                    ph + AXIS_H * 0.5,
+                    tick.label.clone(),
+                    Align::Center,
+                    if tick.major { t.text_strong } else { t.text },
+                )
             });
         }
         self.front.push(vline(pw, 0.0, ph + AXIS_H, t.border));
@@ -382,15 +557,13 @@ impl Engine {
 
         let canvas = base_view;
         if n == 0 {
-            self.labels.push(Label {
-                x: (pw * 0.5) as f32,
-                y: (ph * 0.5) as f32,
-                text: "No data".into(),
-                align: Align::Center,
-                color: t.text,
-                background: None,
-                bold: false,
-            });
+            self.labels.push(label(
+                pw * 0.5,
+                ph * 0.5,
+                "No data".into(),
+                Align::Center,
+                t.text,
+            ));
             return canvas;
         }
 
@@ -427,28 +600,25 @@ impl Engine {
                 Some(PaneScale::Volume(vb, vt, vmax)) if vmax > 0.0 => {
                     Some(format::volume(((vb - my) / (vb - vt) * vmax).max(0.0)))
                 }
+                Some(PaneScale::Study(ps)) => Some(value_text(ps.price_at(my), 2)),
                 _ => None,
             };
             if let Some(text) = tag {
                 self.labels.push(Label {
-                    x: (pw + 4.0) as f32,
-                    y: my as f32,
-                    text,
-                    align: Align::Left,
-                    color: t.tag_text,
                     background: Some(t.tag_bg),
-                    bold: false,
+                    ..label(pw + 4.0, my, text, Align::Left, t.tag_text)
                 });
             }
             if let Some(i) = hover {
                 self.labels.push(Label {
-                    x: snap_x as f32,
-                    y: (ph + AXIS_H * 0.5) as f32,
-                    text: date_text(i),
-                    align: Align::Center,
-                    color: t.tag_text,
                     background: Some(t.tag_bg),
-                    bold: false,
+                    ..label(
+                        snap_x,
+                        ph + AXIS_H * 0.5,
+                        date_text(i),
+                        Align::Center,
+                        t.tag_text,
+                    )
                 });
             }
         }
@@ -468,13 +638,14 @@ impl Engine {
             _ => "",
         };
         self.labels.push(Label {
-            x: 10.0,
-            y: 13.0,
-            text: format!("{}  ·  {}{kind}", self.info.symbol, self.info.detail),
-            align: Align::Left,
-            color: t.text_strong,
-            background: None,
             bold: true,
+            ..label(
+                10.0,
+                13.0,
+                format!("{}  ·  {}{kind}", self.info.symbol, self.info.detail),
+                Align::Left,
+                t.text_strong,
+            )
         });
         let f = |v: f64| format::price(v, price_decimals.min(4));
         let mut text = if is_line {
@@ -500,28 +671,56 @@ impl Engine {
         if overlay_volume {
             text.push_str(&format!("   Vol {}", format::volume(b.volume[i])));
         }
-        self.labels.push(Label {
-            x: 10.0,
-            y: 32.0,
+        self.labels.push(label(
+            10.0,
+            32.0,
             text,
-            align: Align::Left,
-            color: if up { t.up_css } else { t.down_css },
-            background: None,
-            bold: false,
-        });
-        // Volume pane title.
+            Align::Left,
+            if up { t.up_css } else { t.down_css },
+        ));
+
+        // One legend line per indicator: title, then each output's value in its colour.
+        let study_legend = |labels: &mut Vec<Label>, s: &Study, y: f64, decimals: usize| {
+            labels.push(label(10.0, y, s.title(), Align::Left, t.text));
+            // Outputs without a value here (e.g. Supertrend's inactive side) are left
+            // out, unless none has one yet (warm-up).
+            let any = s.columns.iter().any(|c| c[i].is_finite());
+            for (o, col) in s.columns.iter().enumerate() {
+                if any && !col[i].is_finite() {
+                    continue;
+                }
+                labels.push(label(
+                    8.0,
+                    y,
+                    value_text(col[i], decimals),
+                    Align::After,
+                    s.colors[o].clone(),
+                ));
+            }
+        };
+        for (row, s) in overlays.iter().enumerate() {
+            let y = LEGEND_H + 7.0 + LEGEND_ROW * row as f64;
+            study_legend(&mut self.labels, s, y, price_decimals.min(4));
+        }
         for (pi, pane) in self.panes.iter().enumerate() {
             let (top, h) = rects[pi];
-            if pane.kind == PaneKind::Volume && h > 0.0 {
-                self.labels.push(Label {
-                    x: 10.0,
-                    y: (top + 11.0) as f32,
-                    text: format!("Volume  {}", format::volume(b.volume[i])),
-                    align: Align::Left,
-                    color: t.text,
-                    background: None,
-                    bold: false,
-                });
+            if h <= 0.0 {
+                continue;
+            }
+            match pane.kind {
+                PaneKind::Volume => self.labels.push(label(
+                    10.0,
+                    top + 11.0,
+                    format!("Volume  {}", format::volume(b.volume[i])),
+                    Align::Left,
+                    t.text,
+                )),
+                PaneKind::Study(id) => {
+                    if let Some(s) = self.studies.iter().find(|s| s.id == id) {
+                        study_legend(&mut self.labels, s, top + 12.0, 2);
+                    }
+                }
+                PaneKind::Price => {}
             }
         }
         canvas

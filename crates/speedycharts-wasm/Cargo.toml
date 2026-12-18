@@ -15,6 +15,7 @@ crate-type = ["cdylib", "rlib"]
 speedycharts-engine.workspace = true
 speedycharts-model.workspace = true
 speedycharts-render.workspace = true
+speedycharts-ta.workspace = true
 wgpu.workspace = true
 log.workspace = true
 

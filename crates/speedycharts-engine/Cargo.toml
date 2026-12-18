@@ -11,4 +11,5 @@ publish = false
 [dependencies]
 speedycharts-model.workspace = true
 speedycharts-render.workspace = true
+speedycharts-ta.workspace = true
 log.workspace = true

@@ -239,6 +239,40 @@ impl ChartEngine {
         Ok(())
     }
 
+    /// Show an indicator under the caller's `id` (adds it, or replaces what the id
+    /// showed). `kind` is an id from `indicatorCatalog()`.
+    #[wasm_bindgen(js_name = setIndicator)]
+    pub fn set_indicator(
+        &mut self,
+        id: u32,
+        kind: &str,
+        params: Vec<f64>,
+        colors: Vec<String>,
+        overlay: Option<bool>,
+    ) -> Result<(), JsValue> {
+        self.engine
+            .set_study(id, kind, &params, &colors, overlay)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    #[wasm_bindgen(js_name = removeIndicator)]
+    pub fn remove_indicator(&mut self, id: u32) {
+        self.engine.remove_study(id);
+    }
+
+    /// Mark the last bar as still forming (live data); its indicator values are then
+    /// drawn as provisional.
+    #[wasm_bindgen(js_name = setLastBarForming)]
+    pub fn set_last_bar_forming(&mut self, forming: bool) {
+        self.engine.set_last_bar_forming(forming);
+    }
+
+    /// The built-in indicators as JSON (see `IndicatorDef` in the TypeScript package).
+    #[wasm_bindgen(js_name = indicatorCatalog)]
+    pub fn indicator_catalog(&self) -> String {
+        crate::catalog::catalog_json()
+    }
+
     /// CSS cursor for the pointer's position, as of the last frame.
     pub fn cursor(&self) -> String {
         self.engine.cursor().to_string()
@@ -310,7 +344,8 @@ impl ChartEngine {
     }
 
     /// Labels of the last rendered frame, as a flat array:
-    /// [x, y, text, align ("left"|"center"|"right"), color, background|null, bold] per label.
+    /// [x, y, text, align ("left"|"center"|"right"|"after"), color, background|null, bold]
+    /// per label. "after" labels start `x` pixels after the end of the previous label.
     pub fn labels(&self) -> js_sys::Array {
         let out = js_sys::Array::new();
         for l in self.engine.labels() {
@@ -321,8 +356,9 @@ impl ChartEngine {
                 Align::Left => "left",
                 Align::Center => "center",
                 Align::Right => "right",
+                Align::After => "after",
             }));
-            out.push(&JsValue::from_str(l.color));
+            out.push(&JsValue::from_str(&l.color));
             out.push(&l.background.map(JsValue::from_str).unwrap_or(JsValue::NULL));
             out.push(&JsValue::from_bool(l.bold));
         }

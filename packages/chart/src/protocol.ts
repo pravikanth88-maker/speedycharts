@@ -37,6 +37,48 @@ export interface ChartLook {
   scale?: ScaleName;
   volume?: VolumeMode;
   theme?: ThemeName;
+  /** The last bar is still forming (live data): its indicator values are drawn as provisional. */
+  lastBarForming?: boolean;
+}
+
+export interface IndicatorParamDef {
+  name: string;
+  default: number;
+  min: number;
+  max: number;
+  /** Whole numbers only (periods). */
+  integer: boolean;
+}
+
+export interface IndicatorOutputDef {
+  name: string;
+  plot: "line" | "histogram";
+  /** Default colour, `#rrggbb`. */
+  color: string;
+}
+
+/** A built-in indicator, as listed by `ChartHandle.indicatorCatalog`. */
+export interface IndicatorDef {
+  id: string;
+  name: string;
+  /** Drawn over the price by default (else in its own pane). */
+  overlay: boolean;
+  params: IndicatorParamDef[];
+  outputs: IndicatorOutputDef[];
+  /** Horizontal guide levels, e.g. [30, 70] for RSI. */
+  levels: number[];
+  /** Fixed value range of its pane, e.g. [0, 100]. */
+  range: [number, number] | null;
+}
+
+/** An indicator on the chart. Omitted params and colours take the defaults. */
+export interface IndicatorSpec {
+  kind: string;
+  params?: number[];
+  /** One `#rrggbb` colour per output. */
+  colors?: string[];
+  /** Over the price (true) or in its own pane (false); default from the catalog. */
+  overlay?: boolean;
 }
 
 export type DataCommand =
@@ -58,10 +100,13 @@ export type ToWorker =
   | { type: "continuous"; on: boolean }
   | { type: "data"; command: DataCommand }
   | { type: "look"; look: ChartLook }
+  /** Add or replace indicator `id`; `spec` null removes it. */
+  | { type: "indicator"; id: number; spec: IndicatorSpec | null }
   | { type: "dispose" };
 
 export type FromWorker =
-  | { type: "ready"; info: RendererInfo }
+  | { type: "ready"; info: RendererInfo; catalog: IndicatorDef[] }
+  | { type: "indicatorError"; id: number; message: string }
   | { type: "error"; message: string }
   | { type: "stats"; stats: FrameStats }
   | { type: "cursor"; cursor: string };

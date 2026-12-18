@@ -2,7 +2,7 @@
 // decide whether to draw, draws the engine's labels on the text layer, and records
 // timing. The engine does no GPU work when idle.
 import { absNow, type InputSnapshot } from "./control-block";
-import type { ChartLook, DataCommand } from "./protocol";
+import type { ChartLook, DataCommand, IndicatorDef, IndicatorSpec } from "./protocol";
 import { StatsCollector, type FrameStats } from "./stats";
 import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
 
@@ -43,15 +43,22 @@ function drawLabels(ctx: TextContext, canvas: TextCanvas, flat: unknown[], dpr: 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.textBaseline = "middle";
+  // End of the previous left-aligned label, for "after" labels (legend values).
+  let end = 0;
   for (let i = 0; i + 6 < flat.length; i += 7) {
-    const x = flat[i] as number;
+    let x = flat[i] as number;
     const y = flat[i + 1] as number;
     const text = flat[i + 2] as string;
-    const align = flat[i + 3] as CanvasTextAlign;
+    let align = flat[i + 3] as CanvasTextAlign | "after";
     const color = flat[i + 4] as string;
     const bg = flat[i + 5] as string | null;
     ctx.font = flat[i + 6] ? FONT_BOLD : FONT;
+    if (align === "after") {
+      x += end;
+      align = "left";
+    }
     ctx.textAlign = align;
+    if (align === "left" && !bg) end = x + ctx.measureText(text).width;
     if (bg) {
       const w = ctx.measureText(text).width + 10;
       const left = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
@@ -162,11 +169,30 @@ export function runLoop(
   };
 }
 
+/** Add, replace (spec) or remove (null) an indicator. Returns an error message, if any. */
+export function applyIndicator(engine: ChartEngine, id: number, spec: IndicatorSpec | null): string | null {
+  if (!spec) {
+    engine.removeIndicator(id);
+    return null;
+  }
+  try {
+    engine.setIndicator(id, spec.kind, new Float64Array(spec.params ?? []), spec.colors ?? [], spec.overlay);
+    return null;
+  } catch (e) {
+    return String(e);
+  }
+}
+
+export function catalogOf(engine: ChartEngine): IndicatorDef[] {
+  return JSON.parse(engine.indicatorCatalog()) as IndicatorDef[];
+}
+
 export function applyLook(engine: ChartEngine, o: ChartLook) {
   if (o.style) engine.setStyle(o.style);
   if (o.scale) engine.setScale(o.scale);
   if (o.volume) engine.setVolume(o.volume);
   if (o.theme) engine.setTheme(o.theme);
+  if (o.lastBarForming !== undefined) engine.setLastBarForming(o.lastBarForming);
 }
 
 export function applyData(engine: ChartEngine, command: DataCommand) {

@@ -1,2 +1,417 @@
-//! Technical indicators: batch and incremental, same code, parity-tested.
-//! No GPU or I/O dependencies. See docs/ARCHITECTURE.md section 8. Arrives in M4.
+//! Technical indicators: one implementation for history and live bars, parity-tested.
+//! No GPU or I/O dependencies (docs/ARCHITECTURE.md section 8).
+//!
+//! - [`batch`] runs an indicator over a whole series.
+//! - [`Live`] runs it bar by bar: [`Live::push`] when a bar opens, [`Live::revise_last`]
+//!   on every tick of the forming bar. Only the forming bar's values change; once a bar
+//!   is closed its values are final (no repainting).
+
+pub mod indicators;
+pub mod primitives;
+
+use indicators::*;
+use speedycharts_model::Bars;
+
+/// One OHLCV bar. `time` is seconds since the Unix epoch (UTC) of the bar's start.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bar {
+    pub time: i64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+}
+
+impl Bar {
+    pub fn of(bars: &Bars, i: usize) -> Self {
+        Self {
+            time: bars.time[i],
+            open: bars.open[i],
+            high: bars.high[i],
+            low: bars.low[i],
+            close: bars.close[i],
+            volume: bars.volume[i],
+        }
+    }
+}
+
+/// An indicator's state. `update` takes the next bar and writes one value per output
+/// (NaN while warming up).
+pub trait Indicator: Send {
+    fn outputs(&self) -> usize;
+    /// Index of the first bar where any output is valid.
+    fn warmup(&self) -> usize;
+    fn update(&mut self, bar: &Bar, out: &mut [f64]);
+    fn boxed_clone(&self) -> Box<dyn Indicator>;
+}
+
+/// Outputs as columns, one value per bar.
+pub type Columns = Vec<Vec<f64>>;
+
+/// Run an indicator over every bar.
+pub fn batch(mut ind: Box<dyn Indicator>, bars: &Bars) -> Columns {
+    let n = bars.len();
+    let k = ind.outputs();
+    let mut cols = vec![Vec::with_capacity(n); k];
+    let mut out = vec![f64::NAN; k];
+    for i in 0..n {
+        ind.update(&Bar::of(bars, i), &mut out);
+        for (c, &v) in cols.iter_mut().zip(&out) {
+            c.push(v);
+        }
+    }
+    cols
+}
+
+/// An indicator fed bar by bar, with a forming last bar.
+pub struct Live {
+    /// State after the last closed bar.
+    closed: Box<dyn Indicator>,
+    /// State including the forming bar.
+    current: Box<dyn Indicator>,
+    columns: Columns,
+    out: Vec<f64>,
+}
+
+impl Live {
+    pub fn new(ind: Box<dyn Indicator>) -> Self {
+        let k = ind.outputs();
+        Self {
+            closed: ind.boxed_clone(),
+            current: ind,
+            columns: vec![Vec::new(); k],
+            out: vec![f64::NAN; k],
+        }
+    }
+
+    /// A new bar opened: the previous one is now closed and final.
+    pub fn push(&mut self, bar: &Bar) {
+        if !self.columns[0].is_empty() {
+            self.closed = self.current.boxed_clone();
+        }
+        self.current = self.closed.boxed_clone();
+        self.current.update(bar, &mut self.out);
+        for (c, &v) in self.columns.iter_mut().zip(&self.out) {
+            c.push(v);
+        }
+    }
+
+    /// The forming bar changed (a new tick). Recomputes only its values.
+    pub fn revise_last(&mut self, bar: &Bar) {
+        if self.columns[0].is_empty() {
+            return self.push(bar);
+        }
+        self.current = self.closed.boxed_clone();
+        self.current.update(bar, &mut self.out);
+        for (c, &v) in self.columns.iter_mut().zip(&self.out) {
+            *c.last_mut().expect("not empty") = v;
+        }
+    }
+
+    pub fn columns(&self) -> &Columns {
+        &self.columns
+    }
+}
+
+/// A parameter as the UI shows it.
+#[derive(Clone, Copy, Debug)]
+pub struct ParamDef {
+    pub name: &'static str,
+    pub default: f64,
+    pub min: f64,
+    pub max: f64,
+    /// Whole numbers only (periods).
+    pub integer: bool,
+}
+
+/// How an output is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plot {
+    Line,
+    Histogram,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct OutputDef {
+    pub name: &'static str,
+    pub plot: Plot,
+    /// Default colour, `#rrggbb`.
+    pub color: &'static str,
+}
+
+/// What the UI needs to know about an indicator.
+#[derive(Clone, Copy, Debug)]
+pub struct Def {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Drawn over the price by default (else in its own pane).
+    pub overlay: bool,
+    pub params: &'static [ParamDef],
+    pub outputs: &'static [OutputDef],
+    /// Horizontal guide levels (e.g. 30 and 70 for RSI).
+    pub levels: &'static [f64],
+    /// A fixed value range for the pane (e.g. 0–100), else fitted to the data.
+    pub range: Option<(f64, f64)>,
+}
+
+const fn period(name: &'static str, default: f64) -> ParamDef {
+    ParamDef {
+        name,
+        default,
+        min: 1.0,
+        max: 2000.0,
+        integer: true,
+    }
+}
+
+const fn mult(name: &'static str, default: f64) -> ParamDef {
+    ParamDef {
+        name,
+        default,
+        min: 0.1,
+        max: 20.0,
+        integer: false,
+    }
+}
+
+const fn line(name: &'static str, color: &'static str) -> OutputDef {
+    OutputDef {
+        name,
+        plot: Plot::Line,
+        color,
+    }
+}
+
+const BLUE: &str = "#2962ff";
+const ORANGE: &str = "#ff9800";
+const PURPLE: &str = "#ab47bc";
+const TEAL: &str = "#26a69a";
+const RED: &str = "#ef5350";
+const GREY: &str = "#787b86";
+
+static CATALOG: &[Def] = &[
+    Def {
+        id: "sma",
+        name: "SMA",
+        overlay: true,
+        params: &[period("Period", 20.0)],
+        outputs: &[line("SMA", BLUE)],
+        levels: &[],
+        range: None,
+    },
+    Def {
+        id: "ema",
+        name: "EMA",
+        overlay: true,
+        params: &[period("Period", 20.0)],
+        outputs: &[line("EMA", ORANGE)],
+        levels: &[],
+        range: None,
+    },
+    Def {
+        id: "wma",
+        name: "WMA",
+        overlay: true,
+        params: &[period("Period", 20.0)],
+        outputs: &[line("WMA", PURPLE)],
+        levels: &[],
+        range: None,
+    },
+    Def {
+        id: "bollinger",
+        name: "Bollinger Bands",
+        overlay: true,
+        params: &[period("Period", 20.0), mult("Std dev", 2.0)],
+        outputs: &[
+            line("Basis", ORANGE),
+            line("Upper", BLUE),
+            line("Lower", BLUE),
+        ],
+        levels: &[],
+        range: None,
+    },
+    Def {
+        id: "donchian",
+        name: "Donchian Channel",
+        overlay: true,
+        params: &[period("Period", 20.0)],
+        outputs: &[
+            line("Upper", BLUE),
+            line("Lower", BLUE),
+            line("Basis", ORANGE),
+        ],
+        levels: &[],
+        range: None,
+    },
+    Def {
+        id: "keltner",
+        name: "Keltner Channel",
+        overlay: true,
+        params: &[
+            period("Period", 20.0),
+            mult("ATR multiple", 2.0),
+            period("ATR period", 10.0),
+        ],
+        outputs: &[
+            line("Basis", ORANGE),
+            line("Upper", TEAL),
+            line("Lower", TEAL),
+        ],
+        levels: &[],
+        range: None,
+    },
+    Def {
+        id: "vwap",
+        name: "VWAP (session)",
+        overlay: true,
+        params: &[ParamDef {
+            name: "Session UTC offset (h)",
+            default: 5.5,
+            min: -12.0,
+            max: 14.0,
+            integer: false,
+        }],
+        outputs: &[line("VWAP", PURPLE)],
+        levels: &[],
+        range: None,
+    },
+    Def {
+        id: "supertrend",
+        name: "Supertrend",
+        overlay: true,
+        params: &[period("ATR period", 10.0), mult("Multiplier", 3.0)],
+        outputs: &[line("Up", TEAL), line("Down", RED)],
+        levels: &[],
+        range: None,
+    },
+    Def {
+        id: "rsi",
+        name: "RSI",
+        overlay: false,
+        params: &[period("Period", 14.0)],
+        outputs: &[line("RSI", PURPLE)],
+        levels: &[30.0, 70.0],
+        range: Some((0.0, 100.0)),
+    },
+    Def {
+        id: "macd",
+        name: "MACD",
+        overlay: false,
+        params: &[
+            period("Fast", 12.0),
+            period("Slow", 26.0),
+            period("Signal", 9.0),
+        ],
+        outputs: &[
+            OutputDef {
+                name: "Histogram",
+                plot: Plot::Histogram,
+                color: TEAL,
+            },
+            line("MACD", BLUE),
+            line("Signal", ORANGE),
+        ],
+        levels: &[0.0],
+        range: None,
+    },
+    Def {
+        id: "stochastic",
+        name: "Stochastic",
+        overlay: false,
+        params: &[
+            period("%K", 14.0),
+            period("%K smoothing", 3.0),
+            period("%D", 3.0),
+        ],
+        outputs: &[line("%K", BLUE), line("%D", ORANGE)],
+        levels: &[20.0, 80.0],
+        range: Some((0.0, 100.0)),
+    },
+    Def {
+        id: "atr",
+        name: "ATR",
+        overlay: false,
+        params: &[period("Period", 14.0)],
+        outputs: &[line("ATR", RED)],
+        levels: &[],
+        range: None,
+    },
+    Def {
+        id: "adx",
+        name: "ADX / DMI",
+        overlay: false,
+        params: &[period("Period", 14.0)],
+        outputs: &[line("ADX", RED), line("+DI", TEAL), line("-DI", ORANGE)],
+        levels: &[25.0],
+        range: None,
+    },
+    Def {
+        id: "obv",
+        name: "On-Balance Volume",
+        overlay: false,
+        params: &[],
+        outputs: &[line("OBV", BLUE)],
+        levels: &[],
+        range: None,
+    },
+    Def {
+        id: "volume_ma",
+        name: "Volume MA",
+        overlay: false,
+        params: &[period("Period", 20.0)],
+        outputs: &[line("Volume MA", GREY)],
+        levels: &[],
+        range: None,
+    },
+];
+
+/// Every built-in indicator.
+pub fn catalog() -> &'static [Def] {
+    CATALOG
+}
+
+pub fn def(id: &str) -> Option<&'static Def> {
+    CATALOG.iter().find(|d| d.id == id)
+}
+
+/// Build an indicator. Missing parameters take their defaults; values are clamped to
+/// the parameter's range.
+pub fn create(id: &str, params: &[f64]) -> Result<Box<dyn Indicator>, String> {
+    let d = def(id).ok_or_else(|| format!("unknown indicator '{id}'"))?;
+    let p: Vec<f64> = d
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, pd)| {
+            let v = params
+                .get(i)
+                .copied()
+                .filter(|v| v.is_finite())
+                .unwrap_or(pd.default);
+            let v = if pd.integer { v.round() } else { v };
+            v.clamp(pd.min, pd.max)
+        })
+        .collect();
+    Ok(match id {
+        "sma" => Box::new(MovingAverage::sma(p[0])),
+        "ema" => Box::new(MovingAverage::ema(p[0])),
+        "wma" => Box::new(MovingAverage::wma(p[0])),
+        "volume_ma" => Box::new(MovingAverage::volume(p[0])),
+        "bollinger" => Box::new(Bollinger::new(p[0], p[1])),
+        "donchian" => Box::new(Donchian::new(p[0])),
+        "keltner" => Box::new(Keltner::new(p[0], p[1], p[2])),
+        "vwap" => Box::new(Vwap::new(p[0])),
+        "supertrend" => Box::new(Supertrend::new(p[0], p[1])),
+        "rsi" => Box::new(Rsi::new(p[0])),
+        "macd" => Box::new(Macd::new(p[0], p[1], p[2])),
+        "stochastic" => Box::new(Stochastic::new(p[0], p[1], p[2])),
+        "atr" => Box::new(AtrInd::new(p[0])),
+        "adx" => Box::new(Adx::new(p[0])),
+        "obv" => Box::new(Obv::default()),
+        _ => unreachable!("catalog and create disagree on '{id}'"),
+    })
+}
+
+#[cfg(test)]
+mod parity;

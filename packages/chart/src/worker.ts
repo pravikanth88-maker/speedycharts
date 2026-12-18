@@ -1,9 +1,9 @@
 /// <reference lib="webworker" />
 // WorkerHost: the engine and its frame loop live here, away from the page's main thread.
 import { ControlBlockReader, type InputSnapshot } from "./control-block";
-import { runLoop, type InputSource, type LoopHandle } from "./loop";
-import type { ChartLook, DataCommand, FromWorker, RendererInfo, ToWorker } from "./protocol";
-import init, { createEngineOffscreen } from "./wasm/speedycharts_wasm.js";
+import { applyIndicator, catalogOf, runLoop, type InputSource, type LoopHandle } from "./loop";
+import type { ChartLook, DataCommand, FromWorker, IndicatorSpec, RendererInfo, ToWorker } from "./protocol";
+import init, { createEngineOffscreen, type ChartEngine } from "./wasm/speedycharts_wasm.js";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const post = (m: FromWorker) => scope.postMessage(m);
@@ -14,6 +14,14 @@ let latest: InputSnapshot | null = null; // used only without SharedArrayBuffer
 let continuous = false;
 let pendingData: DataCommand | null = null;
 let look: ChartLook = {};
+let engineRef: ChartEngine | null = null;
+const indicators = new Map<number, IndicatorSpec>();
+
+function indicator(id: number, spec: IndicatorSpec | null) {
+  if (!engineRef) return;
+  const err = applyIndicator(engineRef, id, spec);
+  if (err) post({ type: "indicatorError", id, message: err });
+}
 
 scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
   const msg = ev.data;
@@ -36,9 +44,11 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
         );
         loop.setContinuous(continuous);
         loop.options(look);
+        engineRef = engine;
         if (pendingData) loop.data(pendingData);
         pendingData = null;
-        post({ type: "ready", info: engine.info() as RendererInfo });
+        for (const [id, spec] of indicators) indicator(id, spec);
+        post({ type: "ready", info: engine.info() as RendererInfo, catalog: catalogOf(engine) });
       } catch (e) {
         post({ type: "error", message: String(e) });
       }
@@ -58,6 +68,11 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
     case "look":
       look = { ...look, ...msg.look };
       loop?.options(msg.look);
+      break;
+    case "indicator":
+      if (msg.spec) indicators.set(msg.id, msg.spec);
+      else indicators.delete(msg.id);
+      indicator(msg.id, msg.spec);
       break;
     case "dispose":
       loop?.stop();

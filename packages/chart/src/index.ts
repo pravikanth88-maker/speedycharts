@@ -15,7 +15,7 @@ import {
   emptySnapshot,
   type InputSnapshot,
 } from "./control-block";
-import { applyData, applyLook, runLoop, type LoopHandle } from "./loop";
+import { applyData, applyIndicator, applyLook, catalogOf, runLoop, type LoopHandle } from "./loop";
 import type {
   Backend,
   BarData,
@@ -23,6 +23,8 @@ import type {
   ChartStyle,
   DataCommand,
   FromWorker,
+  IndicatorDef,
+  IndicatorSpec,
   RendererInfo,
   ScaleName,
   ThemeName,
@@ -30,8 +32,21 @@ import type {
   VolumeMode,
 } from "./protocol";
 import type { FrameStats } from "./stats";
+import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
 
-export type { Backend, BarData, ChartLook, ChartStyle, FrameStats, RendererInfo, ScaleName, ThemeName, VolumeMode };
+export type {
+  Backend,
+  BarData,
+  ChartLook,
+  ChartStyle,
+  FrameStats,
+  IndicatorDef,
+  IndicatorSpec,
+  RendererInfo,
+  ScaleName,
+  ThemeName,
+  VolumeMode,
+};
 export type HostKind = "worker" | "main";
 
 export interface ChartOptions {
@@ -42,6 +57,8 @@ export interface ChartOptions {
   /** Bar style and theme at start-up. */
   look?: ChartLook;
   onStats?: (s: FrameStats) => void;
+  /** An indicator could not be shown (e.g. unknown kind). */
+  onIndicatorError?: (id: number, message: string) => void;
 }
 
 export interface ChartHandle {
@@ -56,6 +73,11 @@ export interface ChartHandle {
   setSyntheticBars(count: number, seed?: number, intraday?: boolean): void;
   /** Change chart style, price scale, volume placement and/or theme. */
   setLook(look: ChartLook): void;
+  /** The built-in indicators; resolves with `ready`. */
+  readonly indicatorCatalog: Promise<IndicatorDef[]>;
+  /** Show an indicator under your own `id` (adds it, or replaces what `id` showed). */
+  setIndicator(id: number, spec: IndicatorSpec): void;
+  removeIndicator(id: number): void;
   setContinuous(on: boolean): void;
   destroy(): void;
 }
@@ -261,10 +283,15 @@ function workerHost(
 
   const offscreen = canvas.transferControlToOffscreen();
   const offText = text.transferControlToOffscreen();
+  let resolveCatalog: (c: IndicatorDef[]) => void = () => {};
+  const indicatorCatalog = new Promise<IndicatorDef[]>((r) => (resolveCatalog = r));
   const ready = new Promise<RendererInfo>((resolve, reject) => {
     worker.onmessage = (ev: MessageEvent<FromWorker>) => {
       const m = ev.data;
-      if (m.type === "ready") resolve(m.info);
+      if (m.type === "ready") {
+        resolveCatalog(m.catalog);
+        resolve(m.info);
+      } else if (m.type === "indicatorError") opts.onIndicatorError?.(m.id, m.message);
       else if (m.type === "error") reject(new Error(m.message));
       else if (m.type === "stats") opts.onStats?.(m.stats);
       else if (m.type === "cursor") canvas.style.cursor = m.cursor;
@@ -285,6 +312,9 @@ function workerHost(
     setBars: (d) => data({ type: "bars", data: d }),
     setSyntheticBars: (count, seed = 1, intraday = false) => data({ type: "synthetic", count, seed, intraday }),
     setLook: (look) => send({ type: "look", look }),
+    indicatorCatalog,
+    setIndicator: (id, spec) => send({ type: "indicator", id, spec }),
+    removeIndicator: (id) => send({ type: "indicator", id, spec: null }),
     setContinuous: (on) => send({ type: "continuous", on }),
     destroy: () => {
       send({ type: "dispose" });
@@ -321,6 +351,15 @@ function mainThreadHost(
   let pendingData: DataCommand | null = null;
   let look: ChartLook = opts.look ?? {};
   let destroyed = false;
+  let engineRef: ChartEngine | null = null;
+  const indicators = new Map<number, IndicatorSpec>();
+  const indicator = (id: number, spec: IndicatorSpec | null) => {
+    if (!engineRef) return;
+    const err = applyIndicator(engineRef, id, spec);
+    if (err) opts.onIndicatorError?.(id, err);
+  };
+  let resolveCatalog: (c: IndicatorDef[]) => void = () => {};
+  const indicatorCatalog = new Promise<IndicatorDef[]>((r) => (resolveCatalog = r));
 
   const ready = (async () => {
     const wasm = await import("./wasm/speedycharts_wasm.js");
@@ -331,8 +370,11 @@ function mainThreadHost(
       throw new Error("chart destroyed during start-up");
     }
     applyLook(engine, look);
+    engineRef = engine;
     if (pendingData) applyData(engine, pendingData);
     pendingData = null;
+    for (const [id, spec] of indicators) indicator(id, spec);
+    resolveCatalog(catalogOf(engine));
     loop = runLoop(
       engine,
       reader ?? { read: () => latest },
@@ -359,6 +401,15 @@ function mainThreadHost(
     setLook: (l) => {
       look = { ...look, ...l };
       loop?.options(l);
+    },
+    indicatorCatalog,
+    setIndicator: (id, spec) => {
+      indicators.set(id, spec);
+      indicator(id, spec);
+    },
+    removeIndicator: (id) => {
+      indicators.delete(id);
+      indicator(id, null);
     },
     setContinuous: (on) => {
       continuous = on;

@@ -47,6 +47,9 @@ pub struct LinePoint {
     pub valid: f32,
 }
 
+/// Values above this (in magnitude) in a series chunk are gaps.
+pub const SERIES_GAP: f32 = 3.0e38;
+
 /// An axis-aligned rectangle in physical pixels of the canvas, with an RGBA colour.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -83,7 +86,9 @@ pub struct ViewUniform {
     pub fill_top: [f32; 4],
     /// Area: colour at the base. Baseline: colour below the base.
     pub fill_bottom: [f32; 4],
-    /// 1 for a log price axis, the chunk's value origin, unused, unused
+    /// 1 for a log price axis, the chunk's value origin, and for series draws the
+    /// bar-index step between points and the bar index (in chunk coordinates) of the
+    /// draw's first point
     pub yaxis: [f32; 4],
 }
 
@@ -119,13 +124,20 @@ pub enum DrawKind {
     Line,
     /// Area or baseline fill from a line chunk, same instances as `Line`.
     Fill,
+    /// Line stroke from a series chunk (one value per point; positions from
+    /// `ViewUniform::yaxis`). Instance i is the segment from point i to i + 1.
+    Series,
+    /// Histogram from a series chunk: a bar from zero to each value, coloured
+    /// `fill_top` (positive) or `fill_bottom` (negative).
+    Histogram,
 }
 
 /// One instanced draw from one chunk, with its own camera, inside one pane.
 #[derive(Clone, Debug)]
 pub struct Draw {
     pub kind: DrawKind,
-    /// Index into the bar chunks (Bars, Volume) or line chunks (Line, Fill).
+    /// Index into the bar chunks (Bars, Volume), line chunks (Line, Fill) or series
+    /// chunks (Series, Histogram).
     pub chunk: u32,
     pub instances: std::ops::Range<u32>,
     pub view: ViewUniform,
@@ -177,6 +189,8 @@ pub struct Renderer {
     volume_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     fill_pipeline: wgpu::RenderPipeline,
+    series_pipeline: wgpu::RenderPipeline,
+    histogram_pipeline: wgpu::RenderPipeline,
     rect_pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     /// Uniform slots: slot 0 is the canvas camera, slot i + 1 is draw i.
@@ -187,6 +201,8 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     chunks: Vec<(wgpu::Buffer, u32)>,
     line_chunks: Vec<(wgpu::Buffer, u32)>,
+    /// Indicator data; slots are reused after removal.
+    series_chunks: Vec<Option<(wgpu::Buffer, u32)>>,
     rect_buffer: wgpu::Buffer,
     rect_capacity: u64,
     info: RendererInfo,
@@ -315,6 +331,14 @@ impl Renderer {
             attributes,
         };
         let segment = [Some(point_layout(&point_a)), Some(point_layout(&point_b))];
+        let value_a = wgpu::vertex_attr_array![0 => Float32];
+        let value_b = wgpu::vertex_attr_array![1 => Float32];
+        let value_layout = |attributes| wgpu::VertexBufferLayout {
+            array_stride: 4,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes,
+        };
+        let series_segment = [Some(value_layout(&value_a)), Some(value_layout(&value_b))];
         let make = |label: &str,
                     entry: &str,
                     fragment: &str,
@@ -359,6 +383,13 @@ impl Renderer {
         );
         let line_pipeline = make("line", "vs_line", "fs_main", &segment);
         let fill_pipeline = make("fill", "vs_fill", "fs_fill", &segment);
+        let series_pipeline = make("series", "vs_series", "fs_main", &series_segment);
+        let histogram_pipeline = make(
+            "histogram",
+            "vs_histogram",
+            "fs_main",
+            &[Some(value_layout(&value_a))],
+        );
         let rect_pipeline = make("rects", "vs_rect", "fs_main", &[Some(rect_layout)]);
         let rect_capacity = 256u64;
         let rect_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -387,6 +418,8 @@ impl Renderer {
             volume_pipeline,
             line_pipeline,
             fill_pipeline,
+            series_pipeline,
+            histogram_pipeline,
             rect_pipeline,
             uniform,
             uniform_slots,
@@ -396,6 +429,7 @@ impl Renderer {
             bind_group,
             chunks: Vec::new(),
             line_chunks: Vec::new(),
+            series_chunks: Vec::new(),
             rect_buffer,
             rect_capacity,
             info,
@@ -483,6 +517,27 @@ impl Renderer {
             .iter()
             .map(|c| self.upload("line chunk", c))
             .collect();
+    }
+
+    /// Upload one series chunk (indicator values relative to an origin, `SERIES_GAP`
+    /// for gaps) and return its id for `Draw::chunk`. A chunk should repeat the next
+    /// chunk's first value at its end, so lines continue across chunks.
+    pub fn add_series_chunk(&mut self, values: &[f32]) -> u32 {
+        let entry = Some(self.upload("series chunk", values));
+        if let Some(i) = self.series_chunks.iter().position(Option::is_none) {
+            self.series_chunks[i] = entry;
+            i as u32
+        } else {
+            self.series_chunks.push(entry);
+            (self.series_chunks.len() - 1) as u32
+        }
+    }
+
+    /// Free a series chunk; its id may be reused.
+    pub fn remove_series_chunk(&mut self, id: u32) {
+        if let Some(slot) = self.series_chunks.get_mut(id as usize) {
+            *slot = None;
+        }
     }
 
     /// Write slot 0 (canvas camera) and one slot per draw, growing the buffer if needed.
@@ -578,11 +633,17 @@ impl Renderer {
                 if vw == 0 || vh == 0 {
                     continue;
                 }
-                let (list, needs_next) = match d.kind {
-                    DrawKind::Bars | DrawKind::Volume => (&self.chunks, 0),
-                    DrawKind::Line | DrawKind::Fill => (&self.line_chunks, 1),
+                let chunk = match d.kind {
+                    DrawKind::Bars | DrawKind::Volume => self.chunks.get(d.chunk as usize),
+                    DrawKind::Line | DrawKind::Fill => self.line_chunks.get(d.chunk as usize),
+                    DrawKind::Series | DrawKind::Histogram => self
+                        .series_chunks
+                        .get(d.chunk as usize)
+                        .and_then(Option::as_ref),
                 };
-                let Some((buffer, count)) = list.get(d.chunk as usize) else {
+                let needs_next =
+                    matches!(d.kind, DrawKind::Line | DrawKind::Fill | DrawKind::Series) as u32;
+                let Some((buffer, count)) = chunk else {
                     continue;
                 };
                 let end = d.instances.end.min(count.saturating_sub(needs_next));
@@ -601,16 +662,30 @@ impl Renderer {
                         DrawKind::Volume => &self.volume_pipeline,
                         DrawKind::Line => &self.line_pipeline,
                         DrawKind::Fill => &self.fill_pipeline,
+                        DrawKind::Series => &self.series_pipeline,
+                        DrawKind::Histogram => &self.histogram_pipeline,
                     });
                     current = Some(d.kind);
                 }
                 let offset = ((i as u64 + 1) * self.uniform_stride) as u32;
                 pass.set_bind_group(0, &self.bind_group, &[offset]);
-                pass.set_vertex_buffer(0, buffer.slice(..));
                 let vertices = match d.kind {
                     DrawKind::Bars => 36,
-                    DrawKind::Volume | DrawKind::Line | DrawKind::Fill => 6,
+                    _ => 6,
                 };
+                if matches!(d.kind, DrawKind::Series | DrawKind::Histogram) {
+                    // Bound from the first point, so instances count from zero on every
+                    // backend (WebGL2 has no base instance); the uniform says where
+                    // the first point sits.
+                    let first = start as u64 * 4;
+                    pass.set_vertex_buffer(0, buffer.slice(first..));
+                    if needs_next == 1 {
+                        pass.set_vertex_buffer(1, buffer.slice(first + 4..));
+                    }
+                    pass.draw(0..vertices, 0..end - start);
+                    continue;
+                }
+                pass.set_vertex_buffer(0, buffer.slice(..));
                 if needs_next == 1 {
                     pass.set_vertex_buffer(1, buffer.slice(point..));
                 }

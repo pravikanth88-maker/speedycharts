@@ -11,9 +11,12 @@
 //! wheel, keyboard, price-axis stretch, double-click reset. Bars are stored in chunks
 //! and a level-of-detail pyramid, so a million bars cost the same per frame as a
 //! hundred. Text is returned as [`Label`]s for the host's 2D layer.
+//!
+//! Indicators (from `speedycharts-ta`) draw over the price or in panes of their own.
 
 mod data;
 mod layout;
+mod studies;
 mod theme;
 
 use data::{Chunk, Series};
@@ -21,6 +24,8 @@ pub use speedycharts_model::ScaleMode;
 use speedycharts_model::{Bars, TimeScale, scale};
 use speedycharts_render::{BarStyle, ChartFrame, Draw, Rect};
 pub use speedycharts_render::{RenderError, Renderer, RendererInfo};
+use std::borrow::Cow;
+use studies::Study;
 pub use theme::Theme;
 
 /// Latest input as seen by the host. Positions are in CSS pixels relative to the canvas.
@@ -90,6 +95,8 @@ pub enum Align {
     Left,
     Center,
     Right,
+    /// Left-aligned, `x` pixels after the end of the previous label (legend values).
+    After,
 }
 
 /// A text label for the host's 2D text layer, in CSS pixels (y is the vertical centre).
@@ -99,7 +106,7 @@ pub struct Label {
     pub y: f32,
     pub text: String,
     pub align: Align,
-    pub color: &'static str,
+    pub color: Cow<'static, str>,
     /// Background box colour, if any.
     pub background: Option<&'static str>,
     pub bold: bool,
@@ -163,6 +170,8 @@ pub enum VolumeMode {
 enum PaneKind {
     Price,
     Volume,
+    /// An indicator in its own pane, by study id.
+    Study(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -239,6 +248,10 @@ pub struct Engine {
     back: Vec<Rect>,
     front: Vec<Rect>,
     draws: Vec<Draw>,
+    studies: Vec<Study>,
+    /// The last bar is still forming (live data): indicator values on it are drawn as
+    /// provisional.
+    forming: bool,
 }
 
 impl Engine {
@@ -279,6 +292,8 @@ impl Engine {
             back: Vec::new(),
             front: Vec::new(),
             draws: Vec::new(),
+            studies: Vec::new(),
+            forming: false,
         }
     }
 
@@ -338,14 +353,106 @@ impl Engine {
         self.volume_mode = m;
         let has_pane = self.panes.iter().any(|p| p.kind == PaneKind::Volume);
         if m == VolumeMode::Pane && !has_pane {
-            self.panes.push(Pane {
-                kind: PaneKind::Volume,
-                weight: 0.3,
-                zoom: 1.0,
-            });
+            // Right below the price pane, above any indicator panes.
+            self.panes.insert(
+                1,
+                Pane {
+                    kind: PaneKind::Volume,
+                    weight: 0.3,
+                    zoom: 1.0,
+                },
+            );
         } else if m != VolumeMode::Pane && has_pane {
             self.panes.retain(|p| p.kind != PaneKind::Volume);
         }
+        self.dirty = true;
+    }
+
+    /// Bars per group of each pyramid level.
+    fn level_ks(&self) -> Vec<usize> {
+        (0..self.source.levels())
+            .map(|j| self.source.level(j).k)
+            .collect()
+    }
+
+    fn compute_study(&mut self, i: usize) {
+        let ks = self.level_ks();
+        self.studies[i].compute(&self.source.bars, &ks, &mut self.renderer);
+    }
+
+    /// Keep one pane per non-overlay study, in study order, after the price and
+    /// volume panes.
+    fn sync_study_panes(&mut self) {
+        let ids: Vec<u32> = self
+            .studies
+            .iter()
+            .filter(|s| !s.overlay)
+            .map(|s| s.id)
+            .collect();
+        self.panes.retain(|p| match p.kind {
+            PaneKind::Study(id) => ids.contains(&id),
+            _ => true,
+        });
+        for id in ids {
+            if !self.panes.iter().any(|p| p.kind == PaneKind::Study(id)) {
+                self.panes.push(Pane {
+                    kind: PaneKind::Study(id),
+                    weight: 0.28,
+                    zoom: 1.0,
+                });
+            }
+        }
+    }
+
+    /// Show an indicator (`kind` is an id from `speedycharts_ta::catalog`) under the
+    /// caller's `id`, replacing what that id showed before. Missing parameters and
+    /// colours take their defaults; `overlay` overrides where it is drawn. Values are
+    /// recomputed only when the kind or parameters change.
+    pub fn set_study(
+        &mut self,
+        id: u32,
+        kind: &str,
+        params: &[f64],
+        colors: &[String],
+        overlay: Option<bool>,
+    ) -> Result<(), String> {
+        let mut next = Study::new(id, kind, params, colors, overlay)?;
+        match self.studies.iter().position(|s| s.id == id) {
+            Some(i)
+                if self.studies[i].def.id == next.def.id
+                    && self.studies[i].params == next.params =>
+            {
+                next.columns = std::mem::take(&mut self.studies[i].columns);
+                next.chunks = std::mem::take(&mut self.studies[i].chunks);
+                self.studies[i] = next;
+            }
+            Some(i) => {
+                self.studies[i].release(&mut self.renderer);
+                self.studies[i] = next;
+                self.compute_study(i);
+            }
+            None => {
+                self.studies.push(next);
+                self.compute_study(self.studies.len() - 1);
+            }
+        }
+        self.sync_study_panes();
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn remove_study(&mut self, id: u32) {
+        if let Some(i) = self.studies.iter().position(|s| s.id == id) {
+            let mut s = self.studies.remove(i);
+            s.release(&mut self.renderer);
+            self.sync_study_panes();
+            self.dirty = true;
+        }
+    }
+
+    /// Mark the last bar as forming (live) or closed.
+    pub fn set_last_bar_forming(&mut self, forming: bool) {
+        self.forming = forming;
         self.dirty = true;
     }
 
@@ -379,6 +486,9 @@ impl Engine {
         self.line_chunks = None;
         self.upload_bars();
         self.ensure_lines();
+        for i in 0..self.studies.len() {
+            self.compute_study(i);
+        }
         self.info = info;
         self.has_view = false;
         for p in &mut self.panes {

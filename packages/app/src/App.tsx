@@ -7,6 +7,7 @@ import {
   type ChartStyle,
   type FrameStats,
   type HostKind,
+  type IndicatorDef,
   type RendererInfo,
   type ScaleName,
   type ThemeName,
@@ -14,6 +15,7 @@ import {
 } from "@speedycharts/chart";
 import { DebugOverlay } from "./DebugOverlay";
 import { listLocalData, loadLocalBars, type DataEntry } from "./data";
+import { IndicatorChips, IndicatorMenu, parseIndicators, type ActiveIndicator } from "./Indicators";
 
 const DEMO = "__demo__";
 /** A million synthetic bars, to try the level-of-detail path. */
@@ -54,6 +56,13 @@ export function App() {
   const [scale, setScale] = useState<ScaleName>((params.get("scale") as ScaleName) || "linear");
   const [volume, setVolume] = useState<VolumeMode>((params.get("volume") as VolumeMode) || "overlay");
   const [theme, setTheme] = useState<ThemeName>((params.get("theme") as ThemeName) || "dark");
+  // Debug: draw the last bar as forming, to see provisional indicator values without live data.
+  const [forming, setForming] = useState(params.get("forming") === "1");
+  const [catalog, setCatalog] = useState<IndicatorDef[]>([]);
+  // From the `ind` URL parameter (e.g. ind=ema:20,rsi:14) once the catalog is known.
+  const [indicators, setIndicators] = useState<ActiveIndicator[] | null>(null);
+  // What the current chart shows, by id (as JSON), to send only changes.
+  const applied = useRef(new Map<number, string>());
 
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ChartHandle | null>(null);
@@ -85,16 +94,22 @@ export function App() {
       host,
       backend,
       continuous,
-      look: { style, scale, volume, theme },
+      look: { style, scale, volume, theme, lastBarForming: forming },
       onStats: (s) => live && setStats(s),
     });
     chartRef.current = chart;
+    applied.current = new Map();
     setSharedInput(chart.sharedInput);
     setChartVersion((v) => v + 1);
     chart.ready.then(
       (i) => live && setInfo(i),
       (e: unknown) => live && setError(String(e)),
     );
+    void chart.indicatorCatalog.then((c) => {
+      if (!live) return;
+      setCatalog(c);
+      setIndicators((cur) => cur ?? parseIndicators(params.get("ind"), c));
+    });
     return () => {
       live = false;
       chart.destroy();
@@ -108,9 +123,23 @@ export function App() {
   }, [continuous]);
 
   useEffect(() => {
-    chartRef.current?.setLook({ style, scale, volume, theme });
+    chartRef.current?.setLook({ style, scale, volume, theme, lastBarForming: forming });
     document.documentElement.dataset.theme = theme;
-  }, [style, scale, volume, theme]);
+  }, [style, scale, volume, theme, forming]);
+
+  // Send indicator changes to the chart.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !indicators) return;
+    const next = new Map(indicators.map((a) => [a.id, JSON.stringify(a.spec)]));
+    for (const [id, json] of next) {
+      if (applied.current.get(id) !== json) chart.setIndicator(id, JSON.parse(json));
+    }
+    for (const id of applied.current.keys()) {
+      if (!next.has(id)) chart.removeIndicator(id);
+    }
+    applied.current = next;
+  }, [indicators, chartVersion]);
 
   // Load the selected symbol into the current chart.
   useEffect(() => {
@@ -186,6 +215,7 @@ export function App() {
             <option value="hidden">Hidden</option>
           </select>
         </label>
+        <IndicatorMenu catalog={catalog} items={indicators ?? []} onChange={setIndicators} />
         <label>
           Theme
           <select value={theme} onChange={(e) => setTheme(e.target.value as ThemeName)}>
@@ -223,6 +253,10 @@ export function App() {
               <input type="checkbox" checked={continuous} onChange={(e) => setContinuous(e.target.checked)} />
               Continuous
             </label>
+            <label title="Draw the last bar as still forming: its indicator values look provisional">
+              <input type="checkbox" checked={forming} onChange={(e) => setForming(e.target.checked)} />
+              Forming bar
+            </label>
             <label title="Blocks the main thread for 200 ms every second">
               <input type="checkbox" checked={jank} onChange={(e) => setJank(e.target.checked)} />
               Jank
@@ -230,6 +264,7 @@ export function App() {
           </>
         )}
       </header>
+      <IndicatorChips catalog={catalog} items={indicators ?? []} onChange={setIndicators} />
       <main className="stage">
         <div className="chart" ref={hostRef} />
         {debug && (

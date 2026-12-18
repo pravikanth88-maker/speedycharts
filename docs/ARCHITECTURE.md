@@ -266,22 +266,22 @@ Notes that keep this honest:
 
 ## 8. Indicators (`speedycharts-ta`)
 
-Each indicator implements one trait used in two modes:
+Each indicator is plain state with one step function, used in two modes:
 
 ```rust
-pub trait Indicator {
-    type Params: Serialize + DeserializeOwned;
-    type Output;                                   // one or more f64 columns
-    fn new(params: Self::Params) -> Self;
-    fn update(&mut self, bar: &Bar) -> Self::Output;   // incremental, O(1) amortised
-    fn revise_last(&mut self, bar: &Bar) -> Self::Output; // live bar changed, not a new bar
-    fn warmup(&self) -> usize;                     // bars before output is valid
+pub trait Indicator: Send {
+    fn outputs(&self) -> usize;                    // one or more f64 columns
+    fn warmup(&self) -> usize;                     // first bar with any valid output
+    fn update(&mut self, bar: &Bar, out: &mut [f64]); // next bar; NaN while warming up
+    fn boxed_clone(&self) -> Box<dyn Indicator>;
 }
 ```
 
-- **Batch** = run `update` over history (with SIMD-friendly fast paths where it helps).
-- **Live** = `revise_last` on every tick of the forming bar, `update` when a new bar opens. Signals on a provisional bar are flagged as provisional.
-- **Parity tests:** batch output, incremental output, and a reference implementation (TA-Lib where available) must agree within 1e-9 relative.
+- **Batch** = `batch(ind, &bars)`: run `update` over history.
+- **Live** = `Live`: `push` when a bar opens, `revise_last` on every tick of the forming bar. `Live` keeps the state as of the last closed bar and replays only the forming bar from it, so a closed bar's values cannot change (no repainting), and live output is bit-for-bit the batch output once the bar closes. The chart draws the forming bar's values faded, as provisional.
+- **Parity tests:** batch output against an independent reference written straight from each definition (several parameter sets, flat stretches included) within 1e-9 relative; live tick-by-tick replay against batch, bit for bit; the first valid bar against `warmup()`. Conventions follow TA-Lib: averages seeded with the simple mean of their first `p` inputs, Wilder smoothing `alpha = 1/p`, no true range on the first bar.
+- **Catalog:** `catalog()` describes every indicator (parameters with ranges, outputs as line or histogram with default colours, guide levels, fixed pane range); the UI builds its menus and dialogs from it.
+- **On the GPU:** each output is uploaded once per pyramid level as one f32 per point (the value at each group's last bar), in chunks with their own origin. Zooming never recomputes or re-uploads.
 
 v1 set: SMA, EMA, WMA, RSI, MACD, ATR, Bollinger Bands, Donchian, Keltner, VWAP (session), Supertrend, Stochastic, ADX, OBV, volume MA.
 

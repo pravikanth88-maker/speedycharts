@@ -24,7 +24,8 @@ struct View {
     line_color: vec4<f32>,
     fill_top: vec4<f32>,
     fill_bottom: vec4<f32>,
-    // 1 for a log axis, chunk value origin, unused, unused
+    // 1 for a log axis, chunk value origin; for series draws, bar-index step between
+    // points and bar index of the draw's first point (chunk coordinates)
     yaxis: vec4<f32>,
 };
 
@@ -165,6 +166,71 @@ fn vs_line(
     let k = corner(vi % 6u);
     let p = mix(s0 - d * hw, s1 + d * hw, k.x) + n * hw * (k.y * 2.0 - 1.0);
     out.pos = vec4<f32>(p / half_vp, 0.0, 1.0);
+    return out;
+}
+
+// Indicator series: one value per point (relative to the chunk origin; huge = gap).
+// Point i of the draw sits at bar index i * yaxis.z + yaxis.w.
+fn series_x(i: u32) -> f32 {
+    return (f32(i) * v.yaxis.z + v.yaxis.w) * v.xform.x + v.xform.y;
+}
+
+fn is_gap(x: f32) -> bool {
+    return abs(x) > 1.0e38;
+}
+
+@vertex
+fn vs_series(
+    @builtin(vertex_index) vi: u32,
+    @builtin(instance_index) ii: u32,
+    @location(0) a: f32,
+    @location(1) b: f32,
+) -> VOut {
+    var out: VOut;
+    out.color = v.line_color;
+    if (is_gap(a) || is_gap(b)) {
+        out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        return out;
+    }
+    let half_vp = v.line.yz * 0.5;
+    let s0 = vec2<f32>(series_x(ii), ymap(a)) * half_vp;
+    let s1 = vec2<f32>(series_x(ii + 1u), ymap(b)) * half_vp;
+    let d0 = s1 - s0;
+    let len = length(d0);
+    var d = vec2<f32>(1.0, 0.0);
+    if (len > 1e-4) {
+        d = d0 / len;
+    }
+    let n = vec2<f32>(-d.y, d.x);
+    let hw = v.line.x;
+    let k = corner(vi % 6u);
+    let p = mix(s0 - d * hw, s1 + d * hw, k.x) + n * hw * (k.y * 2.0 - 1.0);
+    out.pos = vec4<f32>(p / half_vp, 0.0, 1.0);
+    return out;
+}
+
+@vertex
+fn vs_histogram(
+    @builtin(vertex_index) vi: u32,
+    @builtin(instance_index) ii: u32,
+    @location(0) a: f32,
+) -> VOut {
+    var out: VOut;
+    if (is_gap(a)) {
+        out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        out.color = vec4<f32>(0.0);
+        return out;
+    }
+    let cx = series_x(ii);
+    let hw = max(v.widths.x, v.widths.y);
+    let y0 = ymap(-v.yaxis.y); // zero, relative to the origin
+    var y1 = ymap(a);
+    if (abs(y1 - y0) < v.widths.z) {
+        y1 = y0 + select(-v.widths.z, v.widths.z, y1 >= y0);
+    }
+    let k = corner(vi % 6u);
+    out.pos = vec4<f32>(mix(cx - hw, cx + hw, k.x), mix(y0, y1, k.y), 0.0, 1.0);
+    out.color = select(v.fill_bottom, v.fill_top, a + v.yaxis.y >= 0.0);
     return out;
 }
 
