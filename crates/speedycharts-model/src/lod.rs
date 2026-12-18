@@ -149,6 +149,26 @@ mod tests {
         assert_eq!(p.levels.last().unwrap().len(), 1);
     }
 
+    /// Zoomed-out bars must show exactly the extremes of the bars they cover.
+    #[test]
+    fn every_level_matches_brute_force() {
+        let b = crate::synthetic::daily(10_007, 500.0, 11);
+        let p = Pyramid::build(&b, 1);
+        for lv in &p.levels {
+            for g in 0..lv.len() {
+                let (s, e) = (g * lv.k, ((g + 1) * lv.k).min(b.len()));
+                let hi = b.high[s..e].iter().copied().fold(f64::MIN, f64::max);
+                let lo = b.low[s..e].iter().copied().fold(f64::MAX, f64::min);
+                let vol: f64 = b.volume[s..e].iter().sum();
+                assert_eq!(lv.high[g], hi, "k={} g={g}", lv.k);
+                assert_eq!(lv.low[g], lo, "k={} g={g}", lv.k);
+                assert_eq!(lv.open[g], b.open[s]);
+                assert_eq!(lv.close[g], b.close[e - 1]);
+                assert!((lv.volume[g] - vol).abs() <= vol * 1e-12);
+            }
+        }
+    }
+
     #[test]
     fn picks_a_level_by_group_width() {
         let p = Pyramid::build(&bars(1 << 20), 256);

@@ -74,7 +74,9 @@ export function runLoop(
   text: TextCanvas,
   host: FrameStats["host"],
   report: (s: FrameStats) => void,
+  onCursor: (cursor: string) => void = () => {},
 ): LoopHandle {
+  let cursor = "";
   const { raf, cancel } = frameScheduler();
   const ctx = text.getContext("2d") as TextContext | null;
   const stats = new StatsCollector(host);
@@ -112,6 +114,9 @@ export function runLoop(
         snap.keyZoom,
         snap.keyHome,
         snap.keyEnd,
+        snap.presses,
+        snap.pressX,
+        snap.pressY,
       );
       if (snap.eventTime > 0) pendingEventTime = snap.eventTime;
     }
@@ -121,6 +126,13 @@ export function runLoop(
     try {
       rendered = engine.frame(now);
       if (rendered && ctx) drawLabels(ctx, text, engine.labels() as unknown[], dpr);
+      if (rendered) {
+        const c = engine.cursor();
+        if (c !== cursor) {
+          cursor = c;
+          onCursor(c);
+        }
+      }
     } catch (e) {
       // Device loss and surface errors surface here; keep the loop alive to report them.
       console.warn("SpeedyCharts frame failed:", e);
@@ -152,12 +164,14 @@ export function runLoop(
 
 export function applyLook(engine: ChartEngine, o: ChartLook) {
   if (o.style) engine.setStyle(o.style);
+  if (o.scale) engine.setScale(o.scale);
+  if (o.volume) engine.setVolume(o.volume);
   if (o.theme) engine.setTheme(o.theme);
 }
 
 export function applyData(engine: ChartEngine, command: DataCommand) {
   if (command.type === "synthetic") {
-    engine.setSyntheticBars(command.count, command.seed);
+    engine.setSyntheticBars(command.count, command.seed, command.intraday ?? false);
     return;
   }
   const d = command.data;

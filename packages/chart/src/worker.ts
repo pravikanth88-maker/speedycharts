@@ -26,7 +26,14 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
         const source: InputSource = msg.control
           ? new ControlBlockReader(msg.control)
           : { read: () => latest ?? msg.initial };
-        loop = runLoop(engine, source, msg.text, "worker", (stats) => post({ type: "stats", stats }));
+        loop = runLoop(
+          engine,
+          source,
+          msg.text,
+          "worker",
+          (stats) => post({ type: "stats", stats }),
+          (cursor) => post({ type: "cursor", cursor }),
+        );
         loop.setContinuous(continuous);
         loop.options(look);
         if (pendingData) loop.data(pendingData);

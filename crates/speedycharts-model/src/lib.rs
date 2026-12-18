@@ -13,4 +13,4 @@ pub mod time;
 
 pub use bars::Bars;
 pub use lod::{Level, Pyramid};
-pub use scale::{PriceScale, TimeScale};
+pub use scale::{PriceScale, PriceTick, ScaleMode, TimeScale};

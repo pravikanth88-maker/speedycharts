@@ -36,6 +36,17 @@ pub struct BarInstance {
     pub volume: f32,
 }
 
+/// One point of a line series as uploaded to the GPU: position (in bars, relative to
+/// the chunk's first bar), value relative to the chunk's origin, and 1 if the point
+/// exists (0 leaves a gap).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct LinePoint {
+    pub index: f32,
+    pub value: f32,
+    pub valid: f32,
+}
+
 /// An axis-aligned rectangle in physical pixels of the canvas, with an RGBA colour.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -62,8 +73,18 @@ pub struct ViewUniform {
     pub vol_up: [f32; 4],
     pub vol_down: [f32; 4],
     /// bar style (0 candles, 1 hollow candles, 2 OHLC bars), OHLC line half-width
-    /// (clip x), OHLC tick thickness (clip y), unused
+    /// (clip x), OHLC tick thickness (clip y), fill mode (0 area gradient, 1 baseline)
     pub style: [f32; 4],
+    /// line half-thickness (px), viewport width (px), viewport height (px),
+    /// fill base (clip y)
+    pub line: [f32; 4],
+    pub line_color: [f32; 4],
+    /// Area: colour at the line. Baseline: colour above the base.
+    pub fill_top: [f32; 4],
+    /// Area: colour at the base. Baseline: colour below the base.
+    pub fill_bottom: [f32; 4],
+    /// 1 for a log price axis, the chunk's value origin, unused, unused
+    pub yaxis: [f32; 4],
 }
 
 /// Bar drawing styles, matching `ViewUniform::style[0]`.
@@ -87,24 +108,39 @@ impl BarStyle {
     }
 }
 
-/// One instanced draw from one chunk, with its own camera.
+/// What one draw renders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawKind {
+    /// Bars from a bar chunk, in the style given by `ViewUniform::style`.
+    Bars,
+    /// Volume histogram from a bar chunk.
+    Volume,
+    /// Line stroke from a line chunk; instance i is the segment from point i to i + 1.
+    Line,
+    /// Area or baseline fill from a line chunk, same instances as `Line`.
+    Fill,
+}
+
+/// One instanced draw from one chunk, with its own camera, inside one pane.
 #[derive(Clone, Debug)]
-pub struct BarDraw {
+pub struct Draw {
+    pub kind: DrawKind,
+    /// Index into the bar chunks (Bars, Volume) or line chunks (Line, Fill).
     pub chunk: u32,
-    /// Instances of the chunk to draw.
     pub instances: std::ops::Range<u32>,
     pub view: ViewUniform,
+    /// Pane rectangle in physical pixels: x, y, width, height. Clip space of the
+    /// draw is this rectangle.
+    pub viewport: [u32; 4],
 }
 
 /// Everything needed to draw one chart frame.
 pub struct ChartFrame<'a> {
     pub clear: [f64; 4],
-    /// Plot area in physical pixels: x, y, width, height.
-    pub plot: [u32; 4],
     /// Camera for the pixel-space rectangles (only the canvas size is read).
     pub canvas: ViewUniform,
-    pub draws: &'a [BarDraw],
-    pub show_volume: bool,
+    /// Drawn in order, between `back` and `front`.
+    pub draws: &'a [Draw],
     /// Drawn before the bars (grid).
     pub back: &'a [Rect],
     /// Drawn after the bars (crosshair, separators).
@@ -139,6 +175,8 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     candle_pipeline: wgpu::RenderPipeline,
     volume_pipeline: wgpu::RenderPipeline,
+    line_pipeline: wgpu::RenderPipeline,
+    fill_pipeline: wgpu::RenderPipeline,
     rect_pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     /// Uniform slots: slot 0 is the canvas camera, slot i + 1 is draw i.
@@ -148,6 +186,7 @@ pub struct Renderer {
     bgl: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     chunks: Vec<(wgpu::Buffer, u32)>,
+    line_chunks: Vec<(wgpu::Buffer, u32)>,
     rect_buffer: wgpu::Buffer,
     rect_capacity: u64,
     info: RendererInfo,
@@ -238,7 +277,7 @@ impl Renderer {
             label: Some("view"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: true,
@@ -266,7 +305,20 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &rect_attrs,
         };
-        let make = |label: &str, entry: &str, buffers: &[Option<wgpu::VertexBufferLayout>]| {
+        // A line chunk is bound twice, the second time one point later, so instance i
+        // sees points i and i + 1.
+        let point_a = wgpu::vertex_attr_array![0 => Float32x3];
+        let point_b = wgpu::vertex_attr_array![1 => Float32x3];
+        let point_layout = |attributes| wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<LinePoint>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes,
+        };
+        let segment = [Some(point_layout(&point_a)), Some(point_layout(&point_b))];
+        let make = |label: &str,
+                    entry: &str,
+                    fragment: &str,
+                    buffers: &[Option<wgpu::VertexBufferLayout>]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -278,7 +330,7 @@ impl Renderer {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(fragment),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -293,9 +345,21 @@ impl Renderer {
                 cache: None,
             })
         };
-        let candle_pipeline = make("candles", "vs_candle", &[Some(bar_layout.clone())]);
-        let volume_pipeline = make("volume", "vs_volume", &[Some(bar_layout.clone())]);
-        let rect_pipeline = make("rects", "vs_rect", &[Some(rect_layout)]);
+        let candle_pipeline = make(
+            "candles",
+            "vs_candle",
+            "fs_main",
+            &[Some(bar_layout.clone())],
+        );
+        let volume_pipeline = make(
+            "volume",
+            "vs_volume",
+            "fs_main",
+            &[Some(bar_layout.clone())],
+        );
+        let line_pipeline = make("line", "vs_line", "fs_main", &segment);
+        let fill_pipeline = make("fill", "vs_fill", "fs_fill", &segment);
+        let rect_pipeline = make("rects", "vs_rect", "fs_main", &[Some(rect_layout)]);
         let rect_capacity = 256u64;
         let rect_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rects"),
@@ -321,6 +385,8 @@ impl Renderer {
             config,
             candle_pipeline,
             volume_pipeline,
+            line_pipeline,
+            fill_pipeline,
             rect_pipeline,
             uniform,
             uniform_slots,
@@ -329,6 +395,7 @@ impl Renderer {
             bgl,
             bind_group,
             chunks: Vec::new(),
+            line_chunks: Vec::new(),
             rect_buffer,
             rect_capacity,
             info,
@@ -388,24 +455,33 @@ impl Renderer {
         })
     }
 
+    fn upload<T: bytemuck::Pod>(&self, label: &str, items: &[T]) -> (wgpu::Buffer, u32) {
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            // Room for one extra element, so a second binding can start one later.
+            size: (std::mem::size_of_val(items) + std::mem::size_of::<T>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !items.is_empty() {
+            self.queue
+                .write_buffer(&buffer, 0, bytemuck::cast_slice(items));
+        }
+        (buffer, items.len() as u32)
+    }
+
     /// Replace all bar chunks. Done once per dataset, not per frame; chunk `i` of the
-    /// slice is referred to as `BarDraw::chunk == i`.
+    /// slice is referred to as `Draw::chunk == i` for bar and volume draws.
     pub fn set_chunks(&mut self, chunks: &[Vec<BarInstance>]) {
-        self.chunks = chunks
+        self.chunks = chunks.iter().map(|c| self.upload("bar chunk", c)).collect();
+    }
+
+    /// Replace all line chunks (for line and fill draws). Each chunk should repeat the
+    /// next chunk's first point at its end, so lines continue across chunks.
+    pub fn set_line_chunks(&mut self, chunks: &[Vec<LinePoint>]) {
+        self.line_chunks = chunks
             .iter()
-            .map(|bars| {
-                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("bar chunk"),
-                    size: (std::mem::size_of_val(bars.as_slice()) as u64).max(4),
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                if !bars.is_empty() {
-                    self.queue
-                        .write_buffer(&buffer, 0, bytemuck::cast_slice(bars));
-                }
-                (buffer, bars.len() as u32)
-            })
+            .map(|c| self.upload("line chunk", c))
             .collect();
     }
 
@@ -492,35 +568,55 @@ impl Renderer {
                 pass.draw(0..6, 0..frame.back.len() as u32);
             }
 
-            let [px, py, pw, ph] = frame.plot;
-            let pw = pw.min(cw.saturating_sub(px));
-            let ph = ph.min(ch.saturating_sub(py));
-            if pw > 0 && ph > 0 && !frame.draws.is_empty() {
-                pass.set_viewport(px as f32, py as f32, pw as f32, ph as f32, 0.0, 1.0);
-                pass.set_scissor_rect(px, py, pw, ph);
-                // Volume first for every chunk, so no chunk's volume covers another's candles.
-                let passes: &[(&wgpu::RenderPipeline, u32)] = if frame.show_volume {
-                    &[(&self.volume_pipeline, 6), (&self.candle_pipeline, 36)]
-                } else {
-                    &[(&self.candle_pipeline, 36)]
-                };
-                for &(pipeline, vertices) in passes {
-                    pass.set_pipeline(pipeline);
-                    for (i, d) in frame.draws.iter().enumerate() {
-                        let Some((buffer, count)) = self.chunks.get(d.chunk as usize) else {
-                            continue;
-                        };
-                        let start = d.instances.start.min(*count);
-                        let end = d.instances.end.min(*count);
-                        if start >= end {
-                            continue;
-                        }
-                        let offset = ((i as u64 + 1) * self.uniform_stride) as u32;
-                        pass.set_bind_group(0, &self.bind_group, &[offset]);
-                        pass.set_vertex_buffer(0, buffer.slice(..));
-                        pass.draw(0..vertices, start..end);
-                    }
+            let mut current: Option<DrawKind> = None;
+            let mut viewport: Option<[u32; 4]> = None;
+            let point = std::mem::size_of::<LinePoint>() as u64;
+            for (i, d) in frame.draws.iter().enumerate() {
+                let [vx, vy, vw, vh] = d.viewport;
+                let vw = vw.min(cw.saturating_sub(vx));
+                let vh = vh.min(ch.saturating_sub(vy));
+                if vw == 0 || vh == 0 {
+                    continue;
                 }
+                let (list, needs_next) = match d.kind {
+                    DrawKind::Bars | DrawKind::Volume => (&self.chunks, 0),
+                    DrawKind::Line | DrawKind::Fill => (&self.line_chunks, 1),
+                };
+                let Some((buffer, count)) = list.get(d.chunk as usize) else {
+                    continue;
+                };
+                let end = d.instances.end.min(count.saturating_sub(needs_next));
+                let start = d.instances.start.min(end);
+                if start >= end {
+                    continue;
+                }
+                if viewport != Some([vx, vy, vw, vh]) {
+                    pass.set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
+                    pass.set_scissor_rect(vx, vy, vw, vh);
+                    viewport = Some([vx, vy, vw, vh]);
+                }
+                if current != Some(d.kind) {
+                    pass.set_pipeline(match d.kind {
+                        DrawKind::Bars => &self.candle_pipeline,
+                        DrawKind::Volume => &self.volume_pipeline,
+                        DrawKind::Line => &self.line_pipeline,
+                        DrawKind::Fill => &self.fill_pipeline,
+                    });
+                    current = Some(d.kind);
+                }
+                let offset = ((i as u64 + 1) * self.uniform_stride) as u32;
+                pass.set_bind_group(0, &self.bind_group, &[offset]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                let vertices = match d.kind {
+                    DrawKind::Bars => 36,
+                    DrawKind::Volume | DrawKind::Line | DrawKind::Fill => 6,
+                };
+                if needs_next == 1 {
+                    pass.set_vertex_buffer(1, buffer.slice(point..));
+                }
+                pass.draw(0..vertices, start..end);
+            }
+            if viewport.is_some() {
                 pass.set_bind_group(0, &self.bind_group, &[0]);
                 pass.set_viewport(0.0, 0.0, cw as f32, ch as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, cw, ch);
@@ -579,8 +675,9 @@ mod tests {
 
     #[test]
     fn view_uniform_layout_matches_shader() {
-        // 8 vec4<f32> in the WGSL struct.
-        assert_eq!(std::mem::size_of::<ViewUniform>(), 8 * 16);
+        // 13 vec4<f32> in the WGSL struct.
+        assert_eq!(std::mem::size_of::<ViewUniform>(), 13 * 16);
+        assert_eq!(std::mem::size_of::<LinePoint>(), 12);
         assert_eq!(std::mem::size_of::<BarInstance>(), 24);
     }
 }

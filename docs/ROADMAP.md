@@ -55,6 +55,8 @@ Set up the repo so every later change is built, tested and measured.
 
 **Done when:** zooming from 10 years of 1-minute bars to a single day is smooth (p99 < 4 ms throughout), and zoomed-out candles show the same extremes as brute force.
 
+**Status (2026-12-18):** done-when met; three items deferred. Chart types: candles, hollow, OHLC, Heikin-Ashi, line, area (gradient) and baseline (split fill around the first visible close). Price scales: linear, log (1-2-5 per decade) and percent. Volume overlaid, in its own resizable pane, or hidden; separators drag, and each pane has its own scale, grid and crosshair tag. The cursor comes from the engine, which hit-tests panes, separators and axes. Every LOD level is tested against brute-force min/max. The time axis handles intraday data: HH:MM inside a day, day numbers between months, and gaps (nights, weekends) skipped. Measured in the dev browser (worker, WebGPU, integrated GPU) on 937,500 synthetic 1-minute bars in NSE sessions, zooming from one session out to ten years: 60 fps, 0 dropped frames, engine CPU p99 0.85–1.99 ms. Deferred: GPU LRU residency (one 10-year 1-minute series uses about 45 MB of GPU memory, so it matters once many charts are open; moved to M5), golden-image tests (move to M4, where indicators make them pay off), Renko (box size and time axis need design; with the M4 transforms). A general histogram series comes with M4 indicators; until then the volume pane is the only histogram.
+
 ## M3: Live data
 
 - P0 `speedycharts-feed`: `Source` trait, normalised `Tick`/`Bar`, tick → bar aggregation for 1s…1M with session rules, bounded channels, stale detection.

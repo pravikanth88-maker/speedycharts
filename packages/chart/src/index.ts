@@ -16,10 +16,22 @@ import {
   type InputSnapshot,
 } from "./control-block";
 import { applyData, applyLook, runLoop, type LoopHandle } from "./loop";
-import type { Backend, BarData, BarStyle, ChartLook, DataCommand, FromWorker, RendererInfo, ThemeName, ToWorker } from "./protocol";
+import type {
+  Backend,
+  BarData,
+  ChartLook,
+  ChartStyle,
+  DataCommand,
+  FromWorker,
+  RendererInfo,
+  ScaleName,
+  ThemeName,
+  ToWorker,
+  VolumeMode,
+} from "./protocol";
 import type { FrameStats } from "./stats";
 
-export type { Backend, BarData, BarStyle, ChartLook, FrameStats, RendererInfo, ThemeName };
+export type { Backend, BarData, ChartLook, ChartStyle, FrameStats, RendererInfo, ScaleName, ThemeName, VolumeMode };
 export type HostKind = "worker" | "main";
 
 export interface ChartOptions {
@@ -40,9 +52,9 @@ export interface ChartHandle {
   readonly sharedInput: boolean;
   /** Show these bars. The arrays are transferred to the chart and become unusable here. */
   setBars(data: BarData): void;
-  /** Show a reproducible synthetic daily series. */
-  setSyntheticBars(count: number, seed?: number): void;
-  /** Change bar style and/or theme. */
+  /** Show a reproducible synthetic series: daily bars, or 1-minute bars with `intraday`. */
+  setSyntheticBars(count: number, seed?: number, intraday?: boolean): void;
+  /** Change chart style, price scale, volume placement and/or theme. */
   setLook(look: ChartLook): void;
   setContinuous(on: boolean): void;
   destroy(): void;
@@ -53,17 +65,11 @@ export function sharedMemoryAvailable(): boolean {
   return typeof SharedArrayBuffer !== "undefined" && globalThis.crossOriginIsolated === true;
 }
 
-/** Width of the engine's price axis in CSS pixels (AXIS_W in speedycharts-engine). */
-const PRICE_AXIS_W = 84;
-/** Height of the engine's time axis in CSS pixels (AXIS_H in speedycharts-engine). */
-const TIME_AXIS_H = 28;
-
 /** Tracks DOM input and canvas size, and publishes snapshots to the host. */
 class InputTracker {
   private snap: InputSnapshot = emptySnapshot();
   /** x of the last pointer event while the primary button is down, for drag totals. */
   private dragFrom: { x: number; y: number } | null = null;
-  private cursor = "";
   private readonly ro: ResizeObserver;
   private readonly off: Array<() => void> = [];
 
@@ -86,7 +92,13 @@ class InputTracker {
     on("pointerdown", (e) => {
       el.setPointerCapture(e.pointerId);
       el.focus({ preventScroll: true }); // so the arrow keys reach the chart
-      if (e.button === 0) this.dragFrom = { x: e.clientX, y: e.clientY };
+      if (e.button === 0) {
+        this.dragFrom = { x: e.clientX, y: e.clientY };
+        // Where the press started decides what a drag does (pan, price axis, separator),
+        // even if press, move and release all land within one frame.
+        const r = el.getBoundingClientRect();
+        this.snap = { ...this.snap, presses: this.snap.presses + 1, pressX: e.clientX - r.left, pressY: e.clientY - r.top };
+      }
       this.pointer(e, true);
     });
     on("pointerup", (e) => {
@@ -165,12 +177,6 @@ class InputTracker {
     }
     const x = e.clientX - r.left;
     const y = e.clientY - r.top;
-    // Over the price axis a vertical drag stretches the price scale.
-    const cursor = this.dragFrom ? this.cursor : x > r.width - PRICE_AXIS_W && y < r.height - TIME_AXIS_H ? "ns-resize" : "crosshair";
-    if (cursor !== this.cursor) {
-      this.cursor = cursor;
-      this.el.style.cursor = cursor;
-    }
     this.set({
       dragTotalX,
       dragTotalY,
@@ -261,6 +267,7 @@ function workerHost(
       if (m.type === "ready") resolve(m.info);
       else if (m.type === "error") reject(new Error(m.message));
       else if (m.type === "stats") opts.onStats?.(m.stats);
+      else if (m.type === "cursor") canvas.style.cursor = m.cursor;
     };
     worker.onerror = (e) => reject(new Error(e.message || "worker failed to start"));
   });
@@ -276,7 +283,7 @@ function workerHost(
     ready,
     sharedInput: shared,
     setBars: (d) => data({ type: "bars", data: d }),
-    setSyntheticBars: (count, seed = 1) => data({ type: "synthetic", count, seed }),
+    setSyntheticBars: (count, seed = 1, intraday = false) => data({ type: "synthetic", count, seed, intraday }),
     setLook: (look) => send({ type: "look", look }),
     setContinuous: (on) => send({ type: "continuous", on }),
     destroy: () => {
@@ -326,7 +333,14 @@ function mainThreadHost(
     applyLook(engine, look);
     if (pendingData) applyData(engine, pendingData);
     pendingData = null;
-    loop = runLoop(engine, reader ?? { read: () => latest }, text, "main", (s) => opts.onStats?.(s));
+    loop = runLoop(
+      engine,
+      reader ?? { read: () => latest },
+      text,
+      "main",
+      (s) => opts.onStats?.(s),
+      (c) => (canvas.style.cursor = c),
+    );
     loop.setContinuous(continuous);
     return engine.info() as RendererInfo;
   })();
@@ -341,7 +355,7 @@ function mainThreadHost(
     ready,
     sharedInput: shared,
     setBars: (d) => data({ type: "bars", data: d }),
-    setSyntheticBars: (count, seed = 1) => data({ type: "synthetic", count, seed }),
+    setSyntheticBars: (count, seed = 1, intraday = false) => data({ type: "synthetic", count, seed, intraday }),
     setLook: (l) => {
       look = { ...look, ...l };
       loop?.options(l);

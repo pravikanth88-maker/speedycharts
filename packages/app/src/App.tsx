@@ -3,12 +3,14 @@ import {
   createChart,
   sharedMemoryAvailable,
   type Backend,
-  type BarStyle,
   type ChartHandle,
+  type ChartStyle,
   type FrameStats,
   type HostKind,
   type RendererInfo,
+  type ScaleName,
   type ThemeName,
+  type VolumeMode,
 } from "@speedycharts/chart";
 import { DebugOverlay } from "./DebugOverlay";
 import { listLocalData, loadLocalBars, type DataEntry } from "./data";
@@ -16,6 +18,8 @@ import { listLocalData, loadLocalBars, type DataEntry } from "./data";
 const DEMO = "__demo__";
 /** A million synthetic bars, to try the level-of-detail path. */
 const DEMO_1M = "__demo_1m__";
+/** Ten years of synthetic 1-minute bars in NSE sessions (about 940,000 bars). */
+const DEMO_INTRADAY = "__demo_1min__";
 
 /** Blocks the main thread for `ms` every second, to show what the worker host protects against. */
 function useMainThreadJank(enabled: boolean, ms: number) {
@@ -46,7 +50,9 @@ export function App() {
   const [stats, setStats] = useState<FrameStats | null>(null);
   const [sharedInput, setSharedInput] = useState(false);
   const [chartVersion, setChartVersion] = useState(0);
-  const [style, setStyle] = useState<BarStyle>((params.get("style") as BarStyle) || "candles");
+  const [style, setStyle] = useState<ChartStyle>((params.get("style") as ChartStyle) || "candles");
+  const [scale, setScale] = useState<ScaleName>((params.get("scale") as ScaleName) || "linear");
+  const [volume, setVolume] = useState<VolumeMode>((params.get("volume") as VolumeMode) || "overlay");
   const [theme, setTheme] = useState<ThemeName>((params.get("theme") as ThemeName) || "dark");
 
   const hostRef = useRef<HTMLDivElement>(null);
@@ -79,7 +85,7 @@ export function App() {
       host,
       backend,
       continuous,
-      look: { style, theme },
+      look: { style, scale, volume, theme },
       onStats: (s) => live && setStats(s),
     });
     chartRef.current = chart;
@@ -102,9 +108,9 @@ export function App() {
   }, [continuous]);
 
   useEffect(() => {
-    chartRef.current?.setLook({ style, theme });
+    chartRef.current?.setLook({ style, scale, volume, theme });
     document.documentElement.dataset.theme = theme;
-  }, [style, theme]);
+  }, [style, scale, volume, theme]);
 
   // Load the selected symbol into the current chart.
   useEffect(() => {
@@ -117,6 +123,10 @@ export function App() {
     }
     if (symbol === DEMO_1M) {
       chart.setSyntheticBars(1_000_000, 7);
+      return;
+    }
+    if (symbol === DEMO_INTRADAY) {
+      chart.setSyntheticBars(10 * 250 * 375, 7, true);
       return;
     }
     const entry = entries.find((e) => e.symbol === symbol);
@@ -145,14 +155,35 @@ export function App() {
             ))}
             <option value={DEMO}>DEMO (synthetic)</option>
             <option value={DEMO_1M}>DEMO, 1,000,000 bars</option>
+            <option value={DEMO_INTRADAY}>DEMO, 10 years of 1-minute bars</option>
           </select>
         </label>
         <label>
           Style
-          <select value={style} onChange={(e) => setStyle(e.target.value as BarStyle)}>
+          <select value={style} onChange={(e) => setStyle(e.target.value as ChartStyle)}>
             <option value="candles">Candles</option>
             <option value="hollow">Hollow candles</option>
             <option value="ohlc">OHLC bars</option>
+            <option value="heikin-ashi">Heikin-Ashi</option>
+            <option value="line">Line</option>
+            <option value="area">Area</option>
+            <option value="baseline">Baseline</option>
+          </select>
+        </label>
+        <label>
+          Scale
+          <select value={scale} onChange={(e) => setScale(e.target.value as ScaleName)}>
+            <option value="linear">Linear</option>
+            <option value="log">Log</option>
+            <option value="percent">Percent</option>
+          </select>
+        </label>
+        <label>
+          Volume
+          <select value={volume} onChange={(e) => setVolume(e.target.value as VolumeMode)}>
+            <option value="overlay">Overlay</option>
+            <option value="pane">Own pane</option>
+            <option value="hidden">Hidden</option>
           </select>
         </label>
         <label>

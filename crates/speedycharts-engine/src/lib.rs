@@ -5,16 +5,23 @@
 //! in, and calls [`Engine::frame`] once per display refresh. The engine decides
 //! whether anything needs drawing; when nothing changed it does no GPU work.
 //!
-//! M1: one price pane (candles, hollow candles or OHLC bars) with volume; pan by drag
-//! with momentum, wheel and keyboard; zoom anchored at the pointer; price-axis drag to
-//! stretch the price scale; double-click reset; auto-fitted price scale; grid,
-//! crosshair, axis labels, legend; dark and light themes. Bars are stored in chunks and
-//! a level-of-detail pyramid, so a million bars cost the same per frame as a hundred.
-//! Text is returned as [`Label`]s for the host's 2D layer.
+//! A chart is a stack of panes sharing one time axis: the price pane (candles, hollow
+//! candles, OHLC, Heikin-Ashi, line, area or baseline; linear, log or percent scale)
+//! and optionally a volume pane, with draggable separators. Input: drag with momentum,
+//! wheel, keyboard, price-axis stretch, double-click reset. Bars are stored in chunks
+//! and a level-of-detail pyramid, so a million bars cost the same per frame as a
+//! hundred. Text is returned as [`Label`]s for the host's 2D layer.
 
-use speedycharts_model::{Bars, PriceScale, Pyramid, TimeScale, format, scale, time::Date};
-use speedycharts_render::{BarDraw, BarInstance, ChartFrame, Rect, ViewUniform};
-pub use speedycharts_render::{BarStyle, RenderError, Renderer, RendererInfo};
+mod data;
+mod layout;
+mod theme;
+
+use data::{Chunk, Series};
+pub use speedycharts_model::ScaleMode;
+use speedycharts_model::{Bars, TimeScale, scale};
+use speedycharts_render::{BarStyle, ChartFrame, Draw, Rect};
+pub use speedycharts_render::{RenderError, Renderer, RendererInfo};
+pub use theme::Theme;
 
 /// Latest input as seen by the host. Positions are in CSS pixels relative to the canvas.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -43,6 +50,11 @@ pub struct InputState {
     pub key_home: u32,
     /// Running count of End presses (jump to the latest bar).
     pub key_end: u32,
+    /// Running count of primary-button presses.
+    pub presses: u32,
+    /// Where the latest press started (CSS px).
+    pub press_x: f32,
+    pub press_y: f32,
 }
 
 impl InputState {
@@ -103,92 +115,75 @@ pub struct SeriesInfo {
     pub utc_offset_secs: i64,
 }
 
-/// Colours for one look. GPU colours are linear RGBA; text colours are CSS.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Theme {
-    pub bg: [f64; 4],
-    pub grid: [f32; 4],
-    pub grid_major: [f32; 4],
-    pub border: [f32; 4],
-    pub crosshair: [f32; 4],
-    pub up: [f32; 4],
-    pub down: [f32; 4],
-    pub vol_up: [f32; 4],
-    pub vol_down: [f32; 4],
-    pub text: &'static str,
-    pub text_strong: &'static str,
-    pub up_css: &'static str,
-    pub down_css: &'static str,
-    pub tag_bg: &'static str,
-    pub tag_text: &'static str,
+/// How the main series is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartType {
+    #[default]
+    Candles,
+    Hollow,
+    Ohlc,
+    /// Candles of Heikin-Ashi bars (a smoothed derived series).
+    HeikinAshi,
+    Line,
+    /// Line with a gradient fill down to the bottom of the pane.
+    Area,
+    /// Line with fills above and below a base (the first visible close).
+    Baseline,
 }
 
-const UP: [f32; 4] = [0.149, 0.651, 0.604, 1.0];
-const DOWN: [f32; 4] = [0.937, 0.325, 0.314, 1.0];
+impl ChartType {
+    pub fn is_line(self) -> bool {
+        matches!(
+            self,
+            ChartType::Line | ChartType::Area | ChartType::Baseline
+        )
+    }
 
-impl Theme {
-    pub const DARK: Theme = Theme {
-        bg: [0.067, 0.075, 0.094, 1.0],
-        grid: [0.13, 0.145, 0.18, 1.0],
-        grid_major: [0.17, 0.19, 0.235, 1.0],
-        border: [0.2, 0.22, 0.27, 1.0],
-        crosshair: [0.45, 0.48, 0.56, 0.9],
-        up: UP,
-        down: DOWN,
-        vol_up: [UP[0], UP[1], UP[2], 0.35],
-        vol_down: [DOWN[0], DOWN[1], DOWN[2], 0.35],
-        text: "#8a91a0",
-        text_strong: "#d8dce4",
-        up_css: "#26a69a",
-        down_css: "#ef5350",
-        tag_bg: "#3a4050",
-        tag_text: "#ffffff",
-    };
-
-    pub const LIGHT: Theme = Theme {
-        bg: [1.0, 1.0, 1.0, 1.0],
-        grid: [0.93, 0.94, 0.95, 1.0],
-        grid_major: [0.85, 0.87, 0.9, 1.0],
-        border: [0.8, 0.82, 0.86, 1.0],
-        crosshair: [0.45, 0.48, 0.55, 0.85],
-        up: [0.03, 0.56, 0.5, 1.0],
-        down: [0.89, 0.22, 0.21, 1.0],
-        vol_up: [0.03, 0.56, 0.5, 0.3],
-        vol_down: [0.89, 0.22, 0.21, 0.3],
-        text: "#5f6673",
-        text_strong: "#1d2230",
-        up_css: "#08897f",
-        down_css: "#d63a36",
-        tag_bg: "#4a5060",
-        tag_text: "#ffffff",
-    };
+    fn bar_style(self) -> BarStyle {
+        match self {
+            ChartType::Hollow => BarStyle::Hollow,
+            ChartType::Ohlc => BarStyle::Ohlc,
+            _ => BarStyle::Candles,
+        }
+    }
 }
 
-/// Layout constants in CSS pixels.
-const AXIS_W: f64 = 84.0;
-const AXIS_H: f64 = 28.0;
-const LEGEND_H: f64 = 44.0;
-const PRICE_BOTTOM: f64 = 0.80; // fraction of plot height
-const VOLUME_TOP: f64 = 0.83;
-const DEFAULT_BARS: f64 = 260.0;
-/// Bars per GPU chunk.
-const CHUNK: usize = 1 << 16;
-/// Draw the pyramid level whose groups are at least this many CSS pixels wide.
-const LOD_MIN_PX: f64 = 2.5;
-/// Stop building the pyramid once a level has this few groups.
-const LOD_MIN_GROUPS: usize = 256;
+/// Where volume is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VolumeMode {
+    /// Histogram along the bottom of the price pane.
+    #[default]
+    Overlay,
+    /// Its own pane below the price pane.
+    Pane,
+    Hidden,
+}
 
-/// One GPU chunk of one pyramid level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaneKind {
+    Price,
+    Volume,
+}
+
 #[derive(Clone, Copy, Debug)]
-struct Chunk {
-    id: u32,
-    /// First group (of its level) in this chunk.
-    first: usize,
-    len: usize,
-    /// Bar index subtracted from positions in this chunk.
-    base: f64,
-    /// Price subtracted from prices in this chunk.
-    origin: f64,
+struct Pane {
+    kind: PaneKind,
+    /// Share of the plot height.
+    weight: f64,
+    /// Price-axis stretch: 1 = fitted to the visible data, > 1 = compressed.
+    zoom: f64,
+}
+
+/// What the current press started on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Press {
+    #[default]
+    None,
+    Plot,
+    /// The price axis of a pane.
+    Axis(usize),
+    /// The separator below a pane.
+    Separator(usize),
 }
 
 /// Momentum after a drag is released.
@@ -200,6 +195,16 @@ struct Kinetic {
     last_drag_ms: f64,
 }
 
+/// Layout constants in CSS pixels.
+const AXIS_W: f64 = 84.0;
+const AXIS_H: f64 = 28.0;
+const DEFAULT_BARS: f64 = 260.0;
+/// Draw the pyramid level whose groups are at least this many CSS pixels wide.
+const LOD_MIN_PX: f64 = 2.5;
+/// How close to a separator (px) a press grabs it.
+const SEPARATOR_GRAB: f64 = 4.0;
+const MIN_PANE_H: f64 = 48.0;
+
 pub struct Engine {
     renderer: Renderer,
     input: InputState,
@@ -207,27 +212,33 @@ pub struct Engine {
     dirty: bool,
     /// Render every frame (for frame-pacing measurement) instead of only on change.
     continuous: bool,
-    bars: Bars,
-    pyramid: Pyramid,
-    /// Chunks of each level; index 0 is the raw series.
-    chunks: Vec<Vec<Chunk>>,
-    draws: Vec<BarDraw>,
+    /// The series as loaded.
+    source: Series,
+    /// A derived series drawn instead of `source` (Heikin-Ashi), if any.
+    derived: Option<Series>,
+    /// GPU chunks of the drawn bars, per level.
+    bar_chunks: Vec<Vec<Chunk>>,
+    /// GPU chunks of the closes as a line, per level; built on first use.
+    line_chunks: Option<Vec<Vec<Chunk>>>,
     info: SeriesInfo,
     /// False for series without volume (e.g. indices): no volume pane or legend entry.
     has_volume: bool,
+    intraday: bool,
     time: TimeScale,
     has_view: bool,
-    /// Price-axis stretch: 1 = fitted to the visible bars, > 1 = compressed.
-    price_zoom: f64,
-    /// Whether the current press started on the price axis.
-    press_on_axis: bool,
+    panes: Vec<Pane>,
+    press: Press,
     kinetic: Kinetic,
     last_frame_ms: f64,
-    style: BarStyle,
+    chart_type: ChartType,
+    scale_mode: ScaleMode,
+    volume_mode: VolumeMode,
     theme: Theme,
+    cursor: &'static str,
     labels: Vec<Label>,
     back: Vec<Rect>,
     front: Vec<Rect>,
+    draws: Vec<Draw>,
 }
 
 impl Engine {
@@ -238,27 +249,36 @@ impl Engine {
             prev: InputState::default(),
             dirty: true,
             continuous: false,
-            bars: Bars::default(),
-            pyramid: Pyramid::default(),
-            chunks: Vec::new(),
-            draws: Vec::new(),
+            source: Series::default(),
+            derived: None,
+            bar_chunks: Vec::new(),
+            line_chunks: None,
             info: SeriesInfo::default(),
             has_volume: false,
+            intraday: false,
             time: TimeScale {
                 right: 0.0,
                 spacing: 6.0,
                 width: 1.0,
             },
             has_view: false,
-            price_zoom: 1.0,
-            press_on_axis: false,
+            panes: vec![Pane {
+                kind: PaneKind::Price,
+                weight: 1.0,
+                zoom: 1.0,
+            }],
+            press: Press::None,
             kinetic: Kinetic::default(),
             last_frame_ms: 0.0,
-            style: BarStyle::Candles,
+            chart_type: ChartType::Candles,
+            scale_mode: ScaleMode::Linear,
+            volume_mode: VolumeMode::Overlay,
             theme: Theme::DARK,
+            cursor: "crosshair",
             labels: Vec::new(),
             back: Vec::new(),
             front: Vec::new(),
+            draws: Vec::new(),
         }
     }
 
@@ -284,13 +304,13 @@ impl Engine {
         &self.labels
     }
 
-    pub fn bar_count(&self) -> usize {
-        self.bars.len()
+    /// CSS cursor for the pointer's current position.
+    pub fn cursor(&self) -> &'static str {
+        self.cursor
     }
 
-    pub fn set_style(&mut self, style: BarStyle) {
-        self.style = style;
-        self.dirty = true;
+    pub fn bar_count(&self) -> usize {
+        self.source.bars.len()
     }
 
     pub fn set_theme(&mut self, theme: Theme) {
@@ -298,100 +318,74 @@ impl Engine {
         self.dirty = true;
     }
 
-    /// Replace the series. Builds the LOD pyramid, uploads every level to the GPU once
-    /// in chunks, and resets the view.
-    pub fn set_bars(&mut self, bars: Bars, info: SeriesInfo) {
-        let n = bars.len();
-        self.pyramid = Pyramid::build(&bars, LOD_MIN_GROUPS);
-        let mut uploads: Vec<Vec<BarInstance>> = Vec::new();
-        self.chunks.clear();
-        let levels = 1 + self.pyramid.levels.len();
-        for level in 0..levels {
-            let (k, o, h, l, c, v) = match level {
-                0 => (
-                    1,
-                    &bars.open,
-                    &bars.high,
-                    &bars.low,
-                    &bars.close,
-                    &bars.volume,
-                ),
-                j => {
-                    let lv = &self.pyramid.levels[j - 1];
-                    (lv.k, &lv.open, &lv.high, &lv.low, &lv.close, &lv.volume)
-                }
-            };
-            let groups = o.len();
-            let mut list = Vec::new();
-            for first in (0..groups).step_by(CHUNK) {
-                let end = (first + CHUNK).min(groups);
-                let base = (first * k) as f64;
-                let origin = c[end - 1];
-                let center = |g: usize| {
-                    let start = g * k;
-                    let stop = ((g + 1) * k).min(n);
-                    (start + stop - 1) as f64 * 0.5
-                };
-                uploads.push(
-                    (first..end)
-                        .map(|g| BarInstance {
-                            index: (center(g) - base) as f32,
-                            open: (o[g] - origin) as f32,
-                            high: (h[g] - origin) as f32,
-                            low: (l[g] - origin) as f32,
-                            close: (c[g] - origin) as f32,
-                            volume: v[g] as f32,
-                        })
-                        .collect(),
-                );
-                list.push(Chunk {
-                    id: (uploads.len() - 1) as u32,
-                    first,
-                    len: end - first,
-                    base,
-                    origin,
-                });
-            }
-            self.chunks.push(list);
+    pub fn set_chart_type(&mut self, t: ChartType) {
+        let wants_derived = t == ChartType::HeikinAshi;
+        if wants_derived != self.derived.is_some() {
+            self.derived = wants_derived.then(|| Series::new(self.source.bars.heikin_ashi()));
+            self.upload_bars();
         }
-        self.renderer.set_chunks(&uploads);
-        self.has_volume = bars.max_volume(0, n) > 0.0;
-        self.bars = bars;
-        self.info = info;
-        self.has_view = false;
-        self.price_zoom = 1.0;
-        self.kinetic = Kinetic::default();
+        self.chart_type = t;
+        self.ensure_lines();
         self.dirty = true;
     }
 
-    /// Price range and highest volume over groups `[gf, gt)` of a pyramid level.
-    fn level_range(&self, level: usize, gf: usize, gt: usize) -> (Option<(f64, f64)>, f64) {
-        if level == 0 {
-            let vol = if self.has_volume {
-                self.bars.max_volume(gf, gt)
-            } else {
-                0.0
-            };
-            return (self.bars.price_range(gf, gt), vol);
+    pub fn set_scale_mode(&mut self, m: ScaleMode) {
+        self.scale_mode = m;
+        self.dirty = true;
+    }
+
+    pub fn set_volume_mode(&mut self, m: VolumeMode) {
+        self.volume_mode = m;
+        let has_pane = self.panes.iter().any(|p| p.kind == PaneKind::Volume);
+        if m == VolumeMode::Pane && !has_pane {
+            self.panes.push(Pane {
+                kind: PaneKind::Volume,
+                weight: 0.3,
+                zoom: 1.0,
+            });
+        } else if m != VolumeMode::Pane && has_pane {
+            self.panes.retain(|p| p.kind != PaneKind::Volume);
         }
-        let lv = &self.pyramid.levels[level - 1];
-        let gt = gt.min(lv.len());
-        let (mut lo, mut hi, mut vol) = (f64::INFINITY, f64::NEG_INFINITY, 0.0f64);
-        for g in gf.min(gt)..gt {
-            if lv.low[g].is_finite() {
-                lo = lo.min(lv.low[g]);
-            }
-            if lv.high[g].is_finite() {
-                hi = hi.max(lv.high[g]);
-            }
-            if lv.volume[g].is_finite() {
-                vol = vol.max(lv.volume[g]);
-            }
+        self.dirty = true;
+    }
+
+    /// The series being drawn as bars (derived if there is one).
+    fn drawn(&self) -> &Series {
+        self.derived.as_ref().unwrap_or(&self.source)
+    }
+
+    fn upload_bars(&mut self) {
+        let mut uploads = Vec::new();
+        self.bar_chunks = self.drawn().bar_chunks(&mut uploads);
+        self.renderer.set_chunks(&uploads);
+    }
+
+    fn ensure_lines(&mut self) {
+        if self.chart_type.is_line() && self.line_chunks.is_none() {
+            let mut uploads = Vec::new();
+            self.line_chunks = Some(self.source.line_chunks(&mut uploads));
+            self.renderer.set_line_chunks(&uploads);
         }
-        if !self.has_volume {
-            vol = 0.0;
+    }
+
+    /// Replace the series. Builds the LOD pyramid, uploads every level to the GPU once
+    /// in chunks, and resets the view.
+    pub fn set_bars(&mut self, bars: Bars, info: SeriesInfo) {
+        self.has_volume = bars.max_volume(0, bars.len()) > 0.0;
+        self.intraday = scale::is_intraday(&bars.time);
+        self.source = Series::new(bars);
+        self.derived = (self.chart_type == ChartType::HeikinAshi)
+            .then(|| Series::new(self.source.bars.heikin_ashi()));
+        self.line_chunks = None;
+        self.upload_bars();
+        self.ensure_lines();
+        self.info = info;
+        self.has_view = false;
+        for p in &mut self.panes {
+            p.zoom = 1.0;
         }
-        ((lo <= hi).then_some((lo, hi)), vol)
+        self.kinetic = Kinetic::default();
+        self.dirty = true;
     }
 
     /// Update input. Marks the engine dirty only if something visible changed.
@@ -409,10 +403,78 @@ impl Engine {
         )
     }
 
+    fn pane_visible(&self, p: &Pane) -> bool {
+        p.kind != PaneKind::Volume || self.has_volume
+    }
+
+    /// Top and height (CSS px) of each pane; hidden panes get zero height.
+    fn pane_rects(&self) -> Vec<(f64, f64)> {
+        let (_, ph) = self.plot_size();
+        let total: f64 = self
+            .panes
+            .iter()
+            .filter(|p| self.pane_visible(p))
+            .map(|p| p.weight)
+            .sum::<f64>()
+            .max(1e-9);
+        let mut y = 0.0;
+        self.panes
+            .iter()
+            .map(|p| {
+                let h = if self.pane_visible(p) {
+                    ph * p.weight / total
+                } else {
+                    0.0
+                };
+                let r = (y, h);
+                y += h;
+                r
+            })
+            .collect()
+    }
+
+    fn pane_at(&self, y: f64) -> usize {
+        let rects = self.pane_rects();
+        rects
+            .iter()
+            .position(|&(top, h)| h > 0.0 && y >= top && y < top + h)
+            .unwrap_or(0)
+    }
+
+    /// The separator under (x, y): the index of the pane above it.
+    fn separator_at(&self, x: f64, y: f64) -> Option<usize> {
+        let (pw, _) = self.plot_size();
+        if x >= pw {
+            return None;
+        }
+        let rects = self.pane_rects();
+        let visible: Vec<usize> = (0..rects.len()).filter(|&i| rects[i].1 > 0.0).collect();
+        visible.windows(2).find_map(|w| {
+            let (top, h) = rects[w[0]];
+            ((y - (top + h)).abs() <= SEPARATOR_GRAB).then_some(w[0])
+        })
+    }
+
+    /// Move the separator below pane `i` by `dy` pixels.
+    fn drag_separator(&mut self, i: usize, dy: f64) {
+        let rects = self.pane_rects();
+        let Some(j) = (i + 1..self.panes.len()).find(|&j| rects[j].1 > 0.0) else {
+            return;
+        };
+        let (hi, hj) = (rects[i].1, rects[j].1);
+        let d = dy.clamp(MIN_PANE_H - hi, hj - MIN_PANE_H);
+        if hi + hj <= 2.0 * MIN_PANE_H {
+            return;
+        }
+        let sum = self.panes[i].weight + self.panes[j].weight;
+        self.panes[i].weight = sum * (hi + d) / (hi + hj);
+        self.panes[j].weight = sum * (hj - d) / (hi + hj);
+    }
+
     /// Zoom anchor: the right edge while the latest bar is on screen (so it stays put),
     /// otherwise `preferred`.
     fn zoom_anchor(&self, preferred: f64) -> f64 {
-        let n = self.bars.len();
+        let n = self.bar_count();
         let pw = self.time.width;
         if n > 0 && self.time.x_of((n - 1) as f64) <= pw {
             pw
@@ -424,7 +486,7 @@ impl Engine {
     /// Apply input changes since the last frame to the camera.
     fn apply_input(&mut self, now_ms: f64) {
         let (pw, ph) = self.plot_size();
-        let n = self.bars.len();
+        let n = self.bar_count();
         self.time.set_width(pw);
         if !self.has_view && n > 0 && self.input.css_width > 0.0 {
             self.time = TimeScale::fit_last(n, DEFAULT_BARS, pw);
@@ -438,17 +500,37 @@ impl Engine {
         self.last_frame_ms = now_ms;
         let (inp, prev) = (self.input, self.prev);
         self.prev = inp;
-        if n == 0 {
-            return;
-        }
         let (px, py) = (inp.pointer_x as f64, inp.pointer_y as f64);
-        let in_plot = inp.pointer_inside && px < pw && py < ph;
-        let on_axis = inp.pointer_inside && px >= pw && py < ph;
+        let inside = inp.pointer_inside;
+        let in_plot = inside && px < pw && py < ph;
+        let on_axis = inside && px >= pw && py < ph;
         let pressed = inp.buttons & 1 != 0;
         let was_pressed = prev.buttons & 1 != 0;
-        if pressed && !was_pressed {
-            self.press_on_axis = on_axis;
+        if inp.presses != prev.presses {
+            // Decide from where the press started, which the host records, so a drag
+            // that begins and ends between two frames still does the right thing.
+            let (sx, sy) = (inp.press_x as f64, inp.press_y as f64);
+            self.press = if let Some(i) = self.separator_at(sx, sy) {
+                Press::Separator(i)
+            } else if sx >= pw && sy < ph {
+                Press::Axis(self.pane_at(sy))
+            } else {
+                Press::Plot
+            };
             self.kinetic.active = false;
+        }
+        self.cursor = match self.press {
+            Press::Axis(_) if pressed => "ns-resize",
+            Press::Separator(_) if pressed => "row-resize",
+            Press::Plot if pressed => "grabbing",
+            _ if !inside => "default",
+            _ if self.separator_at(px, py).is_some() => "row-resize",
+            _ if on_axis => "ns-resize",
+            _ if in_plot => "crosshair",
+            _ => "default",
+        };
+        if n == 0 {
+            return;
         }
 
         let wheel = inp.wheel_total - prev.wheel_total;
@@ -457,7 +539,6 @@ impl Engine {
             self.time.zoom((-wheel * 0.0015).exp(), anchor, n);
             self.kinetic.active = false;
         }
-
         let key_zoom = inp.key_zoom - prev.key_zoom;
         if key_zoom != 0 {
             let anchor = self.zoom_anchor(pw * 0.5);
@@ -482,26 +563,39 @@ impl Engine {
         // still counts in full.
         let dx = inp.drag_total_x - prev.drag_total_x;
         let dy = inp.drag_total_y - prev.drag_total_y;
-        if self.press_on_axis {
-            if dy != 0.0 {
-                // Drag down compresses the price scale, drag up stretches it.
-                self.price_zoom = (self.price_zoom * (dy * 0.004).exp()).clamp(0.02, 50.0);
+        let plot_drag = matches!(self.press, Press::Plot | Press::None);
+        match self.press {
+            Press::Axis(p) => {
+                if dy != 0.0
+                    && let Some(pane) = self.panes.get_mut(p)
+                {
+                    // Drag down compresses the scale, drag up stretches it.
+                    pane.zoom = (pane.zoom * (dy * 0.004).exp()).clamp(0.02, 50.0);
+                }
             }
-        } else if dx != 0.0 {
-            self.time.pan(dx);
-            let v = dx / dt;
-            let k = &mut self.kinetic;
-            k.velocity = if now_ms - k.last_drag_ms < 80.0 {
-                0.5 * v + 0.5 * k.velocity
-            } else {
-                v
-            };
-            k.last_drag_ms = now_ms;
-            k.active = false;
+            Press::Separator(i) => {
+                if dy != 0.0 {
+                    self.drag_separator(i, dy);
+                }
+            }
+            Press::Plot | Press::None => {
+                if dx != 0.0 {
+                    self.time.pan(dx);
+                    let v = dx / dt;
+                    let k = &mut self.kinetic;
+                    k.velocity = if now_ms - k.last_drag_ms < 80.0 {
+                        0.5 * v + 0.5 * k.velocity
+                    } else {
+                        v
+                    };
+                    k.last_drag_ms = now_ms;
+                    k.active = false;
+                }
+            }
         }
 
         let released = !pressed && (was_pressed || dx != 0.0);
-        if released && !self.press_on_axis {
+        if released && plot_drag {
             let k = &mut self.kinetic;
             k.active = now_ms - k.last_drag_ms < 60.0 && k.velocity.abs() > 0.2;
         } else if pressed && dx == 0.0 && now_ms - self.kinetic.last_drag_ms > 60.0 {
@@ -515,12 +609,17 @@ impl Engine {
             }
         }
         if !pressed && !was_pressed && dx == 0.0 && dy == 0.0 {
-            self.press_on_axis = false;
+            self.press = Press::None;
         }
 
         if inp.double_clicks != prev.double_clicks {
-            self.price_zoom = 1.0;
-            if !on_axis {
+            if on_axis {
+                let p = self.pane_at(py);
+                self.panes[p].zoom = 1.0;
+            } else {
+                for p in &mut self.panes {
+                    p.zoom = 1.0;
+                }
                 self.time = TimeScale::fit_last(n, DEFAULT_BARS, pw);
             }
             self.kinetic.active = false;
@@ -546,305 +645,17 @@ impl Engine {
 
         let (w, h) = self.input.physical_size();
         self.renderer.resize(w, h);
-        let (canvas, show_volume) = self.layout();
+        let canvas = self.layout();
         let frame = ChartFrame {
             clear: self.theme.bg,
-            plot: self.plot_px(),
             canvas,
             draws: &self.draws,
-            show_volume,
             back: &self.back,
             front: &self.front,
         };
         self.renderer.render(&frame)?;
         self.dirty = false;
         Ok(FrameOutcome::Rendered)
-    }
-
-    fn plot_px(&self) -> [u32; 4] {
-        let dpr = self.input.dpr() as f64;
-        let (pw, ph) = self.plot_size();
-        [0, 0, (pw * dpr).round() as u32, (ph * dpr).round() as u32]
-    }
-
-    /// Compute the cameras and draw list, grid/crosshair rectangles and labels for this
-    /// frame. Returns the canvas camera and whether to draw volume.
-    fn layout(&mut self) -> (ViewUniform, bool) {
-        self.labels.clear();
-        self.back.clear();
-        self.front.clear();
-        self.draws.clear();
-        let t = self.theme;
-
-        let dpr = self.input.dpr() as f64;
-        let (pw, ph) = self.plot_size();
-        let (cw, ch) = self.input.physical_size();
-        let n = self.bars.len();
-        let (from, to) = self.time.visible(n);
-
-        // Pick the pyramid level whose groups are a few pixels wide.
-        let level = self.pyramid.level_for(self.time.spacing, LOD_MIN_PX);
-        let k = 1usize << level;
-        let (gf, gt) = (from / k, to.div_ceil(k));
-
-        let price_top = LEGEND_H;
-        let price_bottom = if self.has_volume {
-            (ph * PRICE_BOTTOM).max(price_top + 10.0)
-        } else {
-            (ph - 12.0).max(price_top + 10.0)
-        };
-        let (range, vol_max) = self.level_range(level, gf, gt);
-        let fallback = self.bars.close.last().copied().unwrap_or(0.0);
-        let (lo, hi) = range.unwrap_or((fallback, fallback));
-        let mut ps = PriceScale::fit(lo, hi, price_top, price_bottom, 0.04);
-        if self.price_zoom != 1.0 {
-            let mid = (ps.min + ps.max) * 0.5;
-            let half = (ps.max - ps.min) * 0.5 * self.price_zoom;
-            ps.min = mid - half;
-            ps.max = mid + half;
-        }
-        let vol_top = ph * VOLUME_TOP;
-        let vol_bottom = ph - 1.0;
-
-        // --- Cameras (computed in f64, sent as f32 per chunk) ---
-        // clip_x = bar_index * x_scale + x_offset; clip_y = price * y_scale + y_offset
-        let x_scale = 2.0 * self.time.spacing / pw;
-        let x_offset = 1.0 - 2.0 * self.time.right * self.time.spacing / pw;
-        let span = (ps.max - ps.min).max(1e-12);
-        let y_scale = 2.0 * (ps.bottom - ps.top) / (span * ph);
-        let y_offset = 1.0 - 2.0 * ps.bottom / ph - ps.min * y_scale;
-        let snap = |css: f64| ((css * dpr).round() / dpr).max(1.0 / dpr);
-        let body_css = snap(self.time.spacing * k as f64 * 0.72);
-        let line_css = snap(body_css * 0.14);
-        let vol_scale = if vol_max > 0.0 {
-            2.0 * (vol_bottom - vol_top) / (vol_max * ph)
-        } else {
-            0.0
-        };
-        let base_view = ViewUniform {
-            xform: [0.0; 4],
-            widths: [
-                (body_css / pw) as f32,
-                (1.0 / (dpr * pw)) as f32,
-                (2.0 / (ph * dpr)) as f32,
-                vol_scale as f32,
-            ],
-            misc: [
-                (1.0 - 2.0 * vol_bottom / ph) as f32,
-                cw as f32,
-                ch as f32,
-                0.0,
-            ],
-            up: t.up,
-            down: t.down,
-            vol_up: t.vol_up,
-            vol_down: t.vol_down,
-            style: [
-                self.style.code(),
-                (line_css / pw) as f32,
-                (2.0 * line_css / ph) as f32,
-                0.0,
-            ],
-        };
-        if let Some(chunks) = self.chunks.get(level) {
-            for c in chunks {
-                let (s0, s1) = (gf.max(c.first), gt.min(c.first + c.len));
-                if s0 >= s1 {
-                    continue;
-                }
-                let mut view = base_view;
-                view.xform = [
-                    x_scale as f32,
-                    (x_offset + c.base * x_scale) as f32,
-                    y_scale as f32,
-                    (y_offset + c.origin * y_scale) as f32,
-                ];
-                self.draws.push(BarDraw {
-                    chunk: c.id,
-                    instances: (s0 - c.first) as u32..(s1 - c.first) as u32,
-                    view,
-                });
-            }
-        }
-        let canvas = base_view;
-
-        let px = |v: f64| (v * dpr).round() as f32;
-        let hline = |y: f64, x0: f64, x1: f64, color: [f32; 4]| Rect {
-            x: px(x0),
-            y: px(y),
-            w: px(x1) - px(x0),
-            h: 1.0,
-            color,
-        };
-        let vline = |x: f64, y0: f64, y1: f64, color: [f32; 4]| Rect {
-            x: px(x),
-            y: px(y0),
-            w: 1.0,
-            h: px(y1) - px(y0),
-            color,
-        };
-
-        // --- Price grid and axis labels ---
-        let (step, ticks) = ps.ticks(48.0);
-        let decimals = format::decimals_for_step(step);
-        for &p in &ticks {
-            let y = ps.y_of(p);
-            if y < price_top - 4.0 || y > price_bottom + 4.0 {
-                continue;
-            }
-            self.back.push(hline(y, 0.0, pw, t.grid));
-            self.labels.push(Label {
-                x: (pw + 8.0) as f32,
-                y: y as f32,
-                text: format::price(p, decimals),
-                align: Align::Left,
-                color: t.text,
-                background: None,
-                bold: false,
-            });
-        }
-
-        // --- Time grid and axis labels ---
-        let tticks =
-            scale::time_ticks(&self.bars.time, &self.time, self.info.utc_offset_secs, 90.0);
-        for tick in &tticks {
-            let x = self.time.x_of(tick.index as f64);
-            if !(0.0..=pw).contains(&x) {
-                continue;
-            }
-            let color = if tick.major { t.grid_major } else { t.grid };
-            self.back.push(vline(x, 0.0, ph, color));
-            self.labels.push(Label {
-                x: x as f32,
-                y: (ph + AXIS_H * 0.5) as f32,
-                text: tick.label.clone(),
-                align: Align::Center,
-                color: if tick.major { t.text_strong } else { t.text },
-                background: None,
-                bold: tick.major,
-            });
-        }
-
-        // Axis borders and the price/volume separator.
-        self.front.push(vline(pw, 0.0, ph + AXIS_H, t.border));
-        self.front.push(hline(ph, 0.0, pw + AXIS_W, t.border));
-        if vol_max > 0.0 {
-            self.back
-                .push(hline((price_bottom + vol_top) * 0.5, 0.0, pw, t.grid));
-        }
-
-        if n == 0 {
-            self.labels.push(Label {
-                x: (pw * 0.5) as f32,
-                y: (ph * 0.5) as f32,
-                text: "No data".into(),
-                align: Align::Center,
-                color: t.text,
-                background: None,
-                bold: false,
-            });
-            return (canvas, false);
-        }
-
-        // --- Last price tag ---
-        let last = n - 1;
-        let last_close = self.bars.close[last];
-        let last_up = last == 0 || last_close >= self.bars.close[last - 1];
-        let ly = ps.y_of(last_close);
-        if (price_top..=price_bottom).contains(&ly) {
-            let c = if last_up { t.up } else { t.down };
-            self.back.push(hline(ly, 0.0, pw, [c[0], c[1], c[2], 0.35]));
-            self.labels.push(Label {
-                x: (pw + 4.0) as f32,
-                y: ly as f32,
-                text: format::price(last_close, decimals.max(2)),
-                align: Align::Left,
-                color: t.tag_text,
-                background: Some(if last_up { t.up_css } else { t.down_css }),
-                bold: true,
-            });
-        }
-
-        // --- Crosshair ---
-        let inp = self.input;
-        let (mx, my) = (inp.pointer_x as f64, inp.pointer_y as f64);
-        let hover = if inp.pointer_inside && mx < pw && my < ph {
-            self.time.bar_at(mx, n)
-        } else {
-            None
-        };
-        if inp.pointer_inside && mx < pw && my < ph {
-            let snap_x = hover.map(|i| self.time.x_of(i as f64)).unwrap_or(mx);
-            self.front.push(vline(snap_x, 0.0, ph, t.crosshair));
-            self.front.push(hline(my, 0.0, pw, t.crosshair));
-            if my <= price_bottom + 4.0 {
-                self.labels.push(Label {
-                    x: (pw + 4.0) as f32,
-                    y: my as f32,
-                    text: format::price(ps.price_at(my), decimals.max(2)),
-                    align: Align::Left,
-                    color: t.tag_text,
-                    background: Some(t.tag_bg),
-                    bold: false,
-                });
-            }
-            if let Some(i) = hover {
-                self.labels.push(Label {
-                    x: snap_x as f32,
-                    y: (ph + AXIS_H * 0.5) as f32,
-                    text: Date::from_unix(self.bars.time[i], self.info.utc_offset_secs).long(),
-                    align: Align::Center,
-                    color: t.tag_text,
-                    background: Some(t.tag_bg),
-                    bold: false,
-                });
-            }
-        }
-
-        // --- Legend ---
-        let i = hover.unwrap_or(last);
-        let b = &self.bars;
-        let prev_close = if i > 0 { b.close[i - 1] } else { b.open[i] };
-        let change = if prev_close != 0.0 {
-            (b.close[i] / prev_close - 1.0) * 100.0
-        } else {
-            0.0
-        };
-        let up = b.close[i] >= prev_close;
-        self.labels.push(Label {
-            x: 10.0,
-            y: 13.0,
-            text: format!("{}  ·  {}", self.info.symbol, self.info.detail),
-            align: Align::Left,
-            color: t.text_strong,
-            background: None,
-            bold: true,
-        });
-        let f = |v: f64| format::price(v, 2);
-        let mut text = format!(
-            "{}   O {}  H {}  L {}  C {}  {}{:.2}%",
-            Date::from_unix(b.time[i], self.info.utc_offset_secs).long(),
-            f(b.open[i]),
-            f(b.high[i]),
-            f(b.low[i]),
-            f(b.close[i]),
-            if change >= 0.0 { "+" } else { "" },
-            change,
-        );
-        if self.has_volume {
-            text.push_str(&format!("   Vol {}", format::volume(b.volume[i])));
-        }
-        self.labels.push(Label {
-            x: 10.0,
-            y: 32.0,
-            text,
-            align: Align::Left,
-            color: if up { t.up_css } else { t.down_css },
-            background: None,
-            bold: false,
-        });
-
-        (canvas, vol_max > 0.0)
     }
 }
 
@@ -866,5 +677,12 @@ mod tests {
     #[test]
     fn dpr_defaults_to_one() {
         assert_eq!(InputState::default().dpr(), 1.0);
+    }
+
+    #[test]
+    fn line_types() {
+        assert!(ChartType::Area.is_line());
+        assert!(!ChartType::HeikinAshi.is_line());
+        assert_eq!(ChartType::HeikinAshi.bar_style(), BarStyle::Candles);
     }
 }

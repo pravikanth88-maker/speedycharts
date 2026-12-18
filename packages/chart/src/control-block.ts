@@ -4,7 +4,7 @@
 // reads it once per frame. No message per mouse move, so input reaches the next frame.
 // A sequence counter works as a seqlock: odd while writing, even when stable.
 //
-// Layout (96 bytes):
+// Layout (112 bytes):
 //   i32[0]  seq           i32[1] buttons     i32[2] inside (0/1)   i32[3] doubleClicks
 //   f32[4]  pointerX      f32[5] pointerY    f32[6] cssWidth       f32[7] cssHeight
 //   f32[8]  devicePixelRatio                 f32[9] reserved
@@ -15,11 +15,13 @@
 //   i32[18] keyPan (running sum: +1 per right arrow, -1 per left arrow)
 //   i32[19] keyZoom (running sum: +1 zoom in, -1 zoom out)
 //   i32[20] keyHome (running count)            i32[21] keyEnd (running count)
+//   i32[22] presses (running count of primary-button presses)
+//   f32[23] pressX     f32[24] pressY  (where the latest press started)
 //
 // Wheel, drags, keys and double-clicks are running totals, so the reader applies the change since
 // its last frame and no event is lost or applied twice.
 
-export const CONTROL_BLOCK_BYTES = 96;
+export const CONTROL_BLOCK_BYTES = 112;
 
 export interface InputSnapshot {
   seq: number;
@@ -44,10 +46,14 @@ export interface InputSnapshot {
   keyZoom: number;
   keyHome: number;
   keyEnd: number;
+  /** Running count of primary-button presses, and where the latest one started. */
+  presses: number;
+  pressX: number;
+  pressY: number;
 }
 
 export function emptySnapshot(): InputSnapshot {
-  return { seq: 0, buttons: 0, inside: false, pointerX: 0, pointerY: 0, cssWidth: 1, cssHeight: 1, dpr: 1, eventTime: 0, wheelTotal: 0, doubleClicks: 0, dragTotalX: 0, dragTotalY: 0, keyPan: 0, keyZoom: 0, keyHome: 0, keyEnd: 0 };
+  return { seq: 0, buttons: 0, inside: false, pointerX: 0, pointerY: 0, cssWidth: 1, cssHeight: 1, dpr: 1, eventTime: 0, wheelTotal: 0, doubleClicks: 0, dragTotalX: 0, dragTotalY: 0, keyPan: 0, keyZoom: 0, keyHome: 0, keyEnd: 0, presses: 0, pressX: 0, pressY: 0 };
 }
 
 /** Absolute timestamp comparable across the main thread and workers. */
@@ -85,6 +91,9 @@ export class ControlBlockWriter {
     this.i32[19] = s.keyZoom;
     this.i32[20] = s.keyHome;
     this.i32[21] = s.keyEnd;
+    this.i32[22] = s.presses;
+    this.f32[23] = s.pressX;
+    this.f32[24] = s.pressY;
     Atomics.store(this.i32, 0, seq + 2); // even: stable
   }
 }
@@ -125,6 +134,9 @@ export class ControlBlockReader {
         keyZoom: this.i32[19] ?? 0,
         keyHome: this.i32[20] ?? 0,
         keyEnd: this.i32[21] ?? 0,
+        presses: this.i32[22] ?? 0,
+        pressX: this.f32[23] ?? 0,
+        pressY: this.f32[24] ?? 0,
       };
       if (Atomics.load(this.i32, 0) === s1) {
         this.last = snap;

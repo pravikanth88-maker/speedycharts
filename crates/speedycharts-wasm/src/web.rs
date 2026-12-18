@@ -1,5 +1,6 @@
 use speedycharts_engine::{
-    Align, BarStyle, Engine, FrameOutcome, InputState, Renderer, SeriesInfo, Theme,
+    Align, ChartType, Engine, FrameOutcome, InputState, Renderer, ScaleMode, SeriesInfo, Theme,
+    VolumeMode,
 };
 use speedycharts_model::{Bars, synthetic};
 use wasm_bindgen::prelude::*;
@@ -169,6 +170,9 @@ impl ChartEngine {
         key_zoom: i32,
         key_home: u32,
         key_end: u32,
+        presses: u32,
+        press_x: f32,
+        press_y: f32,
     ) {
         self.engine.set_input(InputState {
             pointer_x,
@@ -186,20 +190,58 @@ impl ChartEngine {
             key_zoom,
             key_home,
             key_end,
+            presses,
+            press_x,
+            press_y,
         });
     }
 
-    /// Bar style: "candles", "hollow" or "ohlc".
+    /// Chart type: "candles", "hollow", "ohlc", "heikin-ashi", "line", "area" or "baseline".
     #[wasm_bindgen(js_name = setStyle)]
     pub fn set_style(&mut self, style: &str) -> Result<(), JsValue> {
-        let s = match style {
-            "candles" => BarStyle::Candles,
-            "hollow" => BarStyle::Hollow,
-            "ohlc" => BarStyle::Ohlc,
+        let t = match style {
+            "candles" => ChartType::Candles,
+            "hollow" => ChartType::Hollow,
+            "ohlc" => ChartType::Ohlc,
+            "heikin-ashi" => ChartType::HeikinAshi,
+            "line" => ChartType::Line,
+            "area" => ChartType::Area,
+            "baseline" => ChartType::Baseline,
             other => return Err(JsValue::from_str(&format!("unknown style '{other}'"))),
         };
-        self.engine.set_style(s);
+        self.engine.set_chart_type(t);
         Ok(())
+    }
+
+    /// Price scale: "linear", "log" or "percent".
+    #[wasm_bindgen(js_name = setScale)]
+    pub fn set_scale(&mut self, mode: &str) -> Result<(), JsValue> {
+        let m = match mode {
+            "linear" => ScaleMode::Linear,
+            "log" => ScaleMode::Log,
+            "percent" => ScaleMode::Percent,
+            other => return Err(JsValue::from_str(&format!("unknown scale '{other}'"))),
+        };
+        self.engine.set_scale_mode(m);
+        Ok(())
+    }
+
+    /// Volume: "overlay", "pane" or "hidden".
+    #[wasm_bindgen(js_name = setVolume)]
+    pub fn set_volume(&mut self, mode: &str) -> Result<(), JsValue> {
+        let m = match mode {
+            "overlay" => VolumeMode::Overlay,
+            "pane" => VolumeMode::Pane,
+            "hidden" => VolumeMode::Hidden,
+            other => return Err(JsValue::from_str(&format!("unknown volume mode '{other}'"))),
+        };
+        self.engine.set_volume_mode(m);
+        Ok(())
+    }
+
+    /// CSS cursor for the pointer's position, as of the last frame.
+    pub fn cursor(&self) -> String {
+        self.engine.cursor().to_string()
     }
 
     /// Theme: "dark" or "light".
@@ -242,15 +284,26 @@ impl ChartEngine {
         Ok(())
     }
 
-    /// Load a reproducible synthetic daily series (for demos and benchmarks).
+    /// Load a reproducible synthetic series (for demos and benchmarks): daily bars,
+    /// or with `intraday`, 1-minute bars in NSE sessions.
     #[wasm_bindgen(js_name = setSyntheticBars)]
-    pub fn set_synthetic_bars(&mut self, count: u32, seed: u32) {
-        let bars = synthetic::daily(count as usize, 1000.0, seed as u64);
+    pub fn set_synthetic_bars(&mut self, count: u32, seed: u32, intraday: bool) {
+        let (bars, detail) = if intraday {
+            (
+                synthetic::intraday_minutes(count as usize, 1000.0, seed as u64),
+                "synthetic random walk · 1m",
+            )
+        } else {
+            (
+                synthetic::daily(count as usize, 1000.0, seed as u64),
+                "synthetic random walk · 1D",
+            )
+        };
         self.engine.set_bars(
             bars,
             SeriesInfo {
                 symbol: "DEMO".into(),
-                detail: "synthetic random walk · 1D".into(),
+                detail: detail.into(),
                 utc_offset_secs: 19_800,
             },
         );

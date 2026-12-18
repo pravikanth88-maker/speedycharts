@@ -17,8 +17,15 @@ struct View {
     vol_up: vec4<f32>,
     vol_down: vec4<f32>,
     // bar style (0 candles, 1 hollow, 2 OHLC), OHLC line half-width (clip x),
-    // OHLC tick thickness (clip y), unused
+    // OHLC tick thickness (clip y), fill mode (0 area gradient, 1 baseline)
     style: vec4<f32>,
+    // line half-thickness (px), viewport width (px), viewport height (px), fill base (clip y)
+    line: vec4<f32>,
+    line_color: vec4<f32>,
+    fill_top: vec4<f32>,
+    fill_bottom: vec4<f32>,
+    // 1 for a log axis, chunk value origin, unused, unused
+    yaxis: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> v: View;
@@ -27,6 +34,15 @@ struct VOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) color: vec4<f32>,
 };
+
+// Value (relative to the chunk origin) to clip y. On a log axis xform.z/w map
+// ln(price); the origin is added back first, in f32, which is plenty for log charts.
+fn ymap(r: f32) -> f32 {
+    if (v.yaxis.x > 0.5) {
+        return log(max(r + v.yaxis.y, 1e-20)) * v.xform.z + v.xform.w;
+    }
+    return r * v.xform.z + v.xform.w;
+}
 
 // Two triangles: (0,0) (1,0) (0,1) / (0,1) (1,0) (1,1)
 fn corner(k: u32) -> vec2<f32> {
@@ -88,7 +104,7 @@ fn vs_candle(
     @location(1) ohlc: vec4<f32>,
 ) -> VOut {
     let cx = idx * v.xform.x + v.xform.y;
-    let y = ohlc * v.xform.z + v.xform.w;
+    let y = vec4<f32>(ymap(ohlc.x), ymap(ohlc.y), ymap(ohlc.z), ymap(ohlc.w));
     var r = bar_quad(vi / 6u, cx, y.x, y.y, y.z, y.w);
     // Never thinner than one device pixel, so doji and flat bars stay visible.
     if (r.y > r.x && r.w - r.z < v.widths.z) {
@@ -119,6 +135,77 @@ fn vs_volume(
     out.pos = vec4<f32>(mix(cx - hw, cx + hw, k.x), mix(y0, y1, k.y), 0.0, 1.0);
     out.color = select(v.vol_down, v.vol_up, ohlc.w >= ohlc.x);
     return out;
+}
+
+// Line stroke: one quad per segment, a.xy -> b.xy, widened in pixel space and
+// extended by half the thickness at both ends so joints have no gaps.
+@vertex
+fn vs_line(
+    @builtin(vertex_index) vi: u32,
+    @location(0) a: vec3<f32>,
+    @location(1) b: vec3<f32>,
+) -> VOut {
+    var out: VOut;
+    out.color = v.line_color;
+    if (a.z < 0.5 || b.z < 0.5) {
+        out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0); // gap: off screen, zero area
+        return out;
+    }
+    let half_vp = v.line.yz * 0.5;
+    let s0 = vec2<f32>(a.x * v.xform.x + v.xform.y, ymap(a.y)) * half_vp;
+    let s1 = vec2<f32>(b.x * v.xform.x + v.xform.y, ymap(b.y)) * half_vp;
+    let d0 = s1 - s0;
+    let len = length(d0);
+    var d = vec2<f32>(1.0, 0.0);
+    if (len > 1e-4) {
+        d = d0 / len;
+    }
+    let n = vec2<f32>(-d.y, d.x);
+    let hw = v.line.x;
+    let k = corner(vi % 6u);
+    let p = mix(s0 - d * hw, s1 + d * hw, k.x) + n * hw * (k.y * 2.0 - 1.0);
+    out.pos = vec4<f32>(p / half_vp, 0.0, 1.0);
+    return out;
+}
+
+struct FillOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    // Clip-space height above the base (negative below), for baseline colouring.
+    @location(1) side: f32,
+};
+
+// Area/baseline fill: a quad per segment between the line and the base.
+@vertex
+fn vs_fill(
+    @builtin(vertex_index) vi: u32,
+    @location(0) a: vec3<f32>,
+    @location(1) b: vec3<f32>,
+) -> FillOut {
+    var out: FillOut;
+    if (a.z < 0.5 || b.z < 0.5) {
+        out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        out.color = vec4<f32>(0.0);
+        out.side = 0.0;
+        return out;
+    }
+    let k = corner(vi % 6u);
+    let x = mix(a.x, b.x, k.x) * v.xform.x + v.xform.y;
+    let top = mix(ymap(a.y), ymap(b.y), k.x);
+    let base = v.line.w;
+    let y = mix(base, top, k.y);
+    out.pos = vec4<f32>(x, y, 0.0, 1.0);
+    out.color = mix(v.fill_bottom, v.fill_top, k.y);
+    out.side = y - base;
+    return out;
+}
+
+@fragment
+fn fs_fill(in: FillOut) -> @location(0) vec4<f32> {
+    if (v.style.w > 0.5) {
+        return select(v.fill_bottom, v.fill_top, in.side >= 0.0);
+    }
+    return in.color;
 }
 
 // Rectangles in physical pixels of the whole canvas (y down).

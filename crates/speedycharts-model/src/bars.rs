@@ -86,6 +86,37 @@ impl Bars {
         (lo <= hi).then_some((lo, hi))
     }
 
+    /// Heikin-Ashi bars: smoothed candles where close is the bar's average price and
+    /// open is the midpoint of the previous Heikin-Ashi bar's body. Times and volume
+    /// are unchanged.
+    pub fn heikin_ashi(&self) -> Bars {
+        let n = self.len();
+        let mut out = Bars {
+            time: self.time.clone(),
+            volume: self.volume.clone(),
+            open: Vec::with_capacity(n),
+            high: Vec::with_capacity(n),
+            low: Vec::with_capacity(n),
+            close: Vec::with_capacity(n),
+        };
+        let (mut po, mut pc) = (0.0, 0.0);
+        for i in 0..n {
+            let c = (self.open[i] + self.high[i] + self.low[i] + self.close[i]) * 0.25;
+            let o = if i == 0 {
+                (self.open[0] + self.close[0]) * 0.5
+            } else {
+                (po + pc) * 0.5
+            };
+            out.open.push(o);
+            out.close.push(c);
+            out.high.push(self.high[i].max(o).max(c));
+            out.low.push(self.low[i].min(o).min(c));
+            po = o;
+            pc = c;
+        }
+        out
+    }
+
     /// Highest volume over `[from, to)`.
     pub fn max_volume(&self, from: usize, to: usize) -> f64 {
         let to = to.min(self.len());
@@ -131,6 +162,25 @@ mod tests {
             .unwrap_err(),
             BarsError::NotSorted(1)
         );
+    }
+
+    #[test]
+    fn heikin_ashi_values() {
+        let b = Bars::new(
+            vec![1, 2],
+            vec![10.0, 12.0],
+            vec![14.0, 13.0],
+            vec![9.0, 11.0],
+            vec![12.0, 11.5],
+            vec![1.0, 2.0],
+        )
+        .unwrap();
+        let h = b.heikin_ashi();
+        assert_eq!(h.open, vec![11.0, 11.125]);
+        assert_eq!(h.close, vec![11.25, 11.875]);
+        assert_eq!(h.high, vec![14.0, 13.0]);
+        assert_eq!(h.low, vec![9.0, 11.0]);
+        assert_eq!(h.volume, b.volume);
     }
 
     #[test]

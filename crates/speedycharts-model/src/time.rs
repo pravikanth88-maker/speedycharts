@@ -28,6 +28,12 @@ impl Date {
     }
 }
 
+/// Local time of day as "HH:MM".
+pub fn hhmm(secs: i64, offset_secs: i64) -> String {
+    let t = (secs + offset_secs).rem_euclid(86_400);
+    format!("{:02}:{:02}", t / 3600, (t / 60) % 60)
+}
+
 /// Days since 1970-01-01 of a calendar date (Howard Hinnant's days_from_civil).
 /// Months and days outside their range roll over (month 13 is January next year).
 pub fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
@@ -96,6 +102,7 @@ mod tests {
             assert_eq!(days_from_civil(d.year, d.month, d.day), days);
         }
         assert_eq!(days_from_civil(2025, 13, 1), days_from_civil(2026, 1, 1));
+        assert_eq!(hhmm(1_797_532_200 + 9 * 3600 + 15 * 60, 19_800), "09:15");
         // 2026-12-17 18:30 UTC is already 18 Dec in IST.
         assert_eq!(
             Date::from_unix(1_797_532_200, 19_800),

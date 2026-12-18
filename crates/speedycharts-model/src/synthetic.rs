@@ -27,36 +27,9 @@ impl Rng {
 
 /// `n` daily bars (weekdays only) starting 2000-01-03, from `start_price`.
 pub fn daily(n: usize, start_price: f64, seed: u64) -> Bars {
-    let mut rng = Rng(seed);
-    let mut b = Bars::default();
     let mut t: i64 = 946_857_600; // 2000-01-03, a Monday
-    let start = start_price.max(0.01);
-    let mut close = start;
-    let mut vol = 0.015;
-    for _ in 0..n {
-        // Volatility clusters: mean-reverting log-volatility.
-        vol = (vol * (0.25 * rng.normal()).exp()).clamp(0.005, 0.06) * 0.97 + 0.015 * 0.03;
-        let gap = if rng.uniform() < 0.03 {
-            rng.normal() * vol * 3.0
-        } else {
-            0.0
-        };
-        let open = close * (1.0 + gap + rng.normal() * vol * 0.2);
-        // Slight upward drift, pulled back towards the start price so that long series
-        // (a million bars) neither vanish nor explode.
-        let drift = 0.0003 - 0.0004 * (open / start).ln();
-        let c = open * (1.0 + drift + rng.normal() * vol);
-        let high = open.max(c) * (1.0 + rng.uniform() * vol * 0.8);
-        let low = open.min(c) * (1.0 - rng.uniform() * vol * 0.8);
-        let volume = (1e6 * (1.0 + 40.0 * vol) * (0.5 + rng.uniform())).round();
-        b.time.push(t);
-        b.open.push(open);
-        b.high.push(high);
-        b.low.push(low);
-        b.close.push(c);
-        b.volume.push(volume);
-        close = c;
-        // Next weekday.
+    walk(n, start_price, seed, 1.0, || {
+        let now = t;
         t += 86_400;
         let weekday = (t / 86_400 + 4).rem_euclid(7); // 0 = Sunday
         if weekday == 6 {
@@ -64,6 +37,69 @@ pub fn daily(n: usize, start_price: f64, seed: u64) -> Bars {
         } else if weekday == 0 {
             t += 86_400;
         }
+        now
+    })
+}
+
+/// About `n` one-minute bars in NSE sessions (09:15–15:29 IST, 375 bars a day,
+/// weekdays), starting on Monday 2016-01-04.
+pub fn intraday_minutes(n: usize, start_price: f64, seed: u64) -> Bars {
+    const IST: i64 = 19_800;
+    let mut day = crate::time::days_from_civil(2016, 1, 4);
+    let mut minute = 0i64;
+    // Daily volatility spread over 375 minutes.
+    walk(n, start_price, seed, (1.0f64 / 375.0).sqrt(), || {
+        let t = day * 86_400 + 9 * 3600 + 15 * 60 - IST + minute * 60;
+        minute += 1;
+        if minute == 375 {
+            minute = 0;
+            day += 1;
+            while (day + 4).rem_euclid(7) == 0 || (day + 4).rem_euclid(7) == 6 {
+                day += 1;
+            }
+        }
+        t
+    })
+}
+
+/// Random walk with volatility clusters and occasional gaps. `scale` shrinks the
+/// per-bar moves (1 for daily bars).
+fn walk(
+    n: usize,
+    start_price: f64,
+    seed: u64,
+    scale: f64,
+    mut next_time: impl FnMut() -> i64,
+) -> Bars {
+    let mut rng = Rng(seed);
+    let mut b = Bars::default();
+    let start = start_price.max(0.01);
+    let mut close = start;
+    let mut vol = 0.015;
+    for _ in 0..n {
+        // Volatility clusters: mean-reverting log-volatility.
+        vol = (vol * (0.25 * rng.normal()).exp()).clamp(0.005, 0.06) * 0.97 + 0.015 * 0.03;
+        let v = vol * scale;
+        let gap = if rng.uniform() < 0.03 {
+            rng.normal() * v * 3.0
+        } else {
+            0.0
+        };
+        let open = close * (1.0 + gap + rng.normal() * v * 0.2);
+        // Slight upward drift, pulled back towards the start price so that long series
+        // (a million bars) neither vanish nor explode.
+        let drift = (0.0003 - 0.0004 * (open / start).ln()) * scale * scale;
+        let c = open * (1.0 + drift + rng.normal() * v);
+        let high = open.max(c) * (1.0 + rng.uniform() * v * 0.8);
+        let low = open.min(c) * (1.0 - rng.uniform() * v * 0.8);
+        let volume = (1e6 * scale * (1.0 + 40.0 * vol) * (0.5 + rng.uniform())).round();
+        b.time.push(next_time());
+        b.open.push(open);
+        b.high.push(high);
+        b.low.push(low);
+        b.close.push(c);
+        b.volume.push(volume);
+        close = c;
     }
     b
 }
@@ -100,5 +136,16 @@ mod tests {
             );
             assert!((1..=5).contains(&wd), "bar {i} on weekday {wd}");
         }
+    }
+
+    #[test]
+    fn intraday_sessions() {
+        let b = intraday_minutes(1000, 100.0, 3);
+        assert!(crate::scale::is_intraday(&b.time));
+        assert_eq!(b.time[1] - b.time[0], 60);
+        // Bar 375 opens the next session at 09:15 IST.
+        assert_eq!(crate::time::hhmm(b.time[375], 19_800), "09:15");
+        assert_eq!(crate::time::hhmm(b.time[374], 19_800), "15:29");
+        assert!(b.close.iter().all(|c| *c > 50.0 && *c < 200.0));
     }
 }
