@@ -173,22 +173,46 @@ Design: [ARCHITECTURE.md section 17](ARCHITECTURE.md#17-option-strategy-valuatio
 
 **Done when:** a 4-leg plan recomputes payoff, Greeks and the price × date grid within one frame while dragging a strike or the IV slider, and the pricing tests agree with reference values to 1e-8.
 
+## M11: Profiles (release 0.5)
+
+Design: [ARCHITECTURE.md section 18](ARCHITECTURE.md#18-profiles-and-order-flow). Needs 1-minute history (M6 store) and drawing tools (M5) for fixed ranges. It needs no tick data, so it can move earlier.
+
+- P0 Profile engine in `fastchart-model`: price bins from tick size, volume and TPO quantities, session splitting from the exchange calendar.
+- P0 Profile pyramid: cached session profiles, weekly/monthly roll-ups, visible-range profiles within the frame budget; live updates touch only the current session.
+- P0 Volume profiles: visible range, fixed range (a drawing anchored in time), session, composite (date range, last *n* days, merge/split by hand).
+- P0 Market Profile (TPO): lettered periods, initial balance, single prints, poor highs/lows, open/close marks; letters as atlas sprites, blocks when zoomed out.
+- P0 Statistics: POC, value area (70%, adjustable), HVN/LVN, naked POCs extended until touched; developing POC/VA as non-repainting series.
+- P0 Accuracy label on every profile (ticks / 1-minute / daily) and tests that profiles from ticks and from bars agree where they should.
+- P1 Delta profile and buy/sell-split volume profiles once order-flow data exists (M12).
+
+**Done when:** a 10-year visible-range volume profile on 1-minute data updates while panning within the 4 ms p99 frame budget, and POC/value area match a brute-force reference.
+
+## M12: Order flow (release 0.5+)
+
+Design: [ARCHITECTURE.md sections 18.3–18.4](ARCHITECTURE.md#183-order-flow-what-the-data-allows).
+
+- P0 Tick and depth recording in the feed hub for a watchlist, with recording gaps stored and shown.
+- P0 Trade classification: exact aggressor flags where the source has them (Binance); quote rule with tick-rule fallback for snapshot sources (Kite), labelled "estimated".
+- P0 Footprint chart (bid × ask, delta, total; diagonal and stacked imbalances; bar POC; unfinished auctions) with readable-number LOD.
+- P0 Cumulative delta (line/candles, session reset), delta and imbalance bars via `BarBuilder`.
+- P1 Big-trade bubbles, trade-size histogram, bid-ask spread series, time and sales.
+- P1 DOM ladder and depth chart; liquidity heatmap on the texture pipeline (shows the depth the source has, e.g. 5 levels for Kite).
+- P2 Paid tick-vendor adapters for Indian markets if the Kite estimates prove too rough.
+
+**Done when:** on a recorded Binance day, footprint and cumulative delta match a brute-force recount of the trades exactly, and on a recorded Kite day the estimated delta and its label are shown, with recording gaps marked.
+
 ---
 
 ## After 0.1 (unordered backlog)
 
 - MSDF text rendering in WebGPU.
-- Volume profile (visible range, session), footprint charts from ticks.
 - More chart types (catalogue in ARCHITECTURE.md section 6.5):
   - derived bars through `BarBuilder`: range, tick, volume, Kagi, three-line break, point & figure;
   - equivolume and volume-width candles;
-  - Market Profile / TPO;
   - comparison charts (ratio, spread, relative strength, % change, rolling correlation and beta);
   - statistical XY charts (histogram, scatter, QQ, box and violin);
   - correlation and seasonality heatmaps;
   - sector treemap.
-- Order-flow charts (delta bars, imbalance bars, cumulative delta) from recorded, classified trades.
-- Order-book heatmap pipeline.
 - Alerts (price and indicator) evaluated in the feed hub (drawing alerts arrive in M8).
 - Plugin indicators as sandboxed WASM components.
 - Python bindings for `fastchart-ta` (PyO3).

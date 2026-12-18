@@ -11,7 +11,7 @@ fastchart is a financial charting engine and desktop app, built to be:
 3. **Friendly:** a modern UI (layouts, drawing tools, indicators, watchlists, command palette) that is pleasant for daily use.
 4. **Multi-source:** any market data source plugs in through one adapter interface (broker APIs, exchange files, crypto exchanges, CSV/Parquet).
 5. **Embeddable:** the engine is a library first. The desktop app is one consumer; other applications (for example a backtesting or analytics suite) embed the same engine.
-6. **Beyond candles:** the chart types traders use (derived bars, profiles, comparisons, statistics), and option strategy valuation: payoff, Greeks and P&L across price and time (sections 6.5 and 17).
+6. **Beyond candles:** the chart types traders use (derived bars, profiles, comparisons, statistics), and option strategy valuation: payoff, Greeks and P&L across price and time (sections 6.5, 17 and 18).
 
 ### Non-goals (for now)
 
@@ -240,9 +240,9 @@ Lists of "40+ chart types" mix four different things: chart renderers, indicator
 | Smoothed and volume-weighted | Heikin-Ashi, equivolume, volume-width candles | bar index (equivolume: x-offset column) | OHLCV | Derived series; x-offset column (5.6) |
 | Price-driven bars | Renko, range bars, Kagi, three-line break, point & figure | bar index | OHLC (approximate) or ticks (exact) | `BarBuilder` (5.6); P&F uses an X/O sprite pipeline |
 | Activity bars | Tick bars, volume bars, dollar bars | bar index | Ticks | `BarBuilder` |
-| Order-flow bars | Delta bars, imbalance bars, footprint, cumulative delta | bar index | Trades classified as buy/sell | `BarBuilder` + cell pipeline |
-| Profiles | Volume profile (visible range, fixed range, session, composite), Market Profile / TPO, VPOC, value area, naked POC, initial balance | price on y, quantity on x, beside or inside the price pane | 1-minute bars (approximate) or ticks (exact) | Instanced horizontal bars per price level |
-| Order book | DOM ladder, liquidity heatmap, depth chart | time / price | Level-2 depth snapshots | Texture heatmap pipeline (section 14) |
+| Order flow (section 18) | Footprint, cumulative delta, delta and imbalance bars, big-trade bubbles | bar index | Trades classified as buy/sell: exact from crypto feeds, estimated from Kite snapshots | `BarBuilder` + cell pipeline |
+| Profiles (section 18) | Volume profile (visible range, fixed range, session, composite), Market Profile / TPO, delta profile; POC, value area, naked POC, initial balance | price on y, quantity on x, beside or inside the price pane | TPO: 1-minute bars (exact). Volume: 1-minute bars (approximate) or ticks (exact) | Profile pyramid; instanced bars and letter sprites |
+| Order book (section 18) | DOM ladder, liquidity heatmap, depth chart, spread, time and sales | time / price | Level-2 depth snapshots (Kite: 5 levels) | Texture heatmap pipeline (section 14) |
 | Comparison | Ratio, spread, relative strength, % change from a date, rolling correlation, rolling beta | bar index on a shared time axis | Two or more aligned series | Derived series with a time join |
 | Value axis (XY) | Option payoff and valuation, Greeks, IV smile, OI by strike, histogram, scatter, QQ plot, box and violin plots, efficient frontier | a numeric value (price, strike, return) | Varies | New **XY pane** (below) |
 | Grid | Correlation heatmap, seasonality heatmap, IV surface, P&L by price × date, sector treemap | two categories or values | Varies | Cell pipeline + treemap layout |
@@ -251,8 +251,7 @@ Lists of "40+ chart types" mix four different things: chart renderers, indicator
 Notes that keep this honest:
 
 - **Comparison charts align on time, never on bar index.** Two symbols with different holidays are joined on bar time in the exchange calendar; a missing bar is shown as missing, not forward-filled.
-- **Order-flow charts need data most retail sources cannot give.** Footprint, delta and imbalance need every trade classified as buyer- or seller-initiated. For Indian markets, Kite Connect streams live ticks with 5-level depth but has no historical ticks, so order-flow history exists only from the moment you start recording. These charts carry a "recorded since …" label.
-- **Profiles from 1-minute bars spread each bar's volume evenly across its high-low range**, and are labelled approximate. From ticks they are exact.
+- **Profiles and order flow differ most in the data they need** (section 18). TPO is exact from 1-minute bars; volume profiles from 1-minute bars are labelled approximate. Order flow needs every trade with its aggressor side: exact from crypto feeds, estimated from Kite's tick snapshots, and available only from the day recording starts.
 - **The XY pane** is the one new building block. It has a numeric x scale (linear or log) instead of the bar index, and reuses the existing line, area, quad, sprite and text pipelines, the crosshair, and the drawing tools (horizontal and vertical lines, labels). Many charts in this table, including the option charts in section 17, are XY panes.
 - **3D charts** (an IV surface as a mesh) come last. A grid view shows the same data, is easier to read precisely, and needs no new camera.
 
@@ -553,7 +552,7 @@ Baselines: the same scenarios run with lightweight-charts (Canvas 2D) and ChartG
 ## 14. Future extensions the design allows
 
 - **Heatmaps / order-book depth:** a texture-based pipeline sharing the same camera and scales.
-- **Footprint / volume profile:** instanced cells per price level, from tick data.
+- **Footprint / volume profile:** now designed in section 18.
 - **Native host mode:** `fastchart-render` drawing into a native window via wgpu.
 - **Plugin indicators:** WASM components (wasmtime/jco) with the same `Indicator` interface, sandboxed.
 - **Python bindings** for `fastchart-ta` via PyO3.
@@ -640,3 +639,74 @@ getOptionChain?(underlying: string, expiry?: string): Promise<OptionChain>;   //
 ```
 
 fastchart computes IV and Greeks itself when the source gives only prices. Lot sizes, contract specs, costs and margin are market-specific and come from the embedding app. For Indian markets, the analytics suite supplies chains (live from Kite, history from NSE F&O bhavcopy), lot sizes, the Indian cost model, and the margin for a plan from Kite Connect's basket margin endpoint.
+
+## 18. Profiles and order flow
+
+Both families answer "where did trading happen, and who was aggressive?", not just "where did price go?". They share the price-bin machinery below, but need very different data.
+
+### 18.1 One profile engine, many windows
+
+Every profile is a histogram over price bins: some quantity, added up per price level, over a window of bars or trades. The six common variants are one computation with different windows and quantities:
+
+| Profile | Window | Quantity per price bin |
+|---|---|---|
+| Visible range volume profile (VRVP) | The bars currently on screen; recomputed as you pan and zoom | Volume |
+| Fixed range volume profile | A time range you draw: a drawing object anchored in time, saved with the analysis (section 9) | Volume |
+| Session volume profile | Each trading session separately (NSE 09:15–15:30, MCX by commodity; pre-open included or not, as you choose) | Volume |
+| Composite volume profile | Several sessions merged: a date range, the last *n* days, or sessions you select. Sessions can be merged and split by hand | Volume |
+| Market Profile (TPO) | Each session, cut into periods (default 30 minutes, lettered A, B, C, …) | Count of periods that traded at the price |
+| Delta profile | Any of the windows above | Buy volume minus sell volume (needs order-flow data, 18.3) |
+
+Statistics computed from any profile:
+
+- **POC** (point of control): the bin with the most volume or TPOs.
+- **Value area** (VAH/VAL): 70% by default, built outward from the POC by the standard two-bins-at-a-time rule.
+- **HVN/LVN:** high- and low-volume nodes.
+- **Naked POC:** a previous session's POC that price has not traded through since; extended forward as a line until it is touched.
+- **Developing POC and value area:** where POC and value area stood at each bar of the session, as line series. Each bar's value is final once the bar closes, so nothing repaints (principle 8).
+- **TPO-only marks:** initial balance (first hour, adjustable), single prints, poor highs/lows, the open and close period, and range extensions.
+
+### 18.2 Making profiles fast and honest
+
+- **Bins.** The base bin is the instrument's tick size, or a multiple of it for wide-ranging instruments. For display, adjacent bins merge by powers of two so a profile shows a readable number of rows at any zoom. POC and value area are always computed on the base bins and stay the same at every zoom.
+- **Profile pyramid.** Like the bar LOD pyramid (5.4), each session's profile is computed once and cached, and weekly and monthly profiles are built from them. A visible-range profile over ten years is then a sum of a few dozen cached profiles, plus partial sessions at the two edges built from bars. Panning stays within the frame budget, and live ticks update only the current session.
+- **Accuracy by data source.** Every profile is labelled with how it was built, so the user always knows what they are looking at (principle 9):
+
+| Data | TPO | Volume profile |
+|---|---|---|
+| Ticks | exact | exact |
+| 1-minute bars | effectively exact: a period's range is the union of its 1-minute ranges | approximate: each bar's volume is spread evenly across its high-low range |
+| Daily bars | not possible | rough: whole-day volume spread across the day's range; labelled as such |
+
+For Indian stocks this works well in practice: Kite gives 1-minute history from about 2015, so TPO is exact and volume profiles are good approximations over a long history, without any tick data.
+
+- **Rendering.** Volume profiles are instanced horizontal bars (split into buy/sell colours when order-flow data exists), drawn at a pane edge (VRVP) or inside a session's time span. TPO letters are instanced sprites from a glyph atlas, because a month of sessions is tens of thousands of letters. Zoomed out, letters collapse into blocks.
+
+### 18.3 Order flow: what the data allows
+
+Order-flow charts need **every trade, with its aggressor side** (did the buyer lift the offer or the seller hit the bid?). Where that comes from decides how exact a chart can be, so the source is part of the chart's label:
+
+| Source | What it provides | Order-flow quality |
+|---|---|---|
+| Crypto exchanges (e.g. Binance trade stream, the first live source in M3) | Every trade, with an aggressor flag | **Exact.** Used to build and test these charts first. |
+| Kite Connect (NSE, BSE, MCX) | Live tick snapshots: last price and quantity, cumulative volume, total bid/ask quantity, 5-level depth. Several trades can fall between two snapshots, and there are no historical ticks | **Estimated.** Volume between snapshots is classified with the quote rule (at or above the ask = buy, at or below the bid = sell), falling back to the tick rule (up-tick = buy). Labelled "estimated from snapshots". History exists only from the day recording starts. |
+| Paid tick vendors (Indian tick-by-tick or bid/ask-stamped feeds) | Every trade, often with bid/ask at the time | Close to exact. Added as adapters only if the estimates prove too rough. |
+
+**Recording.** The feed hub can record ticks and depth for a watchlist to the store (Parquet with DuckDB, or ClickHouse when used). A few hundred instruments for a full day amounts to a few million rows, which both stores handle easily. Recording gaps (disconnects, app closed) are stored and shown on the chart as gaps, never filled.
+
+### 18.4 Order-flow charts
+
+| Chart | What it shows | Built on |
+|---|---|---|
+| **Footprint** | For each bar and price level: bid × ask volume, or delta, or total. Highlights diagonal imbalances (for example 300% or more), stacked imbalances, each bar's POC, and unfinished auctions | Cell pipeline. Numbers are drawn only when the cell is large enough to read; zoomed out, a footprint becomes a colour heatmap |
+| **Cumulative delta (CVD)** | Running buy − sell volume as a line or candles, reset per session or continuous; divergences against price | Derived series |
+| **Delta and imbalance bars** | Bars that close when net delta or an imbalance threshold is reached | `BarBuilder` (5.6) |
+| **Big-trade bubbles** | Trades above a size threshold as circles sized by quantity, on the price chart | Instanced sprites |
+| **Trade-size distribution** | Histogram of trade sizes for a window | XY pane |
+| **DOM ladder** | Live depth by price level, with recent traded volume | React panel (DOM), fed from the hub |
+| **Liquidity heatmap** | Resting bid/ask size by price over time | Texture heatmap pipeline (section 14) |
+| **Depth chart** | Cumulative bid and ask quantity against price | XY pane |
+| **Bid-ask spread** | Spread over time | Line series |
+| **Time and sales** | The tape: time, price, size, side | Virtualised table in React |
+
+With Kite's 5 depth levels, the DOM ladder and liquidity heatmap show only the inside of the book. The chart states the depth it has instead of implying a full book.
