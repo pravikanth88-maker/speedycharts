@@ -4,9 +4,9 @@
   "version": "0.0.1",
   "identifier": "io.github.speedycharts.desktop",
   "build": {
-    "beforeDevCommand": "pnpm build:wasm:dev && pnpm --filter @speedycharts/app dev",
+    "beforeDevCommand": "pnpm -w build:wasm:dev && pnpm --filter @speedycharts/app dev",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "pnpm -w build",
     "frontendDist": "../../../packages/app/dist"
   },
   "app": {
