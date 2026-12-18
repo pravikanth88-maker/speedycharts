@@ -34,7 +34,7 @@ These are goals, not measurements. Benchmarks will be published in `bench/RESULT
 
 ## Tech
 
-Rust · wgpu (WebGPU / WebGL2) · WebAssembly · TypeScript · React · Tauri 2 · Apache Arrow / Parquet · SQLite
+Rust · wgpu (WebGPU / WebGL2) · WebAssembly · TypeScript · React · Tauri 2 · Apache Arrow / Parquet · DuckDB · SQLite
 
 ## License
 

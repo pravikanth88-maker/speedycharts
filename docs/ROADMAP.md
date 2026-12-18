@@ -49,7 +49,7 @@ Set up the repo so every later change is built, tested and measured.
 - P0 Binance adapter (public trades + klines) as the first live source.
 - P0 Live tail updates in the engine (edit-in-place last bar, append new bars, tail chunk re-upload).
 - P0 History + live merge, gap backfill on reconnect.
-- P0 `fastchart-store`: Parquet bar store, SQLite app store.
+- P0 `fastchart-store`: DuckDB bar store over Parquet files, SQLite app store.
 - P1 Feed status UI (connected / lagging / stale) per symbol.
 - P1 Recorded-feed replay tool for soak tests.
 
@@ -81,7 +81,7 @@ Set up the repo so every later change is built, tested and measured.
 - P0 Kite Connect adapter (user's own API key; daily login via the broker's official flow; tokens in OS keychain).
 - P0 NSE and MCX bhavcopy importers (EOD per-contract history).
 - P0 Command palette, keyboard shortcuts, saved layouts and workspaces.
-- P1 Optional ClickHouse store backend (`fastchart-store-clickhouse`) behind the `BarStore`/`AppStore` traits; default stays Parquet + SQLite.
+- P1 Optional ClickHouse store backend (`fastchart-store-clickhouse`) behind the `BarStore`/`AppStore` traits; default stays DuckDB + SQLite.
 - P1 Bar replay mode (step / play at speed through history with live-like updates).
 - P1 Settings UI, theming.
 

@@ -47,7 +47,7 @@ fastchart is a financial charting engine and desktop app, built to be:
 ├─────────┼────────────────────────────────────────────────────────────────────────────────────────────┤
 │  NATIVE SIDE  ── Rust (Tauri core, tokio)                                                            │
 │    feed hub: source adapters · normaliser · tick → bar aggregation · subscription fan-out            │
-│    local store: Parquet files (bars) · SQLite (instruments, layouts, drawings, settings)             │
+│    local store: DuckDB (bars, over Parquet) · SQLite (instruments, layouts, drawings, settings)      │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 Browser build: the same main thread + worker; the feed hub runs as a separate local process and is
@@ -78,7 +78,7 @@ fastchart/
     fastchart-engine/   panes, layouts, input, camera, crosshair, drawings, hit-test, replay, sync
     fastchart-wasm/     wasm-bindgen API for the worker; message protocol
     fastchart-feed/     source adapter trait, normaliser, bar aggregation, subscriptions (native)
-    fastchart-store/    Parquet bar store, SQLite app store (native)
+    fastchart-store/    DuckDB bar store (Parquet files), SQLite app store (native)
     fastchart-adapters/ one module per source: csv, parquet, binance, kite, nse-bhavcopy, mcx-bhavcopy, …
   apps/
     desktop/            Tauri 2 app (Rust side wires feed + store; web side is packages/app)
@@ -246,13 +246,15 @@ Credentials (API keys, access tokens) are stored in the OS keychain, never in co
 
 ### 9.3 Store
 
-- **Bars:** Parquet files partitioned by `source/instrument/timeframe/year`. Read with `arrow-rs`/`parquet` directly into series columns (near zero-copy).
-- **App state:** SQLite: instruments, watchlists, layouts, drawings, indicator configs, settings.
+Both default engines are embedded libraries (no server, nothing to install), which suits Windows desktops.
+
+- **Bars: DuckDB.** Bars live in Parquet files partitioned by `source/instrument/timeframe/year`; DuckDB (via the `duckdb` crate) queries them for range loads, resampling to other timeframes, gap checks and imports, and returns Arrow batches that map straight into series columns. The hot "open a chart" path can also read a single Parquet file directly with `arrow-rs` when that is faster; benchmarks decide.
+- **App state: SQLite:** instruments, watchlists, layouts, drawings, indicator configs, settings. Small, transactional, single file.
 - Store access sits behind two traits, `BarStore` and `AppStore`, so the backend is swappable.
 
 | Backend | Status | When to use |
 |---|---|---|
-| Parquet + SQLite (embedded) | Default | Zero setup: the app works out of the box with no database server to install. Right for most users |
+| DuckDB + SQLite (embedded) | Default | Zero setup: the app works out of the box with no database server to install. Right for most users |
 | **ClickHouse** (`fastchart-store-clickhouse`) | Optional backend, planned for M6 | You already run ClickHouse, keep large histories (years of 1-minute or tick data), or share data with an analytics stack. Bars via `RowBinary`/`ArrowStream`; app state as versioned rows in `ReplacingMergeTree` tables |
 | Custom | Via the traits | Embedding applications bring their own store |
 
