@@ -15,11 +15,11 @@ import {
   emptySnapshot,
   type InputSnapshot,
 } from "./control-block";
-import { applyData, runLoop, type LoopHandle } from "./loop";
-import type { Backend, BarData, DataCommand, FromWorker, RendererInfo, ToWorker } from "./protocol";
+import { applyData, applyLook, runLoop, type LoopHandle } from "./loop";
+import type { Backend, BarData, BarStyle, ChartLook, DataCommand, FromWorker, RendererInfo, ThemeName, ToWorker } from "./protocol";
 import type { FrameStats } from "./stats";
 
-export type { Backend, BarData, FrameStats, RendererInfo };
+export type { Backend, BarData, BarStyle, ChartLook, FrameStats, RendererInfo, ThemeName };
 export type HostKind = "worker" | "main";
 
 export interface ChartOptions {
@@ -27,6 +27,8 @@ export interface ChartOptions {
   backend?: Backend;
   /** Render every frame instead of only when something changes (for measuring frame pacing). */
   continuous?: boolean;
+  /** Bar style and theme at start-up. */
+  look?: ChartLook;
   onStats?: (s: FrameStats) => void;
 }
 
@@ -40,6 +42,8 @@ export interface ChartHandle {
   setBars(data: BarData): void;
   /** Show a reproducible synthetic daily series. */
   setSyntheticBars(count: number, seed?: number): void;
+  /** Change bar style and/or theme. */
+  setLook(look: ChartLook): void;
   setContinuous(on: boolean): void;
   destroy(): void;
 }
@@ -49,11 +53,17 @@ export function sharedMemoryAvailable(): boolean {
   return typeof SharedArrayBuffer !== "undefined" && globalThis.crossOriginIsolated === true;
 }
 
+/** Width of the engine's price axis in CSS pixels (AXIS_W in speedycharts-engine). */
+const PRICE_AXIS_W = 84;
+/** Height of the engine's time axis in CSS pixels (AXIS_H in speedycharts-engine). */
+const TIME_AXIS_H = 28;
+
 /** Tracks DOM input and canvas size, and publishes snapshots to the host. */
 class InputTracker {
   private snap: InputSnapshot = emptySnapshot();
   /** x of the last pointer event while the primary button is down, for drag totals. */
-  private dragFromX: number | null = null;
+  private dragFrom: { x: number; y: number } | null = null;
+  private cursor = "";
   private readonly ro: ResizeObserver;
   private readonly off: Array<() => void> = [];
 
@@ -75,16 +85,48 @@ class InputTracker {
     on("pointermove", (e) => this.pointer(e, true));
     on("pointerdown", (e) => {
       el.setPointerCapture(e.pointerId);
-      if (e.button === 0) this.dragFromX = e.clientX;
+      el.focus({ preventScroll: true }); // so the arrow keys reach the chart
+      if (e.button === 0) this.dragFrom = { x: e.clientX, y: e.clientY };
       this.pointer(e, true);
     });
     on("pointerup", (e) => {
       this.pointer(e, true);
-      if (e.button === 0) this.dragFromX = null;
+      if (e.button === 0) this.dragFrom = null;
     });
     on("pointercancel", (e) => {
       this.pointer(e, false);
-      this.dragFromX = null;
+      this.dragFrom = null;
+    });
+    on("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      const s = this.snap;
+      let patch: Partial<InputSnapshot> | null = null;
+      switch (e.key) {
+        case "ArrowLeft":
+          patch = { keyPan: s.keyPan - 1 };
+          break;
+        case "ArrowRight":
+          patch = { keyPan: s.keyPan + 1 };
+          break;
+        case "ArrowUp":
+        case "+":
+        case "=":
+          patch = { keyZoom: s.keyZoom + 1 };
+          break;
+        case "ArrowDown":
+        case "-":
+          patch = { keyZoom: s.keyZoom - 1 };
+          break;
+        case "Home":
+          patch = { keyHome: s.keyHome + 1 };
+          break;
+        case "End":
+          patch = { keyEnd: s.keyEnd + 1 };
+          break;
+      }
+      if (!patch) return;
+      e.preventDefault();
+      this.set({ ...patch, eventTime: performance.timeOrigin + e.timeStamp });
     });
     on("pointerleave", (e) => this.pointer(e, false));
     on(
@@ -115,15 +157,25 @@ class InputTracker {
 
   private pointer(e: PointerEvent, inside: boolean) {
     const r = this.el.getBoundingClientRect();
-    let dragTotalX = this.snap.dragTotalX;
-    if (this.dragFromX !== null) {
-      dragTotalX += e.clientX - this.dragFromX;
-      this.dragFromX = e.clientX;
+    let { dragTotalX, dragTotalY } = this.snap;
+    if (this.dragFrom !== null) {
+      dragTotalX += e.clientX - this.dragFrom.x;
+      dragTotalY += e.clientY - this.dragFrom.y;
+      this.dragFrom = { x: e.clientX, y: e.clientY };
+    }
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top;
+    // Over the price axis a vertical drag stretches the price scale.
+    const cursor = this.dragFrom ? this.cursor : x > r.width - PRICE_AXIS_W && y < r.height - TIME_AXIS_H ? "ns-resize" : "crosshair";
+    if (cursor !== this.cursor) {
+      this.cursor = cursor;
+      this.el.style.cursor = cursor;
     }
     this.set({
       dragTotalX,
-      pointerX: e.clientX - r.left,
-      pointerY: e.clientY - r.top,
+      dragTotalY,
+      pointerX: x,
+      pointerY: y,
       buttons: e.buttons,
       inside,
       // Convert the event's own timestamp to absolute time, so latency includes event dispatch.
@@ -149,7 +201,9 @@ export function createChart(container: HTMLElement, opts: ChartOptions = {}): Ch
   const wrap = document.createElement("div");
   wrap.style.cssText = "position:relative;width:100%;height:100%;overflow:hidden;";
   const canvas = document.createElement("canvas");
-  canvas.style.cssText = "position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:none;cursor:crosshair;";
+  canvas.style.cssText = "position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:none;cursor:crosshair;outline:none;";
+  canvas.tabIndex = 0; // focusable, for keyboard pan and zoom
+  canvas.setAttribute("aria-label", "Price chart. Drag or arrow keys to pan, wheel or up and down arrows to zoom, Home and End to jump.");
   const text = document.createElement("canvas");
   text.style.cssText = "position:absolute;inset:0;display:block;width:100%;height:100%;pointer-events:none;";
   wrap.append(canvas, text);
@@ -212,6 +266,7 @@ function workerHost(
   });
   send({ type: "init", canvas: offscreen, text: offText, backend, control, initial }, [offscreen, offText]);
   if (opts.continuous) send({ type: "continuous", on: true });
+  if (opts.look) send({ type: "look", look: opts.look });
 
   const data = (command: DataCommand) =>
     send({ type: "data", command }, command.type === "bars" ? transferables(command.data) : []);
@@ -222,6 +277,7 @@ function workerHost(
     sharedInput: shared,
     setBars: (d) => data({ type: "bars", data: d }),
     setSyntheticBars: (count, seed = 1) => data({ type: "synthetic", count, seed }),
+    setLook: (look) => send({ type: "look", look }),
     setContinuous: (on) => send({ type: "continuous", on }),
     destroy: () => {
       send({ type: "dispose" });
@@ -256,6 +312,7 @@ function mainThreadHost(
   let loop: LoopHandle | null = null;
   let continuous = opts.continuous ?? false;
   let pendingData: DataCommand | null = null;
+  let look: ChartLook = opts.look ?? {};
   let destroyed = false;
 
   const ready = (async () => {
@@ -266,6 +323,7 @@ function mainThreadHost(
       engine.free();
       throw new Error("chart destroyed during start-up");
     }
+    applyLook(engine, look);
     if (pendingData) applyData(engine, pendingData);
     pendingData = null;
     loop = runLoop(engine, reader ?? { read: () => latest }, text, "main", (s) => opts.onStats?.(s));
@@ -284,6 +342,10 @@ function mainThreadHost(
     sharedInput: shared,
     setBars: (d) => data({ type: "bars", data: d }),
     setSyntheticBars: (count, seed = 1) => data({ type: "synthetic", count, seed }),
+    setLook: (l) => {
+      look = { ...look, ...l };
+      loop?.options(l);
+    },
     setContinuous: (on) => {
       continuous = on;
       loop?.setContinuous(on);

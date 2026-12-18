@@ -1,4 +1,6 @@
-use speedycharts_engine::{Align, Engine, FrameOutcome, InputState, Renderer, SeriesInfo};
+use speedycharts_engine::{
+    Align, BarStyle, Engine, FrameOutcome, InputState, Renderer, SeriesInfo, Theme,
+};
 use speedycharts_model::{Bars, synthetic};
 use wasm_bindgen::prelude::*;
 
@@ -162,6 +164,11 @@ impl ChartEngine {
         wheel_total: f64,
         double_clicks: u32,
         drag_total_x: f64,
+        drag_total_y: f64,
+        key_pan: i32,
+        key_zoom: i32,
+        key_home: u32,
+        key_end: u32,
     ) {
         self.engine.set_input(InputState {
             pointer_x,
@@ -174,7 +181,37 @@ impl ChartEngine {
             wheel_total,
             double_clicks,
             drag_total_x,
+            drag_total_y,
+            key_pan,
+            key_zoom,
+            key_home,
+            key_end,
         });
+    }
+
+    /// Bar style: "candles", "hollow" or "ohlc".
+    #[wasm_bindgen(js_name = setStyle)]
+    pub fn set_style(&mut self, style: &str) -> Result<(), JsValue> {
+        let s = match style {
+            "candles" => BarStyle::Candles,
+            "hollow" => BarStyle::Hollow,
+            "ohlc" => BarStyle::Ohlc,
+            other => return Err(JsValue::from_str(&format!("unknown style '{other}'"))),
+        };
+        self.engine.set_style(s);
+        Ok(())
+    }
+
+    /// Theme: "dark" or "light".
+    #[wasm_bindgen(js_name = setTheme)]
+    pub fn set_theme(&mut self, theme: &str) -> Result<(), JsValue> {
+        let t = match theme {
+            "dark" => Theme::DARK,
+            "light" => Theme::LIGHT,
+            other => return Err(JsValue::from_str(&format!("unknown theme '{other}'"))),
+        };
+        self.engine.set_theme(t);
+        Ok(())
     }
 
     /// Load OHLCV columns. `time` is seconds since the Unix epoch (UTC), strictly increasing.

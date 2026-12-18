@@ -1,9 +1,9 @@
-// Chart pipelines: candles and volume (instanced from one bar buffer), and flat
-// rectangles in pixel space (grid, crosshair, separators).
+// Chart pipelines: bars and volume (instanced from bar chunks), and flat rectangles
+// in pixel space (grid, crosshair, separators).
 //
-// Bars are uploaded once. Panning and zooming change only the View uniform.
-// Prices arrive relative to a price origin, so f32 never sees large absolute values
-// (docs/ARCHITECTURE.md 5.5).
+// Bars are uploaded once. Panning and zooming change only the View uniforms. Each chunk
+// stores positions relative to its first bar and prices relative to its own origin,
+// and gets its own View, so f32 never sees large values (docs/ARCHITECTURE.md 5.3, 5.5).
 
 struct View {
     // clip_x = index * xform.x + xform.y ; clip_y = rel_price * xform.z + xform.w
@@ -16,6 +16,9 @@ struct View {
     down: vec4<f32>,
     vol_up: vec4<f32>,
     vol_down: vec4<f32>,
+    // bar style (0 candles, 1 hollow, 2 OHLC), OHLC line half-width (clip x),
+    // OHLC tick thickness (clip y), unused
+    style: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> v: View;
@@ -37,44 +40,66 @@ fn corner(k: u32) -> vec2<f32> {
     }
 }
 
-// 12 vertices per bar: 0..5 body, 6..11 wick.
+// Up to six quads (36 vertices) per bar; quads a style does not use collapse to nothing.
+// Returns x0, x1, y0, y1 in clip space.
+fn bar_quad(q: u32, cx: f32, o: f32, h: f32, l: f32, c: f32) -> vec4<f32> {
+    let none = vec4<f32>(cx, cx, 0.0, 0.0);
+    let kind = u32(v.style.x + 0.5);
+    let bw = max(v.widths.x, v.widths.y); // body half-width
+    let ww = v.widths.y;                  // wick half-width (half a device pixel)
+    let top = max(o, c);
+    let bot = min(o, c);
+    if (kind == 2u) {
+        // OHLC: high-low line, open tick to the left, close tick to the right.
+        let lw = v.style.y;
+        let th = v.style.z * 0.5;
+        switch q {
+            case 0u: { return vec4<f32>(cx - lw, cx + lw, l, h); }
+            case 1u: { return vec4<f32>(cx - bw, cx, o - th, o + th); }
+            case 2u: { return vec4<f32>(cx, cx + bw, c - th, c + th); }
+            default: { return none; }
+        }
+    }
+    if (kind == 1u && c >= o) {
+        // Hollow rising bar: wicks above and below, and a one-pixel outline.
+        let bx = 2.0 * ww;
+        let by = v.widths.z;
+        switch q {
+            case 0u: { return vec4<f32>(cx - ww, cx + ww, top, h); }
+            case 1u: { return vec4<f32>(cx - ww, cx + ww, l, bot); }
+            case 2u: { return vec4<f32>(cx - bw, cx - bw + bx, bot, top); }
+            case 3u: { return vec4<f32>(cx + bw - bx, cx + bw, bot, top); }
+            case 4u: { return vec4<f32>(cx - bw, cx + bw, top - by, top); }
+            default: { return vec4<f32>(cx - bw, cx + bw, bot, bot + by); }
+        }
+    }
+    // Filled candle: body and wick.
+    switch q {
+        case 0u: { return vec4<f32>(cx - bw, cx + bw, bot, top); }
+        case 1u: { return vec4<f32>(cx - ww, cx + ww, l, h); }
+        default: { return none; }
+    }
+}
+
 @vertex
 fn vs_candle(
     @builtin(vertex_index) vi: u32,
     @location(0) idx: f32,
     @location(1) ohlc: vec4<f32>,
 ) -> VOut {
-    let o = ohlc.x;
-    let h = ohlc.y;
-    let l = ohlc.z;
-    let c = ohlc.w;
     let cx = idx * v.xform.x + v.xform.y;
-    var x0: f32;
-    var x1: f32;
-    var y0: f32;
-    var y1: f32;
-    if (vi < 6u) {
-        let hw = max(v.widths.x, v.widths.y);
-        x0 = cx - hw;
-        x1 = cx + hw;
-        y0 = min(o, c) * v.xform.z + v.xform.w;
-        y1 = max(o, c) * v.xform.z + v.xform.w;
-    } else {
-        x0 = cx - v.widths.y;
-        x1 = cx + v.widths.y;
-        y0 = l * v.xform.z + v.xform.w;
-        y1 = h * v.xform.z + v.xform.w;
-    }
+    let y = ohlc * v.xform.z + v.xform.w;
+    var r = bar_quad(vi / 6u, cx, y.x, y.y, y.z, y.w);
     // Never thinner than one device pixel, so doji and flat bars stay visible.
-    if (y1 - y0 < v.widths.z) {
-        let m = (y0 + y1) * 0.5;
-        y0 = m - v.widths.z * 0.5;
-        y1 = m + v.widths.z * 0.5;
+    if (r.y > r.x && r.w - r.z < v.widths.z) {
+        let m = (r.z + r.w) * 0.5;
+        r.z = m - v.widths.z * 0.5;
+        r.w = m + v.widths.z * 0.5;
     }
     let k = corner(vi % 6u);
     var out: VOut;
-    out.pos = vec4<f32>(mix(x0, x1, k.x), mix(y0, y1, k.y), 0.0, 1.0);
-    out.color = select(v.down, v.up, c >= o);
+    out.pos = vec4<f32>(mix(r.x, r.y, k.x), mix(r.z, r.w, k.y), 0.0, 1.0);
+    out.color = select(v.down, v.up, ohlc.w >= ohlc.x);
     return out;
 }
 

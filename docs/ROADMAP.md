@@ -36,12 +36,12 @@ Set up the repo so every later change is built, tested and measured.
 - P0 Camera: drag pan with kinetic scrolling, wheel zoom around cursor, price-axis drag, double-click reset, auto-fit price range.
 - P0 Axes: price axis and time axis with "nice" tick generation (2D text layer), date/time label formats per zoom.
 - P0 Crosshair with price/time tags.
-- P0 Load bars from Parquet/CSV (native) and pass to the worker as transferable columns.
+- P0 Load bars and pass them to the worker as transferable columns. *(Done for JSON columns in development; Parquet/CSV loading moved to M3 with the store and adapters.)*
 - P1 OHLC bar style, hollow candles, theme (dark/light).
 
 **Done when:** a 1M-bar chart pans and zooms with frame time p99 < 4 ms on the reference machine, and the bench harness records it.
 
-**Status (2026-12-18):** first cut in. Candles and volume come from one GPU buffer uploaded once. Pan (drag), zoom (wheel, anchored at the pointer, or at the right edge while the latest bar is visible) and double-click reset work. The price scale auto-fits; grid, crosshair, axis labels (Indian digit grouping) and legend are drawn. Local JSON data loads, with a synthetic fallback. Measured: 60 fps, engine CPU 0.6 ms p50 with 5,909 bars on screen (worker, WebGPU, integrated GPU). Still to do: chunked buffers, the 1M-bar bench, keyboard, price-axis drag, OHLC/hollow styles and themes.
+**Status (2026-12-18):** feature-complete apart from the bench run. Bars sit in 65,536-bar GPU chunks with their own position and price origins, and a level-of-detail pyramid (moved forward from M2) keeps every frame to a few hundred bars at any zoom. Pan by drag with momentum, by arrow keys, Home and End. Zoom by wheel or keyboard, anchored at the pointer, or at the right edge while the latest bar is visible. Drag the price axis to stretch it. Candles, hollow candles and OHLC bars; dark and light themes. Time-axis ticks cost the same for a million bars as for a hundred. Measured in the dev browser (worker, WebGPU, integrated GPU): 1,000,000 bars fully zoomed out at 60 fps, engine CPU 0.70 ms p50 and 1.06 ms p99. Still to do: run the bench (now on 1M bars with zoom and pan input) on the reference machine and record it. Parquet/CSV loading moved to M3 with the data adapters.
 
 
 ## M2: Zoomed out, many panes
@@ -61,7 +61,7 @@ Set up the repo so every later change is built, tested and measured.
 - P0 Binance adapter (public trades + klines) as the first live source.
 - P0 Live tail updates in the engine (edit-in-place last bar, append new bars, tail chunk re-upload).
 - P0 History + live merge, gap backfill on reconnect.
-- P0 `speedycharts-store`: DuckDB bar store over Parquet files, SQLite app store.
+- P0 `speedycharts-store`: DuckDB bar store over Parquet files, SQLite app store. Includes loading bars from Parquet/CSV (moved from M1).
 - P0 **Data-state badge on every chart**: live / delayed / stale / replay, source name, age of the last tick. Never draw stale data as if live.
 - P1 Feed status UI (connected / lagging / stale) per symbol.
 - P1 Recorded-feed replay tool for soak tests.

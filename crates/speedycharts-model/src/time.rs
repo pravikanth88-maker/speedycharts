@@ -28,6 +28,21 @@ impl Date {
     }
 }
 
+/// Days since 1970-01-01 of a calendar date (Howard Hinnant's days_from_civil).
+/// Months and days outside their range roll over (month 13 is January next year).
+pub fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let (mut y, mut m) = (year as i64, month as i64);
+    y += (m - 1).div_euclid(12);
+    m = (m - 1).rem_euclid(12) + 1;
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 /// Howard Hinnant's days-from-civil inverse: days since 1970-01-01 → date.
 pub fn civil_from_days(z: i64) -> Date {
     let z = z + 719_468;
@@ -76,6 +91,11 @@ mod tests {
                 day: 31
             }
         );
+        for days in [-800_000i64, -1, 0, 59, 10_957, 20_804, 800_000] {
+            let d = civil_from_days(days);
+            assert_eq!(days_from_civil(d.year, d.month, d.day), days);
+        }
+        assert_eq!(days_from_civil(2025, 13, 1), days_from_civil(2026, 1, 1));
         // 2026-12-17 18:30 UTC is already 18 Dec in IST.
         assert_eq!(
             Date::from_unix(1_797_532_200, 19_800),

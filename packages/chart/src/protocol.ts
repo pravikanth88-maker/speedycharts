@@ -26,6 +26,15 @@ export interface BarData {
   volume: Float64Array;
 }
 
+export type BarStyle = "candles" | "hollow" | "ohlc";
+export type ThemeName = "dark" | "light";
+
+/** How the chart looks. Omitted fields keep their current value. */
+export interface ChartLook {
+  style?: BarStyle;
+  theme?: ThemeName;
+}
+
 export type DataCommand =
   | { type: "bars"; data: BarData }
   | { type: "synthetic"; count: number; seed: number };
@@ -44,6 +53,7 @@ export type ToWorker =
   | { type: "input"; snapshot: InputSnapshot }
   | { type: "continuous"; on: boolean }
   | { type: "data"; command: DataCommand }
+  | { type: "look"; look: ChartLook }
   | { type: "dispose" };
 
 export type FromWorker =

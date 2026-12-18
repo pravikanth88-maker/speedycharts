@@ -30,7 +30,8 @@ pub fn daily(n: usize, start_price: f64, seed: u64) -> Bars {
     let mut rng = Rng(seed);
     let mut b = Bars::default();
     let mut t: i64 = 946_857_600; // 2000-01-03, a Monday
-    let mut close = start_price.max(0.01);
+    let start = start_price.max(0.01);
+    let mut close = start;
     let mut vol = 0.015;
     for _ in 0..n {
         // Volatility clusters: mean-reverting log-volatility.
@@ -41,7 +42,10 @@ pub fn daily(n: usize, start_price: f64, seed: u64) -> Bars {
             0.0
         };
         let open = close * (1.0 + gap + rng.normal() * vol * 0.2);
-        let c = open * (1.0 + 0.0003 + rng.normal() * vol);
+        // Slight upward drift, pulled back towards the start price so that long series
+        // (a million bars) neither vanish nor explode.
+        let drift = 0.0003 - 0.0004 * (open / start).ln();
+        let c = open * (1.0 + drift + rng.normal() * vol);
         let high = open.max(c) * (1.0 + rng.uniform() * vol * 0.8);
         let low = open.min(c) * (1.0 - rng.uniform() * vol * 0.8);
         let volume = (1e6 * (1.0 + 40.0 * vol) * (0.5 + rng.uniform())).round();
@@ -70,8 +74,8 @@ mod tests {
 
     #[test]
     fn valid_and_reproducible() {
-        let a = daily(2000, 100.0, 7);
-        let b = daily(2000, 100.0, 7);
+        let a = daily(200_000, 100.0, 7);
+        let b = daily(200_000, 100.0, 7);
         assert_eq!(a.close, b.close);
         assert!(
             Bars::new(
@@ -89,6 +93,11 @@ mod tests {
                 a.low[i] <= a.open[i].min(a.close[i]) && a.high[i] >= a.open[i].max(a.close[i])
             );
             let wd = (a.time[i] / 86_400 + 4).rem_euclid(7);
+            assert!(
+                a.close[i] > 1.0 && a.close[i] < 100_000.0,
+                "bar {i} close {}",
+                a.close[i]
+            );
             assert!((1..=5).contains(&wd), "bar {i} on weekday {wd}");
         }
     }

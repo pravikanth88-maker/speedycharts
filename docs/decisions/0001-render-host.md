@@ -20,7 +20,7 @@ ChartGPU shipped a worker mode and later removed it without a public reason. So 
 - `speedycharts-wasm`: wasm-bindgen exports `createEngineOffscreen(OffscreenCanvas)` and `createEngineCanvas(HTMLCanvasElement)`. Backend `auto` probes for a WebGPU adapter *without* a surface first, because a canvas that has handed out a `webgpu` context can never give a `webgl2` one. On failure it creates the surface for WebGL2.
 - `@speedycharts/chart`: both hosts in TypeScript, sharing one frame loop (`loop.ts`). The main thread writes pointer, buttons, size and DPR into a 48-byte `SharedArrayBuffer` control block, guarded by a seqlock. The host reads it once per frame. Without cross-origin isolation, input falls back to one coalesced message per frame.
 - `@speedycharts/app`: a debug overlay. It shows backend, adapter, FPS, frame interval p50/p99, engine CPU time, dropped frames, input→frame latency, rendered/idle frame counts and a p99 history line. It also has a main-thread jank switch (200 ms block every second).
-- A bench page (`?bench=1`, or `SPEEDYCHARTS_BENCH=1` for the desktop app). It runs all eight host × backend × jank cases with synthetic pointer input, and saves JSON to `bench/results/`.
+- A bench page (`?bench=1`, or `SPEEDYCHARTS_BENCH=1` for the desktop app). It runs all eight host × backend × jank cases on a million-bar series with synthetic pointer, wheel and keyboard input (zooming between single candles and the whole series), and saves JSON to `bench/results/`.
 
 ## Where the Host boundary sits
 

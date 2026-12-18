@@ -3,15 +3,19 @@ import {
   createChart,
   sharedMemoryAvailable,
   type Backend,
+  type BarStyle,
   type ChartHandle,
   type FrameStats,
   type HostKind,
   type RendererInfo,
+  type ThemeName,
 } from "@speedycharts/chart";
 import { DebugOverlay } from "./DebugOverlay";
 import { listLocalData, loadLocalBars, type DataEntry } from "./data";
 
 const DEMO = "__demo__";
+/** A million synthetic bars, to try the level-of-detail path. */
+const DEMO_1M = "__demo_1m__";
 
 /** Blocks the main thread for `ms` every second, to show what the worker host protects against. */
 function useMainThreadJank(enabled: boolean, ms: number) {
@@ -42,6 +46,8 @@ export function App() {
   const [stats, setStats] = useState<FrameStats | null>(null);
   const [sharedInput, setSharedInput] = useState(false);
   const [chartVersion, setChartVersion] = useState(0);
+  const [style, setStyle] = useState<BarStyle>((params.get("style") as BarStyle) || "candles");
+  const [theme, setTheme] = useState<ThemeName>((params.get("theme") as ThemeName) || "dark");
 
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ChartHandle | null>(null);
@@ -73,6 +79,7 @@ export function App() {
       host,
       backend,
       continuous,
+      look: { style, theme },
       onStats: (s) => live && setStats(s),
     });
     chartRef.current = chart;
@@ -94,6 +101,11 @@ export function App() {
     chartRef.current?.setContinuous(continuous);
   }, [continuous]);
 
+  useEffect(() => {
+    chartRef.current?.setLook({ style, theme });
+    document.documentElement.dataset.theme = theme;
+  }, [style, theme]);
+
   // Load the selected symbol into the current chart.
   useEffect(() => {
     const chart = chartRef.current;
@@ -101,6 +113,10 @@ export function App() {
     setLoadError(null);
     if (symbol === DEMO) {
       chart.setSyntheticBars(5000, 7);
+      return;
+    }
+    if (symbol === DEMO_1M) {
+      chart.setSyntheticBars(1_000_000, 7);
       return;
     }
     const entry = entries.find((e) => e.symbol === symbol);
@@ -128,9 +144,27 @@ export function App() {
               </option>
             ))}
             <option value={DEMO}>DEMO (synthetic)</option>
+            <option value={DEMO_1M}>DEMO, 1,000,000 bars</option>
           </select>
         </label>
-        <span className="muted small">Drag to pan · wheel to zoom · double-click to reset</span>
+        <label>
+          Style
+          <select value={style} onChange={(e) => setStyle(e.target.value as BarStyle)}>
+            <option value="candles">Candles</option>
+            <option value="hollow">Hollow candles</option>
+            <option value="ohlc">OHLC bars</option>
+          </select>
+        </label>
+        <label>
+          Theme
+          <select value={theme} onChange={(e) => setTheme(e.target.value as ThemeName)}>
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+          </select>
+        </label>
+        <span className="muted small" title="Arrow keys pan and zoom; Home and End jump to the oldest and latest bar; drag the price axis to stretch it">
+          Drag to pan · wheel to zoom · drag price axis to stretch · double-click to reset
+        </span>
         {loadError && <span className="error-text">{loadError}</span>}
         <span className="spacer" />
         <label>

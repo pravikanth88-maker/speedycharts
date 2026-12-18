@@ -2,7 +2,7 @@
 // decide whether to draw, draws the engine's labels on the text layer, and records
 // timing. The engine does no GPU work when idle.
 import { absNow, type InputSnapshot } from "./control-block";
-import type { DataCommand } from "./protocol";
+import type { ChartLook, DataCommand } from "./protocol";
 import { StatsCollector, type FrameStats } from "./stats";
 import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
 
@@ -13,6 +13,7 @@ export interface InputSource {
 export interface LoopHandle {
   setContinuous(on: boolean): void;
   data(command: DataCommand): void;
+  options(o: ChartLook): void;
   stop(): void;
 }
 
@@ -106,6 +107,11 @@ export function runLoop(
         snap.wheelTotal,
         snap.doubleClicks,
         snap.dragTotalX,
+        snap.dragTotalY,
+        snap.keyPan,
+        snap.keyZoom,
+        snap.keyHome,
+        snap.keyEnd,
       );
       if (snap.eventTime > 0) pendingEventTime = snap.eventTime;
     }
@@ -136,11 +142,17 @@ export function runLoop(
   return {
     setContinuous: (on) => engine.setContinuous(on),
     data: (command) => applyData(engine, command),
+    options: (o) => applyLook(engine, o),
     stop: () => {
       running = false;
       cancel(id);
     },
   };
+}
+
+export function applyLook(engine: ChartEngine, o: ChartLook) {
+  if (o.style) engine.setStyle(o.style);
+  if (o.theme) engine.setTheme(o.theme);
 }
 
 export function applyData(engine: ChartEngine, command: DataCommand) {

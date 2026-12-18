@@ -12,3 +12,7 @@ publish = false
 wgpu.workspace = true
 bytemuck.workspace = true
 log.workspace = true
+
+[dev-dependencies]
+# Same naga as wgpu uses, to validate the WGSL in a plain `cargo test`.
+naga = { version = "31", features = ["wgsl-in"] }

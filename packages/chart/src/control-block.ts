@@ -4,18 +4,22 @@
 // reads it once per frame. No message per mouse move, so input reaches the next frame.
 // A sequence counter works as a seqlock: odd while writing, even when stable.
 //
-// Layout (64 bytes):
+// Layout (96 bytes):
 //   i32[0]  seq           i32[1] buttons     i32[2] inside (0/1)   i32[3] doubleClicks
 //   f32[4]  pointerX      f32[5] pointerY    f32[6] cssWidth       f32[7] cssHeight
 //   f32[8]  devicePixelRatio                 f32[9] reserved
 //   f64[5]  eventTime (ms, absolute: performance.timeOrigin + performance.now())
 //   f64[6]  wheelTotal (running sum of wheel delta in pixels)
 //   f64[7]  dragTotalX (running sum of horizontal movement while the primary button is down)
+//   f64[8]  dragTotalY (the same, vertical)
+//   i32[18] keyPan (running sum: +1 per right arrow, -1 per left arrow)
+//   i32[19] keyZoom (running sum: +1 zoom in, -1 zoom out)
+//   i32[20] keyHome (running count)            i32[21] keyEnd (running count)
 //
-// Wheel, drag and double-click are running totals, so the reader applies the change since
+// Wheel, drags, keys and double-clicks are running totals, so the reader applies the change since
 // its last frame and no event is lost or applied twice.
 
-export const CONTROL_BLOCK_BYTES = 64;
+export const CONTROL_BLOCK_BYTES = 96;
 
 export interface InputSnapshot {
   seq: number;
@@ -34,10 +38,16 @@ export interface InputSnapshot {
   doubleClicks: number;
   /** Running sum of horizontal pointer movement with the primary button held, in pixels. */
   dragTotalX: number;
+  /** Running sum of vertical pointer movement with the primary button held, in pixels. */
+  dragTotalY: number;
+  keyPan: number;
+  keyZoom: number;
+  keyHome: number;
+  keyEnd: number;
 }
 
 export function emptySnapshot(): InputSnapshot {
-  return { seq: 0, buttons: 0, inside: false, pointerX: 0, pointerY: 0, cssWidth: 1, cssHeight: 1, dpr: 1, eventTime: 0, wheelTotal: 0, doubleClicks: 0, dragTotalX: 0 };
+  return { seq: 0, buttons: 0, inside: false, pointerX: 0, pointerY: 0, cssWidth: 1, cssHeight: 1, dpr: 1, eventTime: 0, wheelTotal: 0, doubleClicks: 0, dragTotalX: 0, dragTotalY: 0, keyPan: 0, keyZoom: 0, keyHome: 0, keyEnd: 0 };
 }
 
 /** Absolute timestamp comparable across the main thread and workers. */
@@ -70,6 +80,11 @@ export class ControlBlockWriter {
     this.f64[5] = s.eventTime;
     this.f64[6] = s.wheelTotal;
     this.f64[7] = s.dragTotalX;
+    this.f64[8] = s.dragTotalY;
+    this.i32[18] = s.keyPan;
+    this.i32[19] = s.keyZoom;
+    this.i32[20] = s.keyHome;
+    this.i32[21] = s.keyEnd;
     Atomics.store(this.i32, 0, seq + 2); // even: stable
   }
 }
@@ -105,6 +120,11 @@ export class ControlBlockReader {
         wheelTotal: this.f64[6] ?? 0,
         doubleClicks: this.i32[3] ?? 0,
         dragTotalX: this.f64[7] ?? 0,
+        dragTotalY: this.f64[8] ?? 0,
+        keyPan: this.i32[18] ?? 0,
+        keyZoom: this.i32[19] ?? 0,
+        keyHome: this.i32[20] ?? 0,
+        keyEnd: this.i32[21] ?? 0,
       };
       if (Atomics.load(this.i32, 0) === s1) {
         this.last = snap;

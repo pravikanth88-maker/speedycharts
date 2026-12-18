@@ -2,7 +2,7 @@
 // WorkerHost: the engine and its frame loop live here, away from the page's main thread.
 import { ControlBlockReader, type InputSnapshot } from "./control-block";
 import { runLoop, type InputSource, type LoopHandle } from "./loop";
-import type { DataCommand, FromWorker, RendererInfo, ToWorker } from "./protocol";
+import type { ChartLook, DataCommand, FromWorker, RendererInfo, ToWorker } from "./protocol";
 import init, { createEngineOffscreen } from "./wasm/speedycharts_wasm.js";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -13,6 +13,7 @@ let latest: InputSnapshot | null = null; // used only without SharedArrayBuffer
 // Settings and data can arrive before the engine is ready.
 let continuous = false;
 let pendingData: DataCommand | null = null;
+let look: ChartLook = {};
 
 scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
   const msg = ev.data;
@@ -27,6 +28,7 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
           : { read: () => latest ?? msg.initial };
         loop = runLoop(engine, source, msg.text, "worker", (stats) => post({ type: "stats", stats }));
         loop.setContinuous(continuous);
+        loop.options(look);
         if (pendingData) loop.data(pendingData);
         pendingData = null;
         post({ type: "ready", info: engine.info() as RendererInfo });
@@ -45,6 +47,10 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
     case "data":
       if (loop) loop.data(msg.command);
       else pendingData = msg.command;
+      break;
+    case "look":
+      look = { ...look, ...msg.look };
+      loop?.options(msg.look);
       break;
     case "dispose":
       loop?.stop();

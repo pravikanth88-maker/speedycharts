@@ -1,5 +1,6 @@
-// M0 go/no-go bench: runs every host × backend × main-thread-load combination with a
-// spinning scene and synthetic pointer input, and aggregates the host's frame stats.
+// Frame-pacing bench: runs every host × backend × main-thread-load combination on a
+// million-bar series while synthetic input pans and zooms across every level of detail
+// (M1 "done when"), and aggregates the host's frame stats.
 // Open the app with ?bench=1. Results are shown on screen and, under the dev server,
 // saved to bench/results/ (see vite.config.ts).
 import { createChart, type Backend, type FrameStats, type HostKind, type RendererInfo } from "@speedycharts/chart";
@@ -44,8 +45,12 @@ const median = (xs: number[]) => {
 };
 const max = (xs: number[]) => (xs.length ? Math.max(...xs) : 0);
 
-/** Moves a synthetic pointer in a circle over the element, ~120 events per second. */
-function syntheticPointer(el: HTMLElement): () => void {
+/**
+ * Synthetic input, ~120 events per second: the pointer circles (crosshair and legend
+ * update every frame), the wheel zooms out from single candles to the whole series and
+ * back every 6 seconds, and arrow keys pan.
+ */
+function syntheticInput(el: HTMLElement): () => void {
   let t = 0;
   const id = setInterval(() => {
     t += 1;
@@ -53,6 +58,10 @@ function syntheticPointer(el: HTMLElement): () => void {
     const x = r.left + r.width * (0.5 + 0.3 * Math.cos(t / 20));
     const y = r.top + r.height * (0.5 + 0.3 * Math.sin(t / 20));
     el.dispatchEvent(new PointerEvent("pointermove", { clientX: x, clientY: y, bubbles: true }));
+    // 375 events out, 375 back: about 20 doublings each way.
+    const out = Math.floor(t / 375) % 2 === 0;
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: out ? 25 : -25, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+    if (t % 12 === 0) el.dispatchEvent(new KeyboardEvent("keydown", { key: t % 24 === 0 ? "ArrowLeft" : "ArrowRight", bubbles: true }));
   }, 8);
   return () => clearInterval(id);
 }
@@ -76,8 +85,8 @@ export async function runCase(container: HTMLElement, c: BenchCase): Promise<Ben
     continuous: true,
     onStats: (s) => measuring && windows.push(s),
   });
-  // A realistic scene: 10,000 synthetic daily candles with volume, crosshair following the pointer.
-  chart.setSyntheticBars(10_000, 42);
+  // A million synthetic candles with volume, crosshair following the pointer.
+  chart.setSyntheticBars(1_000_000, 42);
   const base = { ...c, seconds: 0, fps: 0, intervalP50: 0, intervalP99Max: 0, cpuP50: 0, cpuP99Max: 0, dropped: 0, inputLatencyP50: 0, inputLatencyP99Max: 0 };
   let info: RendererInfo;
   try {
@@ -91,7 +100,7 @@ export async function runCase(container: HTMLElement, c: BenchCase): Promise<Ben
   }
 
   const canvas = container.querySelector("canvas") ?? container;
-  const stopPointer = syntheticPointer(canvas);
+  const stopPointer = syntheticInput(canvas);
   const stopJank = c.jank ? mainThreadJank() : () => {};
   await sleep(WARMUP_MS);
   measuring = true;

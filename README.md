@@ -2,7 +2,7 @@
 
 A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rendering, React for the UI, and pluggable market data sources.
 
-> **Status: early M1.** A first candlestick chart runs: a WASM engine drawing candles and volume with WebGPU or WebGL2, in a Web Worker or on the main thread, with pan, zoom, crosshair, axes and a legend. No indicators, drawings or live data yet. The architecture and roadmap are open for feedback.
+> **Status: M1.** A candlestick chart runs: a WASM engine drawing candles, hollow candles or OHLC bars with volume, using WebGPU or WebGL2, in a Web Worker or on the main thread. It pans (drag with momentum, keyboard), zooms, stretches the price axis, and handles a million bars at 60 fps through a level-of-detail pyramid. Dark and light themes. No indicators, drawings or live data yet. The architecture and roadmap are open for feedback.
 
 ## Why
 

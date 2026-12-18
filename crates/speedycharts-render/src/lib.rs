@@ -2,9 +2,14 @@
 //!
 //! Owns the device and surface, reports which backend and adapter are in use,
 //! survives resizes, notices device loss, and draws chart frames: candles and volume
-//! from a bar buffer uploaded once, plus pixel-space rectangles for the grid and
+//! from bar chunks uploaded once, plus pixel-space rectangles for the grid and
 //! crosshair. Text is drawn by the host on a 2D layer (ARCHITECTURE.md 6.3, phase 1).
-//! LOD and chunked buffers come in M2. See docs/ARCHITECTURE.md section 6.
+//! See docs/ARCHITECTURE.md section 6.
+//!
+//! Bars live in chunks. Each chunk stores bar positions relative to its own first bar
+//! and prices relative to its own origin, and each draw gets its own camera uniform
+//! (a dynamic offset into one uniform buffer), so f32 stays precise for any series
+//! length and price level (ARCHITECTURE.md 5.3, 5.5).
 
 use std::sync::{Arc, Mutex};
 
@@ -18,7 +23,8 @@ pub struct RendererInfo {
     pub surface_format: String,
 }
 
-/// One bar as uploaded to the GPU: index and prices relative to a price origin.
+/// One bar as uploaded to the GPU: position (in bars, relative to the chunk's first bar)
+/// and prices relative to the chunk's price origin.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct BarInstance {
@@ -55,6 +61,39 @@ pub struct ViewUniform {
     pub down: [f32; 4],
     pub vol_up: [f32; 4],
     pub vol_down: [f32; 4],
+    /// bar style (0 candles, 1 hollow candles, 2 OHLC bars), OHLC line half-width
+    /// (clip x), OHLC tick thickness (clip y), unused
+    pub style: [f32; 4],
+}
+
+/// Bar drawing styles, matching `ViewUniform::style[0]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BarStyle {
+    #[default]
+    Candles,
+    /// Rising bars as outlines, falling bars filled.
+    Hollow,
+    /// Classic OHLC bars: high–low line with open tick left and close tick right.
+    Ohlc,
+}
+
+impl BarStyle {
+    pub fn code(self) -> f32 {
+        match self {
+            BarStyle::Candles => 0.0,
+            BarStyle::Hollow => 1.0,
+            BarStyle::Ohlc => 2.0,
+        }
+    }
+}
+
+/// One instanced draw from one chunk, with its own camera.
+#[derive(Clone, Debug)]
+pub struct BarDraw {
+    pub chunk: u32,
+    /// Instances of the chunk to draw.
+    pub instances: std::ops::Range<u32>,
+    pub view: ViewUniform,
 }
 
 /// Everything needed to draw one chart frame.
@@ -62,9 +101,9 @@ pub struct ChartFrame<'a> {
     pub clear: [f64; 4],
     /// Plot area in physical pixels: x, y, width, height.
     pub plot: [u32; 4],
-    pub view: ViewUniform,
-    /// Range of uploaded bars to draw (the visible ones).
-    pub bars: std::ops::Range<u32>,
+    /// Camera for the pixel-space rectangles (only the canvas size is read).
+    pub canvas: ViewUniform,
+    pub draws: &'a [BarDraw],
     pub show_volume: bool,
     /// Drawn before the bars (grid).
     pub back: &'a [Rect],
@@ -102,8 +141,13 @@ pub struct Renderer {
     volume_pipeline: wgpu::RenderPipeline,
     rect_pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
+    /// Uniform slots: slot 0 is the canvas camera, slot i + 1 is draw i.
+    uniform_slots: u64,
+    uniform_stride: u64,
+    uniform_staging: Vec<u8>,
+    bgl: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
-    bar_buffer: Option<(wgpu::Buffer, u32)>,
+    chunks: Vec<(wgpu::Buffer, u32)>,
     rect_buffer: wgpu::Buffer,
     rect_capacity: u64,
     info: RendererInfo,
@@ -185,12 +229,11 @@ impl Renderer {
         surface.configure(&device, &config);
 
         let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/chart.wgsl"));
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("view uniform"),
-            size: std::mem::size_of::<ViewUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let view_size = std::mem::size_of::<ViewUniform>() as u64;
+        let align = device.limits().min_uniform_buffer_offset_alignment as u64;
+        let uniform_stride = view_size.div_ceil(align) * align;
+        let uniform_slots = 16u64;
+        let uniform = Self::uniform_buffer(&device, uniform_slots * uniform_stride);
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("view"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -198,20 +241,13 @@ impl Renderer {
                 visibility: wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(view_size),
                 },
                 count: None,
             }],
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("view"),
-            layout: &bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
-        });
+        let bind_group = Self::view_bind_group(&device, &bgl, &uniform);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("chart"),
             bind_group_layouts: &[Some(&bgl)],
@@ -287,8 +323,12 @@ impl Renderer {
             volume_pipeline,
             rect_pipeline,
             uniform,
+            uniform_slots,
+            uniform_stride,
+            uniform_staging: Vec::new(),
+            bgl,
             bind_group,
-            bar_buffer: None,
+            chunks: Vec::new(),
             rect_buffer,
             rect_capacity,
             info,
@@ -320,29 +360,81 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
     }
 
-    /// Upload the bar series. Done once per dataset, not per frame.
-    pub fn set_bars(&mut self, bars: &[BarInstance]) {
-        if bars.is_empty() {
-            self.bar_buffer = None;
-            return;
-        }
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("bars"),
-            size: std::mem::size_of_val(bars) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+    fn uniform_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("view uniforms"),
+            size,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        });
+        })
+    }
+
+    fn view_bind_group(
+        device: &wgpu::Device,
+        bgl: &wgpu::BindGroupLayout,
+        uniform: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("view"),
+            layout: bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: uniform,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(std::mem::size_of::<ViewUniform>() as u64),
+                }),
+            }],
+        })
+    }
+
+    /// Replace all bar chunks. Done once per dataset, not per frame; chunk `i` of the
+    /// slice is referred to as `BarDraw::chunk == i`.
+    pub fn set_chunks(&mut self, chunks: &[Vec<BarInstance>]) {
+        self.chunks = chunks
+            .iter()
+            .map(|bars| {
+                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("bar chunk"),
+                    size: (std::mem::size_of_val(bars.as_slice()) as u64).max(4),
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                if !bars.is_empty() {
+                    self.queue
+                        .write_buffer(&buffer, 0, bytemuck::cast_slice(bars));
+                }
+                (buffer, bars.len() as u32)
+            })
+            .collect();
+    }
+
+    /// Write slot 0 (canvas camera) and one slot per draw, growing the buffer if needed.
+    fn write_uniforms(&mut self, frame: &ChartFrame<'_>) {
+        let slots = 1 + frame.draws.len() as u64;
+        if slots > self.uniform_slots {
+            self.uniform_slots = slots.next_power_of_two();
+            self.uniform =
+                Self::uniform_buffer(&self.device, self.uniform_slots * self.uniform_stride);
+            self.bind_group = Self::view_bind_group(&self.device, &self.bgl, &self.uniform);
+        }
+        let stride = self.uniform_stride as usize;
+        self.uniform_staging.clear();
+        self.uniform_staging.resize(slots as usize * stride, 0);
+        let views = std::iter::once(&frame.canvas).chain(frame.draws.iter().map(|d| &d.view));
+        for (i, v) in views.enumerate() {
+            let bytes = bytemuck::bytes_of(v);
+            self.uniform_staging[i * stride..i * stride + bytes.len()].copy_from_slice(bytes);
+        }
         self.queue
-            .write_buffer(&buffer, 0, bytemuck::cast_slice(bars));
-        self.bar_buffer = Some((buffer, bars.len() as u32));
+            .write_buffer(&self.uniform, 0, &self.uniform_staging);
     }
 
     pub fn render(&mut self, frame: &ChartFrame<'_>) -> Result<(), RenderError> {
         if let Some(reason) = self.device_lost() {
             return Err(RenderError::DeviceLost(reason));
         }
-        self.queue
-            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame.view));
+        self.write_uniforms(frame);
 
         let rect_count = (frame.back.len() + frame.front.len()) as u64;
         if rect_count > self.rect_capacity {
@@ -391,7 +483,7 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_bind_group(0, &self.bind_group, &[0]);
             let (cw, ch) = (self.config.width, self.config.height);
 
             if !frame.back.is_empty() {
@@ -403,25 +495,35 @@ impl Renderer {
             let [px, py, pw, ph] = frame.plot;
             let pw = pw.min(cw.saturating_sub(px));
             let ph = ph.min(ch.saturating_sub(py));
-            if let Some((buffer, count)) = &self.bar_buffer
-                && pw > 0
-                && ph > 0
-            {
-                let start = frame.bars.start.min(*count);
-                let end = frame.bars.end.min(*count);
-                if start < end {
-                    pass.set_viewport(px as f32, py as f32, pw as f32, ph as f32, 0.0, 1.0);
-                    pass.set_scissor_rect(px, py, pw, ph);
-                    pass.set_vertex_buffer(0, buffer.slice(..));
-                    if frame.show_volume {
-                        pass.set_pipeline(&self.volume_pipeline);
-                        pass.draw(0..6, start..end);
+            if pw > 0 && ph > 0 && !frame.draws.is_empty() {
+                pass.set_viewport(px as f32, py as f32, pw as f32, ph as f32, 0.0, 1.0);
+                pass.set_scissor_rect(px, py, pw, ph);
+                // Volume first for every chunk, so no chunk's volume covers another's candles.
+                let passes: &[(&wgpu::RenderPipeline, u32)] = if frame.show_volume {
+                    &[(&self.volume_pipeline, 6), (&self.candle_pipeline, 36)]
+                } else {
+                    &[(&self.candle_pipeline, 36)]
+                };
+                for &(pipeline, vertices) in passes {
+                    pass.set_pipeline(pipeline);
+                    for (i, d) in frame.draws.iter().enumerate() {
+                        let Some((buffer, count)) = self.chunks.get(d.chunk as usize) else {
+                            continue;
+                        };
+                        let start = d.instances.start.min(*count);
+                        let end = d.instances.end.min(*count);
+                        if start >= end {
+                            continue;
+                        }
+                        let offset = ((i as u64 + 1) * self.uniform_stride) as u32;
+                        pass.set_bind_group(0, &self.bind_group, &[offset]);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        pass.draw(0..vertices, start..end);
                     }
-                    pass.set_pipeline(&self.candle_pipeline);
-                    pass.draw(0..12, start..end);
-                    pass.set_viewport(0.0, 0.0, cw as f32, ch as f32, 0.0, 1.0);
-                    pass.set_scissor_rect(0, 0, cw, ch);
                 }
+                pass.set_bind_group(0, &self.bind_group, &[0]);
+                pass.set_viewport(0.0, 0.0, cw as f32, ch as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, cw, ch);
             }
 
             if !frame.front.is_empty() {
@@ -455,5 +557,30 @@ impl Renderer {
                 "could not acquire a surface texture".into(),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shader is otherwise only checked when a GPU device is created.
+    #[test]
+    fn shader_parses_and_validates() {
+        let module = naga::front::wgsl::parse_str(include_str!("shaders/chart.wgsl"))
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(include_str!("shaders/chart.wgsl"))));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("chart.wgsl does not validate");
+    }
+
+    #[test]
+    fn view_uniform_layout_matches_shader() {
+        // 8 vec4<f32> in the WGSL struct.
+        assert_eq!(std::mem::size_of::<ViewUniform>(), 8 * 16);
+        assert_eq!(std::mem::size_of::<BarInstance>(), 24);
     }
 }

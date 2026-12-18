@@ -53,3 +53,9 @@ html, body, #root { margin: 0; height: 100%; }
   position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
   color: #ff6b6b; background: #161920; padding: 12px 16px; border-radius: 6px; border: 1px solid #2b303b;
 }
+
+/* Light theme: page chrome follows the chart theme. */
+:root[data-theme="light"] { color-scheme: light; background: #ffffff; color: #1d2230; }
+:root[data-theme="light"] .toolbar { background: #f6f7f9; border-bottom-color: #dfe2e7; }
+:root[data-theme="light"] .toolbar select { background: #ffffff; border-color: #cdd2da; }
+:root[data-theme="light"] .muted { color: #5f6673; }

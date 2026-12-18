@@ -1,7 +1,7 @@
 //! The camera: bar index ↔ x and price ↔ y, plus axis tick generation.
 //! All positions are CSS pixels inside the plot area.
 
-use crate::time::Date;
+use crate::time::{Date, days_from_civil};
 
 /// Horizontal camera. Bar `i` is centred at `x_of(i)`; the x axis is the bar index
 /// (docs/ARCHITECTURE.md 5.2), so gaps such as weekends take no space.
@@ -15,7 +15,9 @@ pub struct TimeScale {
     pub width: f64,
 }
 
-pub const MIN_SPACING: f64 = 0.05;
+/// Absolute floor for pixels per bar; in practice zoom-out stops when the whole
+/// series fits (see [`TimeScale::min_spacing`]).
+pub const MIN_SPACING: f64 = 1e-5;
 pub const MAX_SPACING: f64 = 60.0;
 
 impl TimeScale {
@@ -56,10 +58,16 @@ impl TimeScale {
         self.right -= dx / self.spacing;
     }
 
+    /// Smallest spacing for a series of `n` bars: zooming out stops once all of it fits.
+    pub fn min_spacing(&self, n: usize) -> f64 {
+        (self.width / (n as f64 * 1.1 + 10.0)).clamp(MIN_SPACING, MAX_SPACING)
+    }
+
     /// Multiply spacing by `factor`, keeping the bar under `anchor_x` in place.
-    pub fn zoom(&mut self, factor: f64, anchor_x: f64) {
+    /// `n` is the series length, which bounds how far out it zooms.
+    pub fn zoom(&mut self, factor: f64, anchor_x: f64, n: usize) {
         let anchor = self.index_at(anchor_x);
-        self.spacing = (self.spacing * factor).clamp(MIN_SPACING, MAX_SPACING);
+        self.spacing = (self.spacing * factor).clamp(self.min_spacing(n), MAX_SPACING);
         self.right = anchor - (anchor_x - self.width) / self.spacing;
     }
 
@@ -69,6 +77,7 @@ impl TimeScale {
         if n == 0 {
             return;
         }
+        self.spacing = self.spacing.max(self.min_spacing(n));
         let visible = self.width / self.spacing;
         let max_right = n as f64 - 1.0 + visible * 0.5;
         let min_right = (visible * 0.25).min(n as f64 - 1.0);
@@ -208,46 +217,63 @@ pub fn time_ticks(
         .map(|(u, _)| *u)
         .unwrap_or(Unit::Year(50));
 
-    let key = |d: Date| -> i64 {
-        match unit {
-            Unit::Day => d.year as i64 * 10_000 + d.month as i64 * 100 + d.day as i64,
-            Unit::Month(k) => (d.year as i64 * 12 + (d.month as i64 - 1)) / k as i64,
-            Unit::Year(k) => (d.year as i64).div_euclid(k as i64),
-        }
-    };
-
-    let mut out = Vec::new();
-    let start = from.max(1);
-    let mut prev = Date::from_unix(times[start - 1], offset_secs);
+    // Walk calendar boundaries (day, month, year starts) across the visible time range and
+    // find each one's first bar by binary search. The cost depends on the number of
+    // labels, not on the number of visible bars, so a million bars cost the same as a hundred.
+    let from = from.max(1);
+    let last_t = times[to - 1];
+    let mut d = Date::from_unix(times[from - 1], offset_secs);
+    let mut out: Vec<TimeTick> = Vec::new();
     let mut last_x = f64::NEG_INFINITY;
-    for (i, &t) in times.iter().enumerate().take(to).skip(start) {
-        let d = Date::from_unix(t, offset_secs);
-        if key(d) != key(prev) {
-            let x = scale.x_of(i as f64);
-            let year_change = d.year != prev.year;
-            if x - last_x >= min_gap * 0.6 {
-                let label = match unit {
-                    Unit::Day if d.month != prev.month => {
-                        if year_change {
-                            d.year.to_string()
-                        } else {
-                            d.month_name().to_string()
-                        }
-                    }
-                    Unit::Day => d.day.to_string(),
-                    Unit::Month(_) if year_change => d.year.to_string(),
-                    Unit::Month(_) => d.month_name().to_string(),
-                    Unit::Year(_) => d.year.to_string(),
-                };
-                out.push(TimeTick {
-                    index: i,
-                    label,
-                    major: year_change,
-                });
-                last_x = x;
+    let mut last_index = 0usize;
+    for _ in 0..4096 {
+        // Start of the next unit after date d, as a local date.
+        let (y, m, day) = match unit {
+            Unit::Day => (d.year, d.month, d.day + 1),
+            Unit::Month(k) => {
+                let mi = (d.year as i64 * 12 + d.month as i64 - 1).div_euclid(k as i64) * k as i64
+                    + k as i64;
+                (mi.div_euclid(12) as i32, (mi.rem_euclid(12) + 1) as u32, 1)
             }
+            Unit::Year(k) => ((d.year.div_euclid(k) + 1) * k, 1, 1),
+        };
+        let days = days_from_civil(y, m, day);
+        let boundary = days * 86_400 - offset_secs;
+        if boundary > last_t {
+            break;
         }
-        prev = d;
+        d = crate::time::civil_from_days(days);
+        let i = times.partition_point(|&t| t < boundary);
+        if i == 0 || i >= to || i <= last_index {
+            continue;
+        }
+        last_index = i;
+        let x = scale.x_of(i as f64);
+        if x - last_x < min_gap * 0.6 {
+            continue;
+        }
+        let cur = Date::from_unix(times[i], offset_secs);
+        let prev = Date::from_unix(times[i - 1], offset_secs);
+        let year_change = cur.year != prev.year;
+        let label = match unit {
+            Unit::Day if cur.month != prev.month => {
+                if year_change {
+                    cur.year.to_string()
+                } else {
+                    cur.month_name().to_string()
+                }
+            }
+            Unit::Day => cur.day.to_string(),
+            Unit::Month(_) if year_change => cur.year.to_string(),
+            Unit::Month(_) => cur.month_name().to_string(),
+            Unit::Year(_) => cur.year.to_string(),
+        };
+        out.push(TimeTick {
+            index: i,
+            label,
+            major: year_change,
+        });
+        last_x = x;
     }
     out
 }
@@ -264,7 +290,7 @@ mod tests {
             width: 500.0,
         };
         let before = s.index_at(123.0);
-        s.zoom(1.7, 123.0);
+        s.zoom(1.7, 123.0, 1000);
         assert!((s.index_at(123.0) - before).abs() < 1e-9);
         assert!((s.spacing - 17.0).abs() < 1e-12);
     }
@@ -316,5 +342,43 @@ mod tests {
         let ticks = time_ticks(&times, &s, 0, 80.0);
         assert!(!ticks.is_empty());
         assert!(ticks.iter().all(|t| t.label.len() == 4 && t.major));
+    }
+
+    #[test]
+    fn month_ticks_land_on_first_bar_of_month() {
+        // Weekday-only daily bars starting Mon 2024-01-01 (UTC).
+        let mut times = Vec::new();
+        let mut day = crate::time::days_from_civil(2024, 1, 1);
+        while times.len() < 300 {
+            if (day + 4).rem_euclid(7) < 5 {
+                times.push(day * 86_400);
+            }
+            day += 1;
+        }
+        let s = TimeScale {
+            right: 299.0,
+            spacing: 6.0,
+            width: 1800.0,
+        };
+        let ticks = time_ticks(&times, &s, 0, 60.0);
+        assert!(ticks.len() >= 8);
+        for t in &ticks {
+            let d = Date::from_unix(times[t.index], 0);
+            let p = Date::from_unix(times[t.index - 1], 0);
+            assert_ne!(d.month, p.month, "tick at {d:?} is not a month start");
+        }
+        assert!(ticks.iter().any(|t| t.label == "Feb"));
+    }
+
+    #[test]
+    fn zoom_out_stops_when_everything_fits() {
+        let mut s = TimeScale {
+            right: 99.0,
+            spacing: 5.0,
+            width: 1000.0,
+        };
+        s.zoom(1e-6, 500.0, 1_000_000);
+        assert!((s.spacing - s.min_spacing(1_000_000)).abs() < 1e-12);
+        assert!(s.width / s.spacing >= 1_000_000.0);
     }
 }
