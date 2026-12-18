@@ -1,5 +1,5 @@
-use fastchart_engine::{Align, Engine, FrameOutcome, InputState, Renderer, SeriesInfo};
-use fastchart_model::{Bars, synthetic};
+use speedycharts_engine::{Align, Engine, FrameOutcome, InputState, Renderer, SeriesInfo};
+use speedycharts_model::{Bars, synthetic};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]

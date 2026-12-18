@@ -1,4 +1,4 @@
-//! wasm-bindgen surface of the fastchart engine.
+//! wasm-bindgen surface of the SpeedyCharts engine.
 //!
 //! The same WASM module runs in two hosts:
 //! - **WorkerHost** (default): a Web Worker owning an `OffscreenCanvas`.

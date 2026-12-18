@@ -1,4 +1,4 @@
-//! wgpu rendering for fastchart.
+//! wgpu rendering for SpeedyCharts.
 //!
 //! Owns the device and surface, reports which backend and adapter are in use,
 //! survives resizes, notices device loss, and draws chart frames: candles and volume
@@ -142,7 +142,7 @@ impl Renderer {
         let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
-                label: Some("fastchart"),
+                label: Some("SpeedyCharts"),
                 required_limits: limits,
                 ..Default::default()
             })
@@ -276,7 +276,7 @@ impl Renderer {
                 .to_string(),
             surface_format: format!("{format:?}"),
         };
-        log::info!("fastchart renderer: {info:?}");
+        log::info!("SpeedyCharts renderer: {info:?}");
 
         Ok(Self {
             surface,

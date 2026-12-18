@@ -890,69 +890,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fastchart-adapters"
-version = "0.0.1"
-
-[[package]]
-name = "fastchart-desktop"
-version = "0.0.1"
-dependencies = [
- "tauri",
- "tauri-build",
-]
-
-[[package]]
-name = "fastchart-engine"
-version = "0.0.1"
-dependencies = [
- "fastchart-model",
- "fastchart-render",
- "log",
-]
-
-[[package]]
-name = "fastchart-feed"
-version = "0.0.1"
-
-[[package]]
-name = "fastchart-model"
-version = "0.0.1"
-
-[[package]]
-name = "fastchart-render"
-version = "0.0.1"
-dependencies = [
- "bytemuck",
- "log",
- "wgpu",
-]
-
-[[package]]
-name = "fastchart-store"
-version = "0.0.1"
-
-[[package]]
-name = "fastchart-ta"
-version = "0.0.1"
-
-[[package]]
-name = "fastchart-wasm"
-version = "0.0.1"
-dependencies = [
- "console_error_panic_hook",
- "console_log",
- "fastchart-engine",
- "fastchart-model",
- "fastchart-render",
- "js-sys",
- "log",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "wgpu",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3488,6 +3425,69 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
+]
+
+[[package]]
+name = "speedycharts-adapters"
+version = "0.0.1"
+
+[[package]]
+name = "speedycharts-desktop"
+version = "0.0.1"
+dependencies = [
+ "tauri",
+ "tauri-build",
+]
+
+[[package]]
+name = "speedycharts-engine"
+version = "0.0.1"
+dependencies = [
+ "log",
+ "speedycharts-model",
+ "speedycharts-render",
+]
+
+[[package]]
+name = "speedycharts-feed"
+version = "0.0.1"
+
+[[package]]
+name = "speedycharts-model"
+version = "0.0.1"
+
+[[package]]
+name = "speedycharts-render"
+version = "0.0.1"
+dependencies = [
+ "bytemuck",
+ "log",
+ "wgpu",
+]
+
+[[package]]
+name = "speedycharts-store"
+version = "0.0.1"
+
+[[package]]
+name = "speedycharts-ta"
+version = "0.0.1"
+
+[[package]]
+name = "speedycharts-wasm"
+version = "0.0.1"
+dependencies = [
+ "console_error_panic_hook",
+ "console_log",
+ "js-sys",
+ "log",
+ "speedycharts-engine",
+ "speedycharts-model",
+ "speedycharts-render",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
 ]
 
 [[package]]

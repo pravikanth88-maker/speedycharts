@@ -1,5 +1,5 @@
 {
-  "name": "fastchart-workspace",
+  "name": "speedycharts-workspace",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "packageManager": "pnpm@12.30.1",
@@ -9,9 +9,9 @@
   "scripts": {
     "build:wasm": "node scripts/build-wasm.mjs",
     "build:wasm:dev": "node scripts/build-wasm.mjs --dev",
-    "dev": "pnpm build:wasm:dev && pnpm --filter @fastchart/app dev",
-    "build": "pnpm build:wasm && pnpm --filter @fastchart/app build",
+    "dev": "pnpm build:wasm:dev && pnpm --filter @speedycharts/app dev",
+    "build": "pnpm build:wasm && pnpm --filter @speedycharts/app build",
     "typecheck": "pnpm -r typecheck",
-    "desktop": "pnpm --filter @fastchart/desktop tauri dev"
+    "desktop": "pnpm --filter @speedycharts/desktop tauri dev"
   }
 }

@@ -1,4 +1,4 @@
-// @fastchart/chart: create a chart in a container element.
+// @speedycharts/chart: create a chart in a container element.
 //
 // Two hosts run the same WASM engine:
 // - "worker" (default): rendering in a Web Worker via OffscreenCanvas, so main-thread
@@ -169,7 +169,7 @@ function workerHost(
   backend: Backend,
   opts: ChartOptions,
 ): ChartHandle {
-  const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "fastchart" });
+  const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "SpeedyCharts" });
   const send = (m: ToWorker, transfer: Transferable[] = []) => worker.postMessage(m, transfer);
 
   const shared = sharedMemoryAvailable();
@@ -259,7 +259,7 @@ function mainThreadHost(
   let destroyed = false;
 
   const ready = (async () => {
-    const wasm = await import("./wasm/fastchart_wasm.js");
+    const wasm = await import("./wasm/speedycharts_wasm.js");
     await wasm.default();
     const engine = await wasm.createEngineCanvas(canvas, backend);
     if (destroyed) {

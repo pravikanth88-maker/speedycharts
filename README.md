@@ -1,4 +1,4 @@
-# fastchart
+# SpeedyCharts
 
 A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rendering, React for the UI, and pluggable market data sources.
 
@@ -6,7 +6,7 @@ A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rend
 
 ## Why
 
-Most web charting libraries redraw every visible candle on the CPU each frame. fastchart moves the work to the GPU and off the UI thread:
+Most web charting libraries redraw every visible candle on the CPU each frame. SpeedyCharts moves the work to the GPU and off the UI thread:
 
 - **Rust engine compiled to WebAssembly, running in a Web Worker**, so UI work can never drop a chart frame.
 - **WebGPU instanced rendering** (WebGL2 fallback): bar data is uploaded once, and panning/zooming only moves the camera.
@@ -15,7 +15,7 @@ Most web charting libraries redraw every visible candle on the CPU each frame. f
 - **Any data source** through one adapter interface: CSV/Parquet, Binance, Zerodha Kite Connect, NSE/MCX exchange files, and more.
 - **Embeddable:** use the engine from TypeScript, React or Rust in your own application.
 
-Speed is the start, not the whole point. fastchart also aims to fix what chart users complain about most ([research](docs/RESEARCH.md)):
+Speed is the start, not the whole point. SpeedyCharts also aims to fix what chart users complain about most ([research](docs/RESEARCH.md)):
 
 - **No limits** on charts, indicators, drawings, alerts or layouts.
 - **Data you can trust**: every chart shows whether its data is live, delayed, stale or replayed, and marks gaps and suspect bars.
@@ -82,7 +82,7 @@ The dev server serves them at `/__data/bars/`. Proper data adapters arrive in M3
 
 ### Frame-pacing bench
 
-Open http://localhost:5173/?bench=1, or start the desktop app with the environment variable `FASTCHART_BENCH=1`, to run the M0 frame-pacing bench. Results are saved to `bench/results/`.
+Open http://localhost:5173/?bench=1, or start the desktop app with the environment variable `SPEEDYCHARTS_BENCH=1`, to run the M0 frame-pacing bench. Results are saved to `bench/results/`.
 
 ## Tech
 

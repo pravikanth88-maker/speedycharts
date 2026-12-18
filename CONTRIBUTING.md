@@ -1,4 +1,4 @@
-# Contributing to fastchart
+# Contributing to SpeedyCharts
 
 Thanks for your interest. The project is at the design stage, so the most useful contributions right now are:
 

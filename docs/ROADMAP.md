@@ -1,4 +1,4 @@
-# fastchart roadmap
+# SpeedyCharts roadmap
 
 Milestones are ordered by dependency. Each has a concrete "done when" so progress is measurable. There are no dates: a milestone is done when its checks pass. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design these build.
 
@@ -31,7 +31,7 @@ Set up the repo so every later change is built, tested and measured.
 
 ## M1: Candles that move
 
-- P0 `fastchart-model`: bar-index scale, price scale (linear), chunked SoA series, price origin per chunk.
+- P0 `speedycharts-model`: bar-index scale, price scale (linear), chunked SoA series, price origin per chunk.
 - P0 Candle pipeline (instanced, per-instance attributes for WebGL2 parity), pixel-snapped wicks.
 - P0 Camera: drag pan with kinetic scrolling, wheel zoom around cursor, price-axis drag, double-click reset, auto-fit price range.
 - P0 Axes: price axis and time axis with "nice" tick generation (2D text layer), date/time label formats per zoom.
@@ -57,11 +57,11 @@ Set up the repo so every later change is built, tested and measured.
 
 ## M3: Live data
 
-- P0 `fastchart-feed`: `Source` trait, normalised `Tick`/`Bar`, tick → bar aggregation for 1s…1M with session rules, bounded channels, stale detection.
+- P0 `speedycharts-feed`: `Source` trait, normalised `Tick`/`Bar`, tick → bar aggregation for 1s…1M with session rules, bounded channels, stale detection.
 - P0 Binance adapter (public trades + klines) as the first live source.
 - P0 Live tail updates in the engine (edit-in-place last bar, append new bars, tail chunk re-upload).
 - P0 History + live merge, gap backfill on reconnect.
-- P0 `fastchart-store`: DuckDB bar store over Parquet files, SQLite app store.
+- P0 `speedycharts-store`: DuckDB bar store over Parquet files, SQLite app store.
 - P0 **Data-state badge on every chart**: live / delayed / stale / replay, source name, age of the last tick. Never draw stale data as if live.
 - P1 Feed status UI (connected / lagging / stale) per symbol.
 - P1 Recorded-feed replay tool for soak tests.
@@ -70,7 +70,7 @@ Set up the repo so every later change is built, tested and measured.
 
 ## M4: Indicators
 
-- P0 `fastchart-ta` with the `Indicator` trait (batch + incremental + `revise_last`).
+- P0 `speedycharts-ta` with the `Indicator` trait (batch + incremental + `revise_last`).
 - P0 v1 set: SMA, EMA, WMA, RSI, MACD, ATR, Bollinger, Donchian, Keltner, session VWAP, Supertrend, Stochastic, ADX, OBV, volume MA.
 - P0 Parity tests (batch vs incremental vs reference values) for all of the above.
 - P0 **No-repaint guarantee**: values on the forming bar drawn as provisional (distinct style); a test proves closed-bar values never change as new ticks arrive.
@@ -98,7 +98,7 @@ Set up the repo so every later change is built, tested and measured.
 - P0 Kite Connect adapter (user's own API key; daily login via the broker's official flow; tokens in OS keychain).
 - P0 NSE and MCX bhavcopy importers (EOD per-contract history).
 - P0 Command palette, keyboard shortcuts, saved layouts and workspaces.
-- P1 Optional ClickHouse store backend (`fastchart-store-clickhouse`) behind the `BarStore`/`AppStore` traits; default stays DuckDB + SQLite.
+- P1 Optional ClickHouse store backend (`speedycharts-store-clickhouse`) behind the `BarStore`/`AppStore` traits; default stays DuckDB + SQLite.
 - P1 Bar replay mode (step / play at speed through history with live-like updates).
 - P0 **Data health overlay**: gaps, suspect bars (outliers, likely unadjusted corporate actions) marked on the chart; adjusted/unadjusted price toggle; roll markers on continuous futures.
 - P0 Export: bars (CSV/Parquet), drawings and layouts (JSON).
@@ -110,7 +110,7 @@ Set up the repo so every later change is built, tested and measured.
 ## M7: Release 0.1
 
 - P0 Installers for Windows (MSI), macOS (DMG), Linux (AppImage) via Tauri; auto-update channel.
-- P0 `@fastchart/chart` and `@fastchart/react` packages published (pre-release), with examples.
+- P0 `@speedycharts/chart` and `@speedycharts/react` packages published (pre-release), with examples.
 - P0 `bench/RESULTS.md` with published numbers and full methodology against lightweight-charts, ChartGPU and the SciChart performance suite.
 - P0 User docs: getting started, adding a data source, embedding the engine.
 
@@ -138,14 +138,14 @@ Builds on M8's revisions and M6's bar replay. See Architecture section 10.
 - P0 Share package: only the shared instruments, timeframe and range; analysis, story and indicator definitions; no keys or other local data.
 - P0 Single self-contained HTML share file that opens offline; viewer can pan/zoom, toggle layers and indicators, pick among bundled symbols, scrub revisions and play the story; no export features.
 - P0 Per-adapter redistribution policy and a share dialog that defaults to what the data source allows and warns otherwise.
-- P1 `fastchart publish` to a static folder for any static host, with optional end-to-end encryption (key in the URL fragment).
+- P1 `speedycharts publish` to a static folder for any static host, with optional end-to-end encryption (key in the URL fragment).
 - P2 Self-hosted share server: sign-in, expiry, revocation, view counts, viewer watermark, per-viewport data serving.
 
 **Done when:** from a projection saved on one date, the app produces a GIF and an MP4 of the following month's daily candles with target-hit events marked, and a single HTML file that another person opens offline, explores and replays, containing only that instrument's bars for that range.
 
 ## M9: Web widgets (release 0.3)
 
-- P0 `@fastchart/widgets` Web Components: `fc-chart`, `fc-ticker-tape`, `fc-ticker`, `fc-mini-chart`, `fc-overview`.
+- P0 `@speedycharts/widgets` Web Components: `fc-chart`, `fc-ticker-tape`, `fc-ticker`, `fc-mini-chart`, `fc-overview`.
 - P0 `DataProvider` interface and `data-src` REST + WebSocket convention (documented, with a reference server example).
 - P0 Runs without cross-origin isolation (message-based input), blob-bootstrapped worker, main-thread fallback under strict CSP; CSP guide.
 - P0 Size budgets enforced in CI; light widgets never load WASM; `fc-chart` loads lazily when visible.
@@ -162,7 +162,7 @@ Builds on M8's revisions and M6's bar replay. See Architecture section 10.
 
 Design: [ARCHITECTURE.md section 17](ARCHITECTURE.md#17-option-strategy-valuation). The payoff chart itself needs only M1–M2 and the XY pane, so this milestone can move earlier. Plans as tracked, versioned analysis objects need M8.
 
-- P0 `fastchart-options`: Black-76 and Black-Scholes-Merton, IV solver (Newton + bisection fallback), analytic Greeks, forward from futures or put-call parity; textbook, parity and finite-difference tests.
+- P0 `speedycharts-options`: Black-76 and Black-Scholes-Merton, IV solver (Newton + bisection fallback), analytic Greeks, forward from futures or put-call parity; textbook, parity and finite-difference tests.
 - P0 XY pane: numeric x scale (linear/log), crosshair, labels, horizontal/vertical lines; reuses the existing pipelines.
 - P0 Strategy plan model and editor: legs, lots, entry prices, IV source, valuation dates, IV shift.
 - P0 Payoff and valuation chart: expiry, T+0 and T+n curves; profit/loss shading; breakevens; max profit/loss; current price; ±1σ/±2σ bands; model probability of profit; every assumption labelled.
@@ -180,7 +180,7 @@ Design: [ARCHITECTURE.md section 17](ARCHITECTURE.md#17-option-strategy-valuatio
 
 Design: [ARCHITECTURE.md section 18](ARCHITECTURE.md#18-profiles-and-order-flow). Needs 1-minute history (M6 store) and drawing tools (M5) for fixed ranges. It needs no tick data, so it can move earlier.
 
-- P0 Profile engine in `fastchart-model`: price bins from tick size, volume and TPO quantities, session splitting from the exchange calendar.
+- P0 Profile engine in `speedycharts-model`: price bins from tick size, volume and TPO quantities, session splitting from the exchange calendar.
 - P0 Profile pyramid: cached session profiles, weekly/monthly roll-ups, visible-range profiles within the frame budget; live updates touch only the current session.
 - P0 Volume profiles: visible range, fixed range (a drawing anchored in time), session, composite (date range, last *n* days, merge/split by hand).
 - P0 Market Profile (TPO): lettered periods, initial balance, single prints, poor highs/lows, open/close marks; letters as atlas sprites, blocks when zoomed out.
@@ -218,7 +218,7 @@ Design: [ARCHITECTURE.md sections 18.3–18.4](ARCHITECTURE.md#183-order-flow-wh
   - sector treemap.
 - Alerts (price and indicator) evaluated in the feed hub (drawing alerts arrive in M8).
 - Plugin indicators as sandboxed WASM components.
-- Python bindings for `fastchart-ta` (PyO3).
+- Python bindings for `speedycharts-ta` (PyO3).
 - MCP server so AI assistants can open charts, add indicators, draw levels and take snapshots (view-only).
 - More adapters: Upstox, Dhan, Angel One, Alpaca, Polygon, Interactive Brokers.
 - Native host mode (wgpu window, no WebView) for a maximum-performance viewer.
@@ -233,4 +233,4 @@ Design: [ARCHITECTURE.md sections 18.3–18.4](ARCHITECTURE.md#183-order-flow-wh
 | WASM ↔ JS message overhead on high-rate input | Fixed-size binary messages; batch per frame; measure in M1 |
 | Text layer cost in dense layouts | Measure from M1; MSDF path ready as the next step |
 | Broker API terms and rate limits | Adapters respect documented limits; no credential automation; users bring their own keys |
-| Scope creep toward a trading platform | Trading stays out of fastchart; it lives in applications that embed it |
+| Scope creep toward a trading platform | Trading stays out of SpeedyCharts; it lives in applications that embed it |

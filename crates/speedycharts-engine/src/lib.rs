@@ -1,4 +1,4 @@
-//! fastchart engine.
+//! SpeedyCharts engine.
 //!
 //! The engine never talks to the browser or OS directly. A host (a Web Worker, the
 //! main thread, or a native window) owns the frame loop and the surface, feeds input
@@ -9,9 +9,9 @@
 //! at the pointer), reset (double-click), auto-fitted price scale, grid, crosshair,
 //! axis labels and a legend. Text is returned as [`Label`]s for the host's 2D layer.
 
-use fastchart_model::{Bars, PriceScale, TimeScale, format, scale, time::Date};
-use fastchart_render::{BarInstance, ChartFrame, Rect, ViewUniform};
-pub use fastchart_render::{RenderError, Renderer, RendererInfo};
+use speedycharts_model::{Bars, PriceScale, TimeScale, format, scale, time::Date};
+use speedycharts_render::{BarInstance, ChartFrame, Rect, ViewUniform};
+pub use speedycharts_render::{RenderError, Renderer, RendererInfo};
 
 /// Latest input as seen by the host. Positions are in CSS pixels relative to the canvas.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

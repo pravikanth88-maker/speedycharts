@@ -1,7 +1,7 @@
 {
-  "name": "@fastchart/chart",
+  "name": "@speedycharts/chart",
   "version": "0.0.1",
-  "description": "fastchart: GPU financial charts running off the main thread",
+  "description": "SpeedyCharts: GPU financial charts running off the main thread",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "private": true,

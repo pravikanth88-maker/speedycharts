@@ -15,12 +15,12 @@ ChartGPU shipped a worker mode and later removed it without a public reason. So 
 
 ## What M0 built
 
-- `fastchart-render`: a `wgpu` 31 renderer that draws a test scene (a triangle that follows the pointer and can spin). It reports backend, adapter and surface format, and records GPU device loss.
-- `fastchart-engine`: owns input state and decides per frame whether to draw. It draws only when something changed, or every frame in "continuous" mode for measuring.
-- `fastchart-wasm`: wasm-bindgen exports `createEngineOffscreen(OffscreenCanvas)` and `createEngineCanvas(HTMLCanvasElement)`. Backend `auto` probes for a WebGPU adapter *without* a surface first, because a canvas that has handed out a `webgpu` context can never give a `webgl2` one. On failure it creates the surface for WebGL2.
-- `@fastchart/chart`: both hosts in TypeScript, sharing one frame loop (`loop.ts`). The main thread writes pointer, buttons, size and DPR into a 48-byte `SharedArrayBuffer` control block, guarded by a seqlock. The host reads it once per frame. Without cross-origin isolation, input falls back to one coalesced message per frame.
-- `@fastchart/app`: a debug overlay. It shows backend, adapter, FPS, frame interval p50/p99, engine CPU time, dropped frames, input→frame latency, rendered/idle frame counts and a p99 history line. It also has a main-thread jank switch (200 ms block every second).
-- A bench page (`?bench=1`, or `FASTCHART_BENCH=1` for the desktop app). It runs all eight host × backend × jank cases with synthetic pointer input, and saves JSON to `bench/results/`.
+- `speedycharts-render`: a `wgpu` 31 renderer that draws a test scene (a triangle that follows the pointer and can spin). It reports backend, adapter and surface format, and records GPU device loss.
+- `speedycharts-engine`: owns input state and decides per frame whether to draw. It draws only when something changed, or every frame in "continuous" mode for measuring.
+- `speedycharts-wasm`: wasm-bindgen exports `createEngineOffscreen(OffscreenCanvas)` and `createEngineCanvas(HTMLCanvasElement)`. Backend `auto` probes for a WebGPU adapter *without* a surface first, because a canvas that has handed out a `webgpu` context can never give a `webgl2` one. On failure it creates the surface for WebGL2.
+- `@speedycharts/chart`: both hosts in TypeScript, sharing one frame loop (`loop.ts`). The main thread writes pointer, buttons, size and DPR into a 48-byte `SharedArrayBuffer` control block, guarded by a seqlock. The host reads it once per frame. Without cross-origin isolation, input falls back to one coalesced message per frame.
+- `@speedycharts/app`: a debug overlay. It shows backend, adapter, FPS, frame interval p50/p99, engine CPU time, dropped frames, input→frame latency, rendered/idle frame counts and a p99 history line. It also has a main-thread jank switch (200 ms block every second).
+- A bench page (`?bench=1`, or `SPEEDYCHARTS_BENCH=1` for the desktop app). It runs all eight host × backend × jank cases with synthetic pointer input, and saves JSON to `bench/results/`.
 
 ## Where the Host boundary sits
 
@@ -48,7 +48,7 @@ Checked in the Claude desktop app's Chromium-based browser pane, Windows 11, Int
 
 ## Open (to close before M0 is done)
 
-- [ ] Record bench numbers from the desktop window (`FASTCHART_BENCH=1`), with the window in front for the whole run. In particular: worker vs main thread frame-interval p99 and dropped frames **with main-thread jank on**. The worker should show no drops caused by the 200 ms main-thread blocks; the main thread will. If the worker shows no advantage, revisit this decision.
+- [ ] Record bench numbers from the desktop window (`SPEEDYCHARTS_BENCH=1`), with the window in front for the whole run. In particular: worker vs main thread frame-interval p99 and dropped frames **with main-thread jank on**. The worker should show no drops caused by the 200 ms main-thread blocks; the main thread will. If the worker shows no advantage, revisit this decision.
 - [ ] Resize and DPR changes (drag between monitors), GPU device loss (`chrome://gpucrash` or a driver reset), and two app windows open at once.
 - [ ] Run the same bench in Chrome and Edge (and on macOS/WebKit when available, where WebGPU-in-worker support differs).
 - [ ] The release WASM is ~3.8 MB before `wasm-opt`. Add `wasm-opt -Oz` and check size against the performance budget in ARCHITECTURE.md section 13.

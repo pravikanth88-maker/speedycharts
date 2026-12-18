@@ -1,4 +1,4 @@
-// Build the fastchart-wasm crate and generate JS bindings into packages/chart/src/wasm.
+// Build the speedycharts-wasm crate and generate JS bindings into packages/chart/src/wasm.
 // Usage: node scripts/build-wasm.mjs [--dev]
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
@@ -24,15 +24,15 @@ const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit"
 run("cargo", [
   "build",
   "-p",
-  "fastchart-wasm",
+  "speedycharts-wasm",
   "--target",
   "wasm32-unknown-unknown",
   "--profile",
   profile,
 ]);
 
-const wasm = join(root, "target", "wasm32-unknown-unknown", profileDir, "fastchart_wasm.wasm");
+const wasm = join(root, "target", "wasm32-unknown-unknown", profileDir, "speedycharts_wasm.wasm");
 const out = join(root, "packages", "chart", "src", "wasm");
 mkdirSync(out, { recursive: true });
 run(tool("wasm-bindgen"), ["--target", "web", "--out-dir", out, ...(dev ? ["--debug", "--keep-debug"] : []), wasm]);
-console.log(`fastchart-wasm (${profile}) -> ${out}`);
+console.log(`speedycharts-wasm (${profile}) -> ${out}`);

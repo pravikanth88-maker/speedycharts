@@ -1,6 +1,6 @@
 [package]
-name = "fastchart-desktop"
-description = "fastchart desktop shell (Tauri 2)"
+name = "speedycharts-desktop"
+description = "SpeedyCharts desktop shell (Tauri 2)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [lib]
-name = "fastchart_desktop_lib"
+name = "speedycharts_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

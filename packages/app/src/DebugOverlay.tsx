@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { FrameStats, HostKind, RendererInfo } from "@fastchart/chart";
+import type { FrameStats, HostKind, RendererInfo } from "@speedycharts/chart";
 
 interface Props {
   host: HostKind;

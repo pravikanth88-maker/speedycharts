@@ -58,15 +58,15 @@ Known community issues from general experience (not from the sources above): **r
 7. **Third-party benchmark:** SciChart's JavaScript Chart Performance Suite, which ChartGPU tuned against, gives a recognised yardstick.
 
 ### Contribute to them instead?
-No. Mochart's license is not open source and the project has no community. ChartGPU is a general-purpose TypeScript chart library on the main thread, without the trading features (indicators, drawings, panes, session axis, data feeds) that make up most of fastchart's work. Its MIT code and benchmark harness are good references.
+No. Mochart's license is not open source and the project has no community. ChartGPU is a general-purpose TypeScript chart library on the main thread, without the trading features (indicators, drawings, panes, session axis, data feeds) that make up most of SpeedyCharts's work. Its MIT code and benchmark harness are good references.
 
-## 3. Where fastchart can be better (beyond speed)
+## 3. Where SpeedyCharts can be better (beyond speed)
 
 | # | Differentiator | Answers which problem | Where in the roadmap |
 |---|---|---|---|
 | 1 | **No limits.** Unlimited charts, indicators, drawings, alerts, layouts, replay. Local, free, open source | Paywalled limits | Architecture already; never add caps |
 | 2 | **Data you can trust and see.** Every chart shows its data state: live / delayed / stale / replay, last tick age, source. Gaps, bad ticks and unadjusted corporate actions are marked on the chart | Unnoticed delays, silent bad data | M3 (feed status), M6 (data health overlay) |
-| 3 | **No repainting, guaranteed.** Indicators mark values on the forming bar as provisional; confirmed values never change. Same indicator code powers backtests (in apps that embed fastchart) | Repainting indicators, backtests that lie | M4 |
+| 3 | **No repainting, guaranteed.** Indicators mark values on the forming bar as provisional; confirmed values never change. Same indicator code powers backtests (in apps that embed SpeedyCharts) | Repainting indicators, backtests that lie | M4 |
 | 4 | **Drawing tools built in**, not plugins: full set, synced across timeframes, layouts and windows, stored locally, exportable | Missing drawings, plugin breakage, drawing caps | M5 |
 | 5 | **Market-aware time axis.** Exchange sessions and holidays (including special sessions such as Muhurat trading), session breaks, adjusted/unadjusted toggle, futures roll markers on continuous contracts | Wrong gaps, misleading adjusted data | M2 (axis), M6 (adjustments, rolls) |
 | 6 | **Own your data.** Everything in open formats (Parquet, SQLite); export bars, drawings and layouts any time; no account needed | Lock-in | M3, M6 |

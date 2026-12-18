@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    fastchart_desktop_lib::run()
+    speedycharts_desktop_lib::run()
 }

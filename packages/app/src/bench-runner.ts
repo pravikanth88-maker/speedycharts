@@ -2,7 +2,7 @@
 // spinning scene and synthetic pointer input, and aggregates the host's frame stats.
 // Open the app with ?bench=1. Results are shown on screen and, under the dev server,
 // saved to bench/results/ (see vite.config.ts).
-import { createChart, type Backend, type FrameStats, type HostKind, type RendererInfo } from "@fastchart/chart";
+import { createChart, type Backend, type FrameStats, type HostKind, type RendererInfo } from "@speedycharts/chart";
 
 export interface BenchCase {
   host: HostKind;

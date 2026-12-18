@@ -1,6 +1,6 @@
 [package]
-name = "fastchart-wasm"
-description = "wasm-bindgen surface of the fastchart engine, used from a Web Worker or the main thread"
+name = "speedycharts-wasm"
+description = "wasm-bindgen surface of the SpeedyCharts engine, used from a Web Worker or the main thread"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,9 +12,9 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-fastchart-engine.workspace = true
-fastchart-model.workspace = true
-fastchart-render.workspace = true
+speedycharts-engine.workspace = true
+speedycharts-model.workspace = true
+speedycharts-render.workspace = true
 wgpu.workspace = true
 log.workspace = true
 

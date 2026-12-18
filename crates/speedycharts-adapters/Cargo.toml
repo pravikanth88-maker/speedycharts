@@ -1,5 +1,5 @@
 [package]
-name = "fastchart-feed"
+name = "speedycharts-adapters"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

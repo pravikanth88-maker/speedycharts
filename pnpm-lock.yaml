@@ -193,7 +193,7 @@ importers:
 
   packages/app:
     dependencies:
-      '@fastchart/chart':
+      '@speedycharts/chart':
         specifier: workspace:*
         version: link:../chart
       react:

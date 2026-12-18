@@ -8,13 +8,13 @@ version = "0.0.1"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/pravikanth88-maker/fastchart"
+repository = "https://github.com/pravikanth88-maker/speedycharts"
 
 [workspace.dependencies]
-fastchart-model = { path = "crates/fastchart-model" }
-fastchart-ta = { path = "crates/fastchart-ta" }
-fastchart-render = { path = "crates/fastchart-render" }
-fastchart-engine = { path = "crates/fastchart-engine" }
+speedycharts-model = { path = "crates/speedycharts-model" }
+speedycharts-ta = { path = "crates/speedycharts-ta" }
+speedycharts-render = { path = "crates/speedycharts-render" }
+speedycharts-engine = { path = "crates/speedycharts-engine" }
 wgpu = { version = "31", features = ["webgl"] }
 bytemuck = { version = "1", features = ["derive"] }
 log = "0.4"

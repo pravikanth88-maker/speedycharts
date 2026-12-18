@@ -5,7 +5,7 @@
 // { symbol, exchange, interval, source, time[], open[], high[], low[], close[], volume[] },
 // with time in seconds since the Unix epoch (UTC). Without files, the app shows a
 // synthetic series.
-import type { BarData } from "@fastchart/chart";
+import type { BarData } from "@speedycharts/chart";
 
 export interface DataEntry {
   symbol: string;

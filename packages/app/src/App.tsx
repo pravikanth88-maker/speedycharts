@@ -7,7 +7,7 @@ import {
   type FrameStats,
   type HostKind,
   type RendererInfo,
-} from "@fastchart/chart";
+} from "@speedycharts/chart";
 import { DebugOverlay } from "./DebugOverlay";
 import { listLocalData, loadLocalBars, type DataEntry } from "./data";
 
@@ -118,7 +118,7 @@ export function App() {
   return (
     <div className="app">
       <header className="toolbar">
-        <strong>fastchart</strong>
+        <strong>SpeedyCharts</strong>
         <label>
           Symbol
           <select value={symbol} onChange={(e) => setSymbol(e.target.value)}>

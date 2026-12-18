@@ -1,5 +1,5 @@
 {
-  "name": "@fastchart/app",
+  "name": "@speedycharts/app",
   "version": "0.0.1",
   "private": true,
   "license": "MIT OR Apache-2.0",
@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit -p . && tsc -p tsconfig.node.json"
   },
   "dependencies": {
-    "@fastchart/chart": "workspace:*",
+    "@speedycharts/chart": "workspace:*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

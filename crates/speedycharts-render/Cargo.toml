@@ -1,6 +1,6 @@
 [package]
-name = "fastchart-render"
-description = "wgpu rendering for fastchart: pipelines, WGSL shaders, frame structure"
+name = "speedycharts-render"
+description = "wgpu rendering for SpeedyCharts: pipelines, WGSL shaders, frame structure"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

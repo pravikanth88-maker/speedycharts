@@ -1,10 +1,10 @@
-# fastchart architecture
+# SpeedyCharts architecture
 
 Status: design, pre-code (v0.1, December 2026). Everything here is a plan; sections will be updated as code proves or disproves it.
 
 ## 1. Goals
 
-fastchart is a financial charting engine and desktop app, built to be:
+SpeedyCharts is a financial charting engine and desktop app, built to be:
 
 1. **Fast:** pan and zoom over millions of bars at the display's refresh rate, with live ticks, on mid-range hardware.
 2. **Smooth:** no dropped frames caused by UI work, garbage collection, data loading or indicator math.
@@ -15,7 +15,7 @@ fastchart is a financial charting engine and desktop app, built to be:
 
 ### Non-goals (for now)
 
-- Order entry and trading. fastchart displays data; trading belongs to applications that embed it.
+- Order entry and trading. SpeedyCharts displays data; trading belongs to applications that embed it.
 - A scripting language like Pine. Indicators are Rust (built-in) at first; a plugin story comes later (see roadmap).
 - Mobile apps.
 - A hosted cloud service run by the project. Sharing works through files and hosting the user controls (section 10).
@@ -49,7 +49,7 @@ See [RESEARCH.md](RESEARCH.md) for the user problems and competing projects behi
 │  CHART WORKER  ── Rust → WASM (wasm-bindgen) + OffscreenCanvas                                       │
 │    engine: layout of panes · scales · input → camera · crosshair · drawings · hit-test · replay       │
 │    renderer: wgpu on WebGPU (WebGL2 fallback) · 2D text layer                                        │
-│    series store: chunked SoA columns + LOD pyramid · incremental indicators (fastchart-ta)           │
+│    series store: chunked SoA columns + LOD pyramid · incremental indicators (speedycharts-ta)           │
 │         ▲ binary batches (ArrayBuffer transfer / SharedArrayBuffer ring)                              │
 ├─────────┼────────────────────────────────────────────────────────────────────────────────────────────┤
 │  NATIVE SIDE  ── Rust (Tauri core, tokio)                                                            │
@@ -99,25 +99,25 @@ Pointer position, buttons, wheel delta, modifier keys and canvas size/DPR are wr
 ## 4. Repository layout
 
 ```
-fastchart/
+speedycharts/
   crates/
-    fastchart-model/    time & price math, scales, series store, chunking, LOD pyramid  (no GPU, no I/O)
-    fastchart-ta/       technical indicators: batch + incremental, same code             (no GPU, no I/O)
-    fastchart-options/  option pricing (Black-76, BSM), implied vol, Greeks, strategy plans  (no GPU, no I/O)
-    fastchart-render/   wgpu pipelines, WGSL shaders, text layer, frame graph
-    fastchart-engine/   panes, layouts, input, camera, crosshair, drawings, hit-test, replay, sync
-    fastchart-wasm/     wasm-bindgen API for the worker; message protocol
-    fastchart-feed/     source adapter trait, normaliser, bar aggregation, subscriptions (native)
-    fastchart-store/    DuckDB bar store (Parquet files), SQLite app store (native)
-    fastchart-adapters/ one module per source: csv, parquet, binance, kite, nse-bhavcopy, mcx-bhavcopy, …
+    speedycharts-model/    time & price math, scales, series store, chunking, LOD pyramid  (no GPU, no I/O)
+    speedycharts-ta/       technical indicators: batch + incremental, same code             (no GPU, no I/O)
+    speedycharts-options/  option pricing (Black-76, BSM), implied vol, Greeks, strategy plans  (no GPU, no I/O)
+    speedycharts-render/   wgpu pipelines, WGSL shaders, text layer, frame graph
+    speedycharts-engine/   panes, layouts, input, camera, crosshair, drawings, hit-test, replay, sync
+    speedycharts-wasm/     wasm-bindgen API for the worker; message protocol
+    speedycharts-feed/     source adapter trait, normaliser, bar aggregation, subscriptions (native)
+    speedycharts-store/    DuckDB bar store (Parquet files), SQLite app store (native)
+    speedycharts-adapters/ one module per source: csv, parquet, binance, kite, nse-bhavcopy, mcx-bhavcopy, …
   apps/
     desktop/            Tauri 2 app (Rust side wires feed + store; web side is packages/app)
     feedd/              standalone feed hub process for the browser build
   packages/
     protocol/           TypeScript types + codecs for worker and feed messages (generated from Rust)
-    chart/              @fastchart/chart: framework-free TS wrapper that owns the worker
-    react/              @fastchart/react: React bindings (<Chart/>, <ChartLayout/>, hooks)
-    widgets/            @fastchart/widgets: Web Components (fc-chart, fc-ticker-tape, fc-mini-chart, …)
+    chart/              @speedycharts/chart: framework-free TS wrapper that owns the worker
+    react/              @speedycharts/react: React bindings (<Chart/>, <ChartLayout/>, hooks)
+    widgets/            @speedycharts/widgets: Web Components (fc-chart, fc-ticker-tape, fc-mini-chart, …)
     app/                the desktop/web app UI (React)
   bench/                benchmark harness, datasets, baseline comparisons
   examples/             minimal embeds (vanilla TS, React)
@@ -179,7 +179,7 @@ f32 has a 24-bit mantissa (about 7 decimal digits). Two traps and their fixes:
 
 ### 5.6 Derived bars: charts that are not built on time
 
-Renko, range, tick, volume, Kagi, three-line break and point & figure all fit the bar-index model: each brick, column or line is one index. They are produced by a **bar builder** in `fastchart-model`:
+Renko, range, tick, volume, Kagi, three-line break and point & figure all fit the bar-index model: each brick, column or line is one index. They are produced by a **bar builder** in `speedycharts-model`:
 
 ```rust
 pub trait BarBuilder {
@@ -232,7 +232,7 @@ Hairlines are pixel-snapped in the vertex shader using the device pixel ratio, s
 
 ### 6.5 Chart type catalogue
 
-Lists of "40+ chart types" mix four different things: chart renderers, indicators (Bollinger, Keltner, Donchian), drawing tools (Gann fan, pitchfork, Fibonacci, Elliott labels) and analytics views (equity curve, efficient frontier). fastchart treats them separately. Indicators live in `fastchart-ta` (section 8), drawing tools in analyses (section 9), and only real renderers are chart types. What a chart type costs to build depends on two questions: **what is on the x axis**, and **what data it needs**.
+Lists of "40+ chart types" mix four different things: chart renderers, indicators (Bollinger, Keltner, Donchian), drawing tools (Gann fan, pitchfork, Fibonacci, Elliott labels) and analytics views (equity curve, efficient frontier). SpeedyCharts treats them separately. Indicators live in `speedycharts-ta` (section 8), drawing tools in analyses (section 9), and only real renderers are chart types. What a chart type costs to build depends on two questions: **what is on the x axis**, and **what data it needs**.
 
 | Family | Chart types | x axis | Data needed | Engine work |
 |---|---|---|---|---|
@@ -264,7 +264,7 @@ Notes that keep this honest:
 - **Hit-testing:** drawings are indexed in an R-tree (`rstar`) in chart space; series hit-tests use the bar index directly. Results drive hover highlights and selection.
 - **Events to the UI:** selection changes, drawing created/edited, viewport changed, legend values under the crosshair. Throttled to ≤ 30 Hz and coalesced, so React never sees per-frame traffic.
 
-## 8. Indicators (`fastchart-ta`)
+## 8. Indicators (`speedycharts-ta`)
 
 Each indicator implements one trait used in two modes:
 
@@ -285,7 +285,7 @@ pub trait Indicator {
 
 v1 set: SMA, EMA, WMA, RSI, MACD, ATR, Bollinger Bands, Donchian, Keltner, VWAP (session), Supertrend, Stochastic, ADX, OBV, volume MA.
 
-This crate has no GPU or I/O dependencies on purpose: applications that embed fastchart (for example a backtesting engine) can reuse the identical indicator code.
+This crate has no GPU or I/O dependencies on purpose: applications that embed SpeedyCharts (for example a backtesting engine) can reuse the identical indicator code.
 
 ## 9. Analyses: annotations that last
 
@@ -370,7 +370,7 @@ The same story can be:
 
 Export renders frames off-screen with the same engine (exact same look), then encodes:
 - MP4/WebM via the browser's **WebCodecs** `VideoEncoder` (hardware-accelerated in WebView2/Chromium) and an MIT-licensed muxer;
-- GIF via the `gif` crate with `color_quant` (both permissive licences). AGPL/GPL encoders (e.g. gifski, libimagequant) are avoided to keep fastchart MIT/Apache-2.0.
+- GIF via the `gif` crate with `color_quant` (both permissive licences). AGPL/GPL encoders (e.g. gifski, libimagequant) are avoided to keep SpeedyCharts MIT/Apache-2.0.
 
 A month of daily candles is about 22 steps; with holds that is a 10–15 second clip, typically well under 2 MB as MP4.
 
@@ -388,14 +388,14 @@ A **share package** contains exactly what the view needs and nothing else:
 Delivery options, from simplest to most controlled:
 
 1. **Single HTML file.** Everything (viewer + data) in one self-contained file. Send it by email or chat; it opens offline in any modern browser (WebGPU or WebGL2). No server, no account.
-2. **Static link.** `fastchart publish` writes a static folder you upload to any static host you control (GitHub Pages, Cloudflare R2/Pages, S3). Optional **end-to-end encryption**: the package is encrypted and the key travels only in the URL fragment (`…/s/abc#key=…`), which browsers never send to the server, so the host stores data it cannot read.
+2. **Static link.** `speedycharts publish` writes a static folder you upload to any static host you control (GitHub Pages, Cloudflare R2/Pages, S3). Optional **end-to-end encryption**: the package is encrypted and the key travels only in the URL fragment (`…/s/abc#key=…`), which browsers never send to the server, so the host stores data it cannot read.
 3. **Self-hosted share server** (optional, later, `apps/share-server`): viewer sign-in, expiry, revocation, view counts, per-viewer watermark, and data served per viewport instead of as one package.
 
-fastchart the project runs **no hosted service**; links always live on infrastructure the sharer controls.
+SpeedyCharts the project runs **no hosted service**; links always live on infrastructure the sharer controls.
 
 ### 10.3 "Can explore but can't download": what is actually possible
 
-Anything a browser displays can, with effort, be extracted (developer tools, screen capture). Power BI's "no export" works the same way: it removes export features and limits what is sent; it does not make visible data secret. fastchart is honest about this and offers **deterrence**, not false guarantees:
+Anything a browser displays can, with effort, be extracted (developer tools, screen capture). Power BI's "no export" works the same way: it removes export features and limits what is sent; it does not make visible data secret. SpeedyCharts is honest about this and offers **deterrence**, not false guarantees:
 
 - no export or copy features in the viewer; data shipped as compressed binary columns, never CSV/JSON;
 - only the shared instruments, timeframe and range are included (a weekly share contains weekly bars, not the daily history behind them);
@@ -456,14 +456,14 @@ Both default engines are embedded libraries (no server, nothing to install), whi
 | Backend | Status | When to use |
 |---|---|---|
 | DuckDB + SQLite (embedded) | Default | Zero setup: the app works out of the box with no database server to install. Right for most users |
-| **ClickHouse** (`fastchart-store-clickhouse`) | Optional backend, planned for M6 | You already run ClickHouse, keep large histories (years of 1-minute or tick data), or share data with an analytics stack. Bars via `RowBinary`/`ArrowStream`; app state as versioned rows in `ReplacingMergeTree` tables |
+| **ClickHouse** (`speedycharts-store-clickhouse`) | Optional backend, planned for M6 | You already run ClickHouse, keep large histories (years of 1-minute or tick data), or share data with an analytics stack. Bars via `RowBinary`/`ArrowStream`; app state as versioned rows in `ReplacingMergeTree` tables |
 | Custom | Via the traits | Embedding applications bring their own store |
 
 The default stays embedded on purpose: a public desktop charting app should not require users to install and run a database server.
 
 ## 12. Public API (embedding)
 
-### TypeScript (`@fastchart/chart`)
+### TypeScript (`@speedycharts/chart`)
 
 ```ts
 const chart = await createChart(canvasHost, { theme: "dark", backend: "auto" });
@@ -475,7 +475,7 @@ chart.on("crosshair", (e) => …);   // throttled
 chart.setVisibleRange({ from, to });
 ```
 
-`@fastchart/react` wraps this as `<Chart/>`, `<ChartLayout/>`, and hooks. The React layer only passes commands and receives throttled events.
+`@speedycharts/react` wraps this as `<Chart/>`, `<ChartLayout/>`, and hooks. The React layer only passes commands and receives throttled events.
 
 Data comes from the embedder through a provider interface, so any backend works:
 
@@ -490,12 +490,12 @@ interface DataProvider {
 
 Analyses (section 9) load and save through `chart.analyses.import(json)` / `export()`, so websites can show an analyst's published drawings on a live chart.
 
-### Web widgets (`@fastchart/widgets`)
+### Web widgets (`@speedycharts/widgets`)
 
 Drop-in widgets for any website, in the spirit of lightweight-charts plus TradingView-style widgets, as **Web Components** (framework-free, Shadow DOM for style isolation):
 
 ```html
-<script type="module" src="https://cdn.jsdelivr.net/npm/@fastchart/widgets/dist/widgets.js"></script>
+<script type="module" src="https://cdn.jsdelivr.net/npm/@speedycharts/widgets/dist/widgets.js"></script>
 
 <fc-chart symbol="NSE:RELIANCE" interval="1D" data-src="https://example.com/api" theme="dark"></fc-chart>
 <fc-ticker-tape symbols="NSE:NIFTY,NSE:BANKNIFTY,MCX:GOLD" data-src="https://example.com/api"></fc-ticker-tape>
@@ -509,11 +509,11 @@ Drop-in widgets for any website, in the spirit of lightweight-charts plus Tradin
 | `fc-mini-chart` (sparkline/area with change %) | Canvas 2D | ≤ 25 KB |
 | `fc-overview` (symbol card: price, change, mini chart, key stats) | DOM + Canvas 2D | ≤ 30 KB |
 | `fc-market-table` / `fc-heatmap` (sector/index constituents) | DOM / Canvas 2D | ≤ 40 KB |
-| `fc-chart` (full interactive chart, indicators, drawings, analyses) | The fastchart engine (WASM, WebGPU/WebGL2), loaded lazily | Engine budget set in M1 and enforced in CI |
+| `fc-chart` (full interactive chart, indicators, drawings, analyses) | The SpeedyCharts engine (WASM, WebGPU/WebGL2), loaded lazily | Engine budget set in M1 and enforced in CI |
 
 Light widgets never load the WASM engine; only `fc-chart` does, and only when it scrolls into view.
 
-**Data and licensing (the important difference from TradingView widgets):** TradingView's widgets ship with data TradingView licenses from exchanges. fastchart does not run a data service and cannot redistribute exchange data (real-time NSE/BSE/MCX redistribution needs an exchange licence). Widgets therefore get data from:
+**Data and licensing (the important difference from TradingView widgets):** TradingView's widgets ship with data TradingView licenses from exchanges. SpeedyCharts does not run a data service and cannot redistribute exchange data (real-time NSE/BSE/MCX redistribution needs an exchange licence). Widgets therefore get data from:
 - the embedder's own API, via `data-src` (a documented REST + WebSocket convention) or a JavaScript `DataProvider`;
 - built-in providers for public sources whose terms allow display (for example crypto exchanges' public market data), clearly labelled.
 Every widget shows its data source and state (live / delayed / end-of-day), in line with principle 9.
@@ -553,10 +553,10 @@ Baselines: the same scenarios run with lightweight-charts (Canvas 2D) and ChartG
 
 - **Heatmaps / order-book depth:** a texture-based pipeline sharing the same camera and scales.
 - **Footprint / volume profile:** now designed in section 18.
-- **Native host mode:** `fastchart-render` drawing into a native window via wgpu.
+- **Native host mode:** `speedycharts-render` drawing into a native window via wgpu.
 - **Plugin indicators:** WASM components (wasmtime/jco) with the same `Indicator` interface, sandboxed.
-- **Python bindings** for `fastchart-ta` via PyO3.
-- **MCP server** (`apps/mcp`): lets an AI assistant drive the chart app through the Model Context Protocol. Tools such as `open_chart(symbol, interval)`, `add_indicator`, `draw_level` / `draw_trendline`, `set_visible_range`, `get_visible_bars` (downsampled summary), `snapshot` (PNG), `list_drawings`. Local stdio transport only, view-only (fastchart has no trading). Useful for "show me RELIANCE daily with 50/200 EMA and mark last year's high", and for automated visual testing of the engine.
+- **Python bindings** for `speedycharts-ta` via PyO3.
+- **MCP server** (`apps/mcp`): lets an AI assistant drive the chart app through the Model Context Protocol. Tools such as `open_chart(symbol, interval)`, `add_indicator`, `draw_level` / `draw_trendline`, `set_visible_range`, `get_visible_bars` (downsampled summary), `snapshot` (PNG), `list_drawings`. Local stdio transport only, view-only (SpeedyCharts has no trading). Useful for "show me RELIANCE daily with 50/200 EMA and mark last year's high", and for automated visual testing of the engine.
 
 ## 15. Testing strategy
 
@@ -576,7 +576,7 @@ Baselines: the same scenarios run with lightweight-charts (Canvas 2D) and ChartG
 
 ## 17. Option strategy valuation
 
-The aim: you describe an option strategy (a plan), and fastchart shows what it is worth across prices and dates, before you trade it and while you hold it. Then, after expiry, a replay shows what actually happened to it.
+The aim: you describe an option strategy (a plan), and SpeedyCharts shows what it is worth across prices and dates, before you trade it and while you hold it. Then, after expiry, a replay shows what actually happened to it.
 
 ### 17.1 The plan
 
@@ -619,9 +619,9 @@ These use the same XY and grid panes and the same chain data:
 - IV rank and IV percentile over time, against realised volatility.
 - Gamma exposure (GEX) by strike. It needs an assumption about who holds which side of the open interest, so the assumption is shown on the chart.
 
-### 17.4 Pricing (`fastchart-options`)
+### 17.4 Pricing (`speedycharts-options`)
 
-A crate with no GPU or I/O dependencies (like `fastchart-ta`), so it compiles for WASM, native and, later, Python.
+A crate with no GPU or I/O dependencies (like `speedycharts-ta`), so it compiles for WASM, native and, later, Python.
 
 - **Models:** Black-76 on the forward/futures price (the default; it avoids estimating dividends) and Black-Scholes-Merton with a continuous yield. NSE index and stock options are European-style, so this covers Indian markets. American-style pricing (Bjerksund-Stensland) is later, for markets that need it.
 - **Forward:** taken from the same-expiry future, or implied from put-call parity at the strikes nearest the money.
@@ -638,7 +638,7 @@ Option chains come through an optional `DataProvider` capability:
 getOptionChain?(underlying: string, expiry?: string): Promise<OptionChain>;   // strikes, bid/ask/last, volume, OI, optional IV
 ```
 
-fastchart computes IV and Greeks itself when the source gives only prices. Lot sizes, contract specs, costs and margin are market-specific and come from the embedding app. For Indian markets, the analytics suite supplies chains (live from Kite, history from NSE F&O bhavcopy), lot sizes, the Indian cost model, and the margin for a plan from Kite Connect's basket margin endpoint.
+SpeedyCharts computes IV and Greeks itself when the source gives only prices. Lot sizes, contract specs, costs and margin are market-specific and come from the embedding app. For Indian markets, the analytics suite supplies chains (live from Kite, history from NSE F&O bhavcopy), lot sizes, the Indian cost model, and the margin for a plan from Kite Connect's basket margin endpoint.
 
 ## 18. Profiles and order flow
 

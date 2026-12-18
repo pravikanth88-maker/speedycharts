@@ -3,7 +3,7 @@
 import { ControlBlockReader, type InputSnapshot } from "./control-block";
 import { runLoop, type InputSource, type LoopHandle } from "./loop";
 import type { DataCommand, FromWorker, RendererInfo, ToWorker } from "./protocol";
-import init, { createEngineOffscreen } from "./wasm/fastchart_wasm.js";
+import init, { createEngineOffscreen } from "./wasm/speedycharts_wasm.js";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const post = (m: FromWorker) => scope.postMessage(m);

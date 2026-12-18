@@ -9,7 +9,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 /** Dev-only endpoint the ?bench=1 page posts its results to; writes bench/results/*.json. */
 function benchResults(): Plugin {
   return {
-    name: "fastchart-bench-results",
+    name: "speedycharts-bench-results",
     apply: "serve",
     configureServer(server) {
       server.middlewares.use("/__bench", (req, res) => {
@@ -53,7 +53,7 @@ const isolation = {
 function localData(): Plugin {
   const dir = join(repoRoot, "data", "bars");
   return {
-    name: "fastchart-local-data",
+    name: "speedycharts-local-data",
     apply: "serve",
     configureServer(server) {
       server.middlewares.use("/__data/bars", (req, res) => {
@@ -82,7 +82,7 @@ export default defineConfig({
   server: { port: 5173, strictPort: true, headers: isolation },
   preview: { port: 4173, strictPort: true, headers: isolation },
   worker: { format: "es" },
-  optimizeDeps: { exclude: ["@fastchart/chart"] },
+  optimizeDeps: { exclude: ["@speedycharts/chart"] },
   build: { target: "es2022" },
   // Tauri expects a fixed port in dev and serves the built files from dist/.
   clearScreen: false,

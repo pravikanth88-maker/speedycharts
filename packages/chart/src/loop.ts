@@ -4,7 +4,7 @@
 import { absNow, type InputSnapshot } from "./control-block";
 import type { DataCommand } from "./protocol";
 import { StatsCollector, type FrameStats } from "./stats";
-import type { ChartEngine } from "./wasm/fastchart_wasm.js";
+import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
 
 export interface InputSource {
   read(): InputSnapshot;
@@ -117,7 +117,7 @@ export function runLoop(
       if (rendered && ctx) drawLabels(ctx, text, engine.labels() as unknown[], dpr);
     } catch (e) {
       // Device loss and surface errors surface here; keep the loop alive to report them.
-      console.warn("fastchart frame failed:", e);
+      console.warn("SpeedyCharts frame failed:", e);
     }
     const cpu = performance.now() - t0;
 

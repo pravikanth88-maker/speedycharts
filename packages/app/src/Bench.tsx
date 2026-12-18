@@ -31,7 +31,7 @@ export function Bench() {
         setResults([...report.results]);
       }
       setCurrent("done");
-      document.title = "fastchart bench: done";
+      document.title = "SpeedyCharts bench: done";
       setSaved((await saveReport(report)) ?? "not saved (no dev server)");
     })();
   }, []);
@@ -39,7 +39,7 @@ export function Bench() {
   return (
     <div className="app">
       <header className="toolbar">
-        <strong>fastchart bench</strong>
+        <strong>SpeedyCharts bench</strong>
         <span className="muted">Keep this window visible and in front until it finishes (~90 s).</span>
         <span id="bench-status">{current}</span>
         {saved && <span className="muted">Saved: {saved}</span>}
