@@ -1,0 +1,48 @@
+# fastchart
+
+A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rendering, React for the UI, and pluggable market data sources.
+
+> **Status: design stage.** No usable code yet. The architecture and roadmap are open for feedback.
+
+## Why
+
+Most web charting libraries redraw every visible candle on the CPU each frame. fastchart moves the work to the GPU and off the UI thread:
+
+- **Rust engine compiled to WebAssembly, running in a Web Worker**, so UI work can never drop a chart frame.
+- **WebGPU instanced rendering** (WebGL2 fallback): bar data is uploaded once, and panning/zooming only moves the camera.
+- **Level-of-detail pyramid**, so zooming out over millions of bars stays smooth and still shows true highs and lows.
+- **One indicator library** used for both full history and live ticks, tested to give identical results.
+- **Any data source** through one adapter interface: CSV/Parquet, Binance, Zerodha Kite Connect, NSE/MCX exchange files, and more.
+- **Embeddable:** use the engine from TypeScript, React or Rust in your own application.
+
+## Targets
+
+| Metric | Target |
+|---|---|
+| Pan/zoom over 1M bars | p99 frame time < 4 ms |
+| 8 charts × 3 panes with live ticks | p99 frame time < 8 ms |
+| Open 1M bars from disk to first frame | < 150 ms |
+| Live tick ingest | ≥ 200k ticks/s, no dropped frames |
+
+These are goals, not measurements. Benchmarks will be published in `bench/RESULTS.md` as milestones land.
+
+## Docs
+
+- [Architecture](docs/ARCHITECTURE.md): how it works and why.
+- [Roadmap](docs/ROADMAP.md): milestones with acceptance criteria.
+- [Contributing](CONTRIBUTING.md)
+
+## Tech
+
+Rust · wgpu (WebGPU / WebGL2) · WebAssembly · TypeScript · React · Tauri 2 · Apache Arrow / Parquet · SQLite
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
