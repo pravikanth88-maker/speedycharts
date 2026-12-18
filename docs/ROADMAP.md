@@ -155,10 +155,39 @@ Builds on M8's revisions and M6's bar replay. See Architecture section 10.
 
 ---
 
+## M10: Option strategy valuation (release 0.4)
+
+Design: [ARCHITECTURE.md section 17](ARCHITECTURE.md#17-option-strategy-valuation). The payoff chart itself needs only M1–M2 and the XY pane, so this milestone can move earlier. Plans as tracked, versioned analysis objects need M8.
+
+- P0 `fastchart-options`: Black-76 and Black-Scholes-Merton, IV solver (Newton + bisection fallback), analytic Greeks, forward from futures or put-call parity; textbook, parity and finite-difference tests.
+- P0 XY pane: numeric x scale (linear/log), crosshair, labels, horizontal/vertical lines; reuses the existing pipelines.
+- P0 Strategy plan model and editor: legs, lots, entry prices, IV source, valuation dates, IV shift.
+- P0 Payoff and valuation chart: expiry, T+0 and T+n curves; profit/loss shading; breakevens; max profit/loss; current price; ±1σ/±2σ bands; model probability of profit; every assumption labelled.
+- P0 Templates picked by rule (ATM offset, premium, delta): straddle, strangle, iron condor, iron fly, butterfly, vertical spreads, ratio spreads, calendar, covered call, protective put, collar.
+- P0 `getOptionChain` provider capability; IV and Greeks computed when the source gives only prices.
+- P1 Greeks panes sharing the payoff x axis; P&L by price × date grid; compare plans.
+- P1 Plan on the price chart: the P&L grid, breakevens and expected-move cone to the right of the last candle.
+- P1 Plans as analysis objects (anchored, versioned, tracked breakevens and max loss) and plan replay after expiry.
+- P1 Option chain charts: IV smile and term structure, OI and change in OI by strike, PCR, max pain, IV rank/percentile.
+- P2 IV surface (grid), GEX by strike (assumption shown), American-style pricing.
+
+**Done when:** a 4-leg plan recomputes payoff, Greeks and the price × date grid within one frame while dragging a strike or the IV slider, and the pricing tests agree with reference values to 1e-8.
+
+---
+
 ## After 0.1 (unordered backlog)
 
 - MSDF text rendering in WebGPU.
 - Volume profile (visible range, session), footprint charts from ticks.
+- More chart types (catalogue in ARCHITECTURE.md section 6.5):
+  - derived bars through `BarBuilder`: range, tick, volume, Kagi, three-line break, point & figure;
+  - equivolume and volume-width candles;
+  - Market Profile / TPO;
+  - comparison charts (ratio, spread, relative strength, % change, rolling correlation and beta);
+  - statistical XY charts (histogram, scatter, QQ, box and violin);
+  - correlation and seasonality heatmaps;
+  - sector treemap.
+- Order-flow charts (delta bars, imbalance bars, cumulative delta) from recorded, classified trades.
 - Order-book heatmap pipeline.
 - Alerts (price and indicator) evaluated in the feed hub (drawing alerts arrive in M8).
 - Plugin indicators as sandboxed WASM components.

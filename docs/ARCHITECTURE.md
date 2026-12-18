@@ -11,6 +11,7 @@ fastchart is a financial charting engine and desktop app, built to be:
 3. **Friendly:** a modern UI (layouts, drawing tools, indicators, watchlists, command palette) that is pleasant for daily use.
 4. **Multi-source:** any market data source plugs in through one adapter interface (broker APIs, exchange files, crypto exchanges, CSV/Parquet).
 5. **Embeddable:** the engine is a library first. The desktop app is one consumer; other applications (for example a backtesting or analytics suite) embed the same engine.
+6. **Beyond candles:** the chart types traders use (derived bars, profiles, comparisons, statistics), and option strategy valuation: payoff, Greeks and P&L across price and time (sections 6.5 and 17).
 
 ### Non-goals (for now)
 
@@ -102,6 +103,7 @@ fastchart/
   crates/
     fastchart-model/    time & price math, scales, series store, chunking, LOD pyramid  (no GPU, no I/O)
     fastchart-ta/       technical indicators: batch + incremental, same code             (no GPU, no I/O)
+    fastchart-options/  option pricing (Black-76, BSM), implied vol, Greeks, strategy plans  (no GPU, no I/O)
     fastchart-render/   wgpu pipelines, WGSL shaders, text layer, frame graph
     fastchart-engine/   panes, layouts, input, camera, crosshair, drawings, hit-test, replay, sync
     fastchart-wasm/     wasm-bindgen API for the worker; message protocol
@@ -122,7 +124,7 @@ fastchart/
   docs/
 ```
 
-Dependency rule: `model` and `ta` depend on nothing GPU- or I/O-related, so they compile anywhere (WASM, native, Python bindings later). `render` depends on `model`; `engine` on `model`, `render`, `ta`; `wasm` on `engine`. Native-only crates (`feed`, `store`, `adapters`) never enter the WASM build.
+Dependency rule: `model`, `ta` and `options` depend on nothing GPU- or I/O-related, so they compile anywhere (WASM, native, Python bindings later). `render` depends on `model`; `engine` on `model`, `render`, `ta`, `options`; `wasm` on `engine`. Native-only crates (`feed`, `store`, `adapters`) never enter the WASM build.
 
 ## 5. Data model
 
@@ -175,6 +177,26 @@ f32 has a 24-bit mantissa (about 7 decimal digits). Two traps and their fixes:
 - **Time:** never sent to the GPU. x is the bar index relative to the chunk start, a small integer.
 - **Price:** each chunk stores `price - price_origin` as f32. The uniform buffer carries `(price_origin - view_price_center) * scale` computed in f64 on the CPU. So the shader only ever handles small relative values, and a zoomed-in view of a 5-digit price shows no jitter.
 
+### 5.6 Derived bars: charts that are not built on time
+
+Renko, range, tick, volume, Kagi, three-line break and point & figure all fit the bar-index model: each brick, column or line is one index. They are produced by a **bar builder** in `fastchart-model`:
+
+```rust
+pub trait BarBuilder {
+    type Params: Serialize + DeserializeOwned;
+    fn new(params: Self::Params) -> Self;
+    fn push_trade(&mut self, t: &Trade, out: &mut Vec<DerivedBar>);   // exact, from ticks
+    fn push_bar(&mut self, b: &Bar, out: &mut Vec<DerivedBar>);       // approximate, from finer bars
+    fn provisional(&self) -> Option<DerivedBar>;                       // the forming brick/column
+}
+```
+
+- Every derived bar keeps its **open and close time**, so drawings (anchored to time + price, section 9.1) and synced crosshairs still work across a candle chart and a Renko chart of the same symbol.
+- **Built from ticks, the result is exact. Built from bars, it is an approximation**, because the path inside a bar is unknown (did the high or the low come first?). The chart says which one it is ("Renko 10 pts · from 1-minute bars"), following principle 9. Builders from bars use the conventional O→H→L→C or O→L→H→C ordering by bar direction, and tests pin that rule.
+- Like indicators, builders run batch over history and incrementally on live data, with parity tests. The forming brick is provisional (principle 8): it never appears as a finished brick until its threshold is crossed.
+- Box sizes can be fixed or ATR-based. An ATR-based size is computed once at a chosen date and then frozen, so history does not redraw when new data arrives.
+- Equivolume and volume-width candles break the "uniform bar width" rule. They add a per-bar x-offset column (prefix sum of widths). The camera still maps index → x, through that column, so panning and LOD work unchanged.
+
 ## 6. Rendering
 
 ### 6.1 Surface and frame structure
@@ -207,6 +229,32 @@ Hairlines are pixel-snapped in the vertex shader using the device pixel ratio, s
 - **WebGPU** (primary): Chromium-based WebView2 on Windows; WKWebView on recent macOS.
 - **WebGL2** (fallback): via wgpu's GL backend, for systems without WebGPU (including current Linux WebKitGTK). Feature parity for everything except optional compute paths.
 - A startup capability probe chooses the backend and reports it in the debug overlay.
+
+### 6.5 Chart type catalogue
+
+Lists of "40+ chart types" mix four different things: chart renderers, indicators (Bollinger, Keltner, Donchian), drawing tools (Gann fan, pitchfork, Fibonacci, Elliott labels) and analytics views (equity curve, efficient frontier). fastchart treats them separately. Indicators live in `fastchart-ta` (section 8), drawing tools in analyses (section 9), and only real renderers are chart types. What a chart type costs to build depends on two questions: **what is on the x axis**, and **what data it needs**.
+
+| Family | Chart types | x axis | Data needed | Engine work |
+|---|---|---|---|---|
+| Price over time | Candles, hollow candles, OHLC bars, line, step line, area, baseline, high-low, columns | bar index | OHLC | M1–M2 pipelines |
+| Smoothed and volume-weighted | Heikin-Ashi, equivolume, volume-width candles | bar index (equivolume: x-offset column) | OHLCV | Derived series; x-offset column (5.6) |
+| Price-driven bars | Renko, range bars, Kagi, three-line break, point & figure | bar index | OHLC (approximate) or ticks (exact) | `BarBuilder` (5.6); P&F uses an X/O sprite pipeline |
+| Activity bars | Tick bars, volume bars, dollar bars | bar index | Ticks | `BarBuilder` |
+| Order-flow bars | Delta bars, imbalance bars, footprint, cumulative delta | bar index | Trades classified as buy/sell | `BarBuilder` + cell pipeline |
+| Profiles | Volume profile (visible range, fixed range, session, composite), Market Profile / TPO, VPOC, value area, naked POC, initial balance | price on y, quantity on x, beside or inside the price pane | 1-minute bars (approximate) or ticks (exact) | Instanced horizontal bars per price level |
+| Order book | DOM ladder, liquidity heatmap, depth chart | time / price | Level-2 depth snapshots | Texture heatmap pipeline (section 14) |
+| Comparison | Ratio, spread, relative strength, % change from a date, rolling correlation, rolling beta | bar index on a shared time axis | Two or more aligned series | Derived series with a time join |
+| Value axis (XY) | Option payoff and valuation, Greeks, IV smile, OI by strike, histogram, scatter, QQ plot, box and violin plots, efficient frontier | a numeric value (price, strike, return) | Varies | New **XY pane** (below) |
+| Grid | Correlation heatmap, seasonality heatmap, IV surface, P&L by price × date, sector treemap | two categories or values | Varies | Cell pipeline + treemap layout |
+| Strategy and portfolio | Equity curve, drawdown, rolling Sharpe, Monte Carlo fan, attribution | bar index | Backtest output from the embedding app | Line/area/band series |
+
+Notes that keep this honest:
+
+- **Comparison charts align on time, never on bar index.** Two symbols with different holidays are joined on bar time in the exchange calendar; a missing bar is shown as missing, not forward-filled.
+- **Order-flow charts need data most retail sources cannot give.** Footprint, delta and imbalance need every trade classified as buyer- or seller-initiated. For Indian markets, Kite Connect streams live ticks with 5-level depth but has no historical ticks, so order-flow history exists only from the moment you start recording. These charts carry a "recorded since …" label.
+- **Profiles from 1-minute bars spread each bar's volume evenly across its high-low range**, and are labelled approximate. From ticks they are exact.
+- **The XY pane** is the one new building block. It has a numeric x scale (linear or log) instead of the bar index, and reuses the existing line, area, quad, sprite and text pipelines, the crosshair, and the drawing tools (horizontal and vertical lines, labels). Many charts in this table, including the option charts in section 17, are XY panes.
+- **3D charts** (an IV surface as a mesh) come last. A grid view shows the same data, is easier to read precisely, and needs no new camera.
 
 ## 7. Interaction
 
@@ -437,6 +485,7 @@ interface DataProvider {
   resolve(symbol: string): Promise<InstrumentInfo>;            // name, exchange, tick size, sessions, timezone
   getBars(req: { symbol; interval; from; to }): Promise<BarColumns>;
   subscribe?(symbol: string, interval: string, onBar: (bar) => void): Unsubscribe;
+  getOptionChain?(underlying: string, expiry?: string): Promise<OptionChain>;   // section 17.5
 }
 ```
 
@@ -525,3 +574,69 @@ Baselines: the same scenarios run with lightweight-charts (Canvas 2D) and ChartG
 - Broker credentials and tokens only in the OS keychain; never logged.
 - Adapters talk only to the hosts their source documents; no third-party proxies.
 - Tauri capabilities restricted to what the app uses (file access scoped to the data directory).
+
+## 17. Option strategy valuation
+
+The aim: you describe an option strategy (a plan), and fastchart shows what it is worth across prices and dates, before you trade it and while you hold it. Then, after expiry, a replay shows what actually happened to it.
+
+### 17.1 The plan
+
+A **strategy plan** is a list of legs plus assumptions:
+
+```
+StrategyPlan
+ ├─ underlying: instrument (index, stock, future, commodity)
+ ├─ legs: [ { kind: call | put | future | stock, side: buy | sell, qty (lots + lot size),
+ │            strike, expiry, entry price (or "at market") } ]
+ ├─ market: spot or forward, IV per leg (from the chain, or a flat/skew assumption), rate, dividends
+ ├─ scenario: valuation dates (today, T+n days, expiry), IV shift, price range
+ └─ costs: optional cost model supplied by the embedding app (brokerage, taxes, exercise charges)
+```
+
+- **Templates** create plans by rule, not by fixed strikes, so one template works on any underlying and any day: straddle, strangle, iron condor, iron fly, butterfly, bull/bear call and put spreads, ratio spreads, calendars, diagonals, covered call, protective put, collar. Strikes are picked by offset from ATM, by premium, or by delta ("sell the 16-delta strangle").
+- **A plan is an analysis object** (section 9). It is anchored to the date it was made, versioned with revisions, saved in `.fcanalysis`, shareable as a template, and tracked: breakevens and max loss become target and invalidation objects, with status (open, hit, expired) and dates.
+
+### 17.2 The valuation views
+
+All views recompute live as you drag a strike, change a date or shift IV. A four-leg plan over 400 price points and 30 dates is about 50,000 option valuations, well under a millisecond in Rust/WASM, so sliders run at the frame rate.
+
+| View | What it shows |
+|---|---|
+| **Payoff and valuation chart** (XY pane, x = underlying price) | P&L at expiry (the classic hockey-stick lines), today's model value (T+0) and any chosen dates in between. Profit and loss areas shaded; breakevens, max profit and max loss (marked "unlimited" where so); current price; ±1σ and ±2σ expected-move bands from IV; model probability of profit. |
+| **Greeks panes** under the payoff chart, sharing its x axis | Position delta, gamma, theta and vega against price, for the same dates. |
+| **P&L by price × date** (grid) | Rows are prices, columns are days to expiry, cells are coloured by P&L. Shows how time decay and price movement interact. |
+| **Plan on the price chart** | On the ordinary candle chart, the price × date P&L grid is drawn in the empty space to the right of the last candle, up to expiry, with breakeven lines and the expected-move cone. The plan sits next to the analyst's targets and projections (section 9). |
+| **Plan replay** | After expiry (or at any later date), a replay story (section 10.1) walks the real price path through that P&L map, day by day, with the plan's value updating. This is the options version of "what happened after my projection". |
+| **Compare plans** | Two or more plans overlaid on one payoff chart (for example, an iron condor against a short strangle). |
+
+Every value shown says which assumptions produced it: model, IV source (chain, flat or shifted), sticky-strike or sticky-delta scenarios, and the data's timestamp. A probability of profit is labelled as a model probability under risk-neutral assumptions, not a forecast.
+
+### 17.3 Related option charts
+
+These use the same XY and grid panes and the same chain data:
+
+- IV smile/skew per expiry; IV term structure; IV surface (grid first, 3D later).
+- Open interest and change in OI by strike; put-call ratio over time; max pain.
+- IV rank and IV percentile over time, against realised volatility.
+- Gamma exposure (GEX) by strike. It needs an assumption about who holds which side of the open interest, so the assumption is shown on the chart.
+
+### 17.4 Pricing (`fastchart-options`)
+
+A crate with no GPU or I/O dependencies (like `fastchart-ta`), so it compiles for WASM, native and, later, Python.
+
+- **Models:** Black-76 on the forward/futures price (the default; it avoids estimating dividends) and Black-Scholes-Merton with a continuous yield. NSE index and stock options are European-style, so this covers Indian markets. American-style pricing (Bjerksund-Stensland) is later, for markets that need it.
+- **Forward:** taken from the same-expiry future, or implied from put-call parity at the strikes nearest the money.
+- **Implied volatility:** Newton's method from a good starting estimate, with a bisection fallback so it always converges or reports "no solution" (for example, prices below intrinsic value). A faster solver ("Let's Be Rational") replaces it if profiling shows the need.
+- **Greeks:** analytic delta, gamma, theta, vega and rho per leg, summed by position.
+- **At expiry:** payoff from the settlement price. Index options are cash-settled; Indian stock options are physically settled, and the plan shows that as a note on the expiry line.
+- **Tests:** published textbook values, put-call parity and Greeks-versus-finite-difference property tests, and IV round trips.
+
+### 17.5 Data
+
+Option chains come through an optional `DataProvider` capability:
+
+```ts
+getOptionChain?(underlying: string, expiry?: string): Promise<OptionChain>;   // strikes, bid/ask/last, volume, OI, optional IV
+```
+
+fastchart computes IV and Greeks itself when the source gives only prices. Lot sizes, contract specs, costs and margin are market-specific and come from the embedding app. For Indian markets, the analytics suite supplies chains (live from Kite, history from NSE F&O bhavcopy), lot sizes, the Indian cost model, and the margin for a plan from Kite Connect's basket margin endpoint.
