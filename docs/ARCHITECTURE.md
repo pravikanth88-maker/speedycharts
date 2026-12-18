@@ -248,7 +248,15 @@ Credentials (API keys, access tokens) are stored in the OS keychain, never in co
 
 - **Bars:** Parquet files partitioned by `source/instrument/timeframe/year`. Read with `arrow-rs`/`parquet` directly into series columns (near zero-copy).
 - **App state:** SQLite: instruments, watchlists, layouts, drawings, indicator configs, settings.
-- Store access sits behind a trait so an embedding application can provide its own store (DuckDB, ClickHouse, or anything else).
+- Store access sits behind two traits, `BarStore` and `AppStore`, so the backend is swappable.
+
+| Backend | Status | When to use |
+|---|---|---|
+| Parquet + SQLite (embedded) | Default | Zero setup: the app works out of the box with no database server to install. Right for most users |
+| **ClickHouse** (`fastchart-store-clickhouse`) | Optional backend, planned for M6 | You already run ClickHouse, keep large histories (years of 1-minute or tick data), or share data with an analytics stack. Bars via `RowBinary`/`ArrowStream`; app state as versioned rows in `ReplacingMergeTree` tables |
+| Custom | Via the traits | Embedding applications bring their own store |
+
+The default stays embedded on purpose: a public desktop charting app should not require users to install and run a database server.
 
 ## 10. Public API (embedding)
 
@@ -294,6 +302,7 @@ Baselines: the same scenarios run with lightweight-charts (Canvas 2D) for compar
 - **Native host mode:** `fastchart-render` drawing into a native window via wgpu.
 - **Plugin indicators:** WASM components (wasmtime/jco) with the same `Indicator` interface, sandboxed.
 - **Python bindings** for `fastchart-ta` via PyO3.
+- **MCP server** (`apps/mcp`): lets an AI assistant drive the chart app through the Model Context Protocol. Tools such as `open_chart(symbol, interval)`, `add_indicator`, `draw_level` / `draw_trendline`, `set_visible_range`, `get_visible_bars` (downsampled summary), `snapshot` (PNG), `list_drawings`. Local stdio transport only, view-only (fastchart has no trading). Useful for "show me RELIANCE daily with 50/200 EMA and mark last year's high", and for automated visual testing of the engine.
 
 ## 13. Testing strategy
 

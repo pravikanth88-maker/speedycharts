@@ -81,6 +81,7 @@ Set up the repo so every later change is built, tested and measured.
 - P0 Kite Connect adapter (user's own API key; daily login via the broker's official flow; tokens in OS keychain).
 - P0 NSE and MCX bhavcopy importers (EOD per-contract history).
 - P0 Command palette, keyboard shortcuts, saved layouts and workspaces.
+- P1 Optional ClickHouse store backend (`fastchart-store-clickhouse`) behind the `BarStore`/`AppStore` traits; default stays Parquet + SQLite.
 - P1 Bar replay mode (step / play at speed through history with live-like updates).
 - P1 Settings UI, theming.
 
@@ -105,6 +106,7 @@ Set up the repo so every later change is built, tested and measured.
 - Alerts (price, indicator, drawing crossing) evaluated in the feed hub.
 - Plugin indicators as sandboxed WASM components.
 - Python bindings for `fastchart-ta` (PyO3).
+- MCP server so AI assistants can open charts, add indicators, draw levels and take snapshots (view-only).
 - More adapters: Upstox, Dhan, Angel One, Alpaca, Polygon, Interactive Brokers.
 - Native host mode (wgpu window, no WebView) for a maximum-performance viewer.
 - Chart export (PNG/SVG), snapshot sharing.
