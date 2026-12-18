@@ -13,12 +13,14 @@ Set up the repo so every later change is built, tested and measured.
 - P0 Cargo workspace with the crate skeletons from the architecture doc; pnpm workspace for `packages/*`.
 - P0 Tauri 2 desktop shell (`apps/desktop`) that opens a window with the React app.
 - P0 Chart worker: transfer an `OffscreenCanvas`, init wgpu (WebGPU, fall back to WebGL2), clear to a colour, draw one triangle.
+- P0 `Host` interface with **WorkerHost** and **MainThreadHost**, both rendering the same scene; startup option to choose.
+- P0 **Go/no-go spike** for the worker path in WebView2 (Windows) and WKWebView (macOS): frame pacing, input latency via the SharedArrayBuffer control block, resize and DPR changes, GPU device loss, two windows open. Write the findings into `docs/decisions/0001-render-host.md` and pick the default host.
 - P0 Debug overlay: backend in use, adapter name, frame time graph (CPU and GPU where available), dropped-frame counter.
 - P0 CI (GitHub Actions): `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, wasm build, `pnpm lint`, `pnpm test`, `cargo deny`.
 - P1 Bench harness skeleton: synthetic OHLCV generator (random walk with realistic gaps and volume), 10k / 100k / 1M / 10M bar datasets.
 - P1 `CONTRIBUTING.md`, issue templates, PR template, code of conduct.
 
-**Done when:** the desktop app shows a WebGPU-rendered triangle from the worker with the overlay visible, and CI is green on Windows, macOS and Linux.
+**Done when:** the desktop app shows a WebGPU-rendered triangle from the worker with the overlay visible, the render-host decision is recorded, and CI is green on Windows, macOS and Linux.
 
 ## M1: Candles that move
 
@@ -50,6 +52,7 @@ Set up the repo so every later change is built, tested and measured.
 - P0 Live tail updates in the engine (edit-in-place last bar, append new bars, tail chunk re-upload).
 - P0 History + live merge, gap backfill on reconnect.
 - P0 `fastchart-store`: DuckDB bar store over Parquet files, SQLite app store.
+- P0 **Data-state badge on every chart**: live / delayed / stale / replay, source name, age of the last tick. Never draw stale data as if live.
 - P1 Feed status UI (connected / lagging / stale) per symbol.
 - P1 Recorded-feed replay tool for soak tests.
 
@@ -60,6 +63,7 @@ Set up the repo so every later change is built, tested and measured.
 - P0 `fastchart-ta` with the `Indicator` trait (batch + incremental + `revise_last`).
 - P0 v1 set: SMA, EMA, WMA, RSI, MACD, ATR, Bollinger, Donchian, Keltner, session VWAP, Supertrend, Stochastic, ADX, OBV, volume MA.
 - P0 Parity tests (batch vs incremental vs reference values) for all of the above.
+- P0 **No-repaint guarantee**: values on the forming bar drawn as provisional (distinct style); a test proves closed-bar values never change as new ticks arrive.
 - P0 Indicator UI: add/remove, parameters dialog, overlay vs own pane, colours.
 - P1 Indicator-on-indicator (e.g. EMA of RSI).
 
@@ -83,6 +87,9 @@ Set up the repo so every later change is built, tested and measured.
 - P0 Command palette, keyboard shortcuts, saved layouts and workspaces.
 - P1 Optional ClickHouse store backend (`fastchart-store-clickhouse`) behind the `BarStore`/`AppStore` traits; default stays DuckDB + SQLite.
 - P1 Bar replay mode (step / play at speed through history with live-like updates).
+- P0 **Data health overlay**: gaps, suspect bars (outliers, likely unadjusted corporate actions) marked on the chart; adjusted/unadjusted price toggle; roll markers on continuous futures.
+- P0 Export: bars (CSV/Parquet), drawings and layouts (JSON).
+- P1 Keyboard-only operation for every chart action; screen-reader summaries of price and indicator values under the cursor.
 - P1 Settings UI, theming.
 
 **Done when:** an 8-chart live layout meets the 8 ms p99 target, and the app is usable as a daily charting tool for Indian markets and crypto.
@@ -91,7 +98,7 @@ Set up the repo so every later change is built, tested and measured.
 
 - P0 Installers for Windows (MSI), macOS (DMG), Linux (AppImage) via Tauri; auto-update channel.
 - P0 `@fastchart/chart` and `@fastchart/react` packages published (pre-release), with examples.
-- P0 `bench/RESULTS.md` with published numbers against lightweight-charts.
+- P0 `bench/RESULTS.md` with published numbers and full methodology against lightweight-charts, ChartGPU and the SciChart performance suite.
 - P0 User docs: getting started, adding a data source, embedding the engine.
 
 **Done when:** a new user can install, connect a source, and chart within five minutes, and the npm packages embed in a fresh Vite app.
@@ -110,13 +117,14 @@ Set up the repo so every later change is built, tested and measured.
 - More adapters: Upstox, Dhan, Angel One, Alpaca, Polygon, Interactive Brokers.
 - Native host mode (wgpu window, no WebView) for a maximum-performance viewer.
 - Chart export (PNG/SVG), snapshot sharing.
+- Multi-monitor workspaces: tear-off chart windows with linked symbol, crosshair and time.
 
 ## Risks and mitigations
 
 | Risk | Mitigation |
 |---|---|
 | WebGPU driver issues on older GPUs | WebGL2 fallback via wgpu from M0; capability probe in the overlay |
-| `OffscreenCanvas` + WebGPU in a worker behaves differently across WebView engines | Prototype it in M0 on WebView2 and WKWebView before building on it |
+| `OffscreenCanvas` + WebGPU in a worker behaves differently across WebView engines (ChartGPU removed its worker mode) | Go/no-go spike in M0; thread-agnostic `Host` so the main-thread host is a drop-in fallback |
 | WASM ↔ JS message overhead on high-rate input | Fixed-size binary messages; batch per frame; measure in M1 |
 | Text layer cost in dense layouts | Measure from M1; MSDF path ready as the next step |
 | Broker API terms and rate limits | Adapters respect documented limits; no credential automation; users bring their own keys |

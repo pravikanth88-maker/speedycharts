@@ -15,6 +15,16 @@ Most web charting libraries redraw every visible candle on the CPU each frame. f
 - **Any data source** through one adapter interface: CSV/Parquet, Binance, Zerodha Kite Connect, NSE/MCX exchange files, and more.
 - **Embeddable:** use the engine from TypeScript, React or Rust in your own application.
 
+Speed is the start, not the whole point. fastchart also aims to fix what chart users complain about most ([research](docs/RESEARCH.md)):
+
+- **No limits** on charts, indicators, drawings, alerts or layouts.
+- **Data you can trust**: every chart shows whether its data is live, delayed, stale or replayed, and marks gaps and suspect bars.
+- **No repainting**: indicator values on closed bars never change.
+- **Drawing tools built in**, synced across timeframes and layouts.
+- **Market-aware time axis**: exchange sessions, holidays, adjusted/unadjusted prices, futures roll markers.
+- **Your data stays yours**: open formats, export anything, no account.
+- **Works without WebGPU**, via a WebGL2 fallback.
+
 ## Targets
 
 | Metric | Target |
@@ -30,6 +40,7 @@ These are goals, not measurements. Benchmarks will be published in `bench/RESULT
 
 - [Architecture](docs/ARCHITECTURE.md): how it works and why.
 - [Roadmap](docs/ROADMAP.md): milestones with acceptance criteria.
+- [Research](docs/RESEARCH.md): user problems, similar projects, and what we learned from them.
 - [Contributing](CONTRIBUTING.md)
 
 ## Tech

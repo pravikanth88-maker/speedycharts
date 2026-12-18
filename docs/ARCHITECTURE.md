@@ -28,6 +28,11 @@ fastchart is a financial charting engine and desktop app, built to be:
 5. **Measure everything.** Every performance claim has a benchmark in `bench/` and a number in CI.
 6. **f64 on the CPU, f32 on the GPU, and never let f32 see large absolute values.**
 7. **One indicator implementation.** The same Rust code computes the full history (batch) and updates live (incremental), and tests prove they agree.
+8. **No repainting.** Values on the forming bar are marked provisional; once a bar closes, its indicator values never change.
+9. **Show the data's truth.** Every chart shows whether its data is live, delayed, stale or replayed, and marks gaps and suspect bars. Never silently draw old or bad data.
+10. **No artificial limits.** No caps on charts, indicators, drawings, alerts or layouts.
+
+See [RESEARCH.md](RESEARCH.md) for the user problems and competing projects behind principles 8–10.
 
 ## 3. System overview
 
@@ -66,6 +71,26 @@ reached over WebSocket (binary frames). Nothing else changes.
 The worker boundary is the key decision: React re-renders, layout and JS GC pauses on the main thread **cannot** delay a chart frame, because the chart does not run there.
 
 The renderer is written against `wgpu`, so the same crate can later drive a native window (for a "maximum performance" mode or a non-web host) without a rewrite.
+
+### Thread-agnostic engine (insurance)
+
+ChartGPU shipped a worker mode and later removed it (reason undocumented), so the worker path is treated as a bet to verify, not an assumption. The engine never touches the browser directly; it talks to a `Host` interface:
+
+```rust
+pub trait Host {
+    fn surface(&self) -> SurfaceTarget;          // OffscreenCanvas (worker) or HtmlCanvas (main thread) or native window
+    fn now(&self) -> f64;                        // frame clock
+    fn request_frame(&self);                     // rAF in either context
+    fn input(&self) -> &InputState;              // read from the shared control block or direct events
+    fn emit(&self, event: EngineEvent);          // to the UI, throttled
+}
+```
+
+Two hosts are kept working from M0: **WorkerHost** (default) and **MainThreadHost** (fallback). Switching is a startup option, so a WebView limitation found later costs a configuration change, not a redesign.
+
+### Input path: shared control block
+
+Pointer position, buttons, wheel delta, modifier keys and canvas size/DPR are written by the main thread into a small `SharedArrayBuffer` control block (a fixed layout of a few dozen bytes, with a sequence counter). The worker reads it at the start of each frame. Discrete events (click, key press, drag end) still go as messages so none are lost. This avoids one `postMessage` per mouse move and keeps input-to-photon at one frame. Mochart uses the same technique. SharedArrayBuffer needs cross-origin isolation (COOP/COEP), which the Tauri custom protocol sets; without it, the host falls back to per-frame coalesced messages.
 
 ## 4. Repository layout
 
@@ -135,7 +160,7 @@ For each chunk, levels at factors 4, 16, 64, 256, 1024. Each level stores per bu
 
 The renderer chooses the finest level whose buckets are at least about 0.5 px wide on screen, so the number of drawn primitives stays around one to two per pixel column at any zoom. Zoomed-out candles therefore show true extremes (no missing spikes), which naive decimation gets wrong.
 
-Line and area series use the same min/max buckets (drawn as vertical spans + connecting segments), which is equivalent to M4 downsampling and preserves the visual shape exactly.
+Line and area series use the same min/max buckets (drawn as vertical spans + connecting segments), which is equivalent to M4 downsampling and preserves the visual shape exactly. LTTB-style sampling is deliberately not used: it picks representative points and can drop the very highs and lows a trader is looking for.
 
 The LOD build is CPU-side and incremental (appending bars updates only the last bucket per level). A compute-shader build is an optimisation to try only if profiling shows the CPU build matters.
 
@@ -295,7 +320,7 @@ Reference machine for targets: a mid-range desktop (8-core CPU, 2017-era 8 GB GP
 | Main-thread long tasks (>50 ms) caused by the chart | 0 |
 | Idle CPU with 8 static charts | ~0% (no rendering when nothing changes) |
 
-Baselines: the same scenarios run with lightweight-charts (Canvas 2D) for comparison. Results are published in `bench/RESULTS.md` per release.
+Baselines: the same scenarios run with lightweight-charts (Canvas 2D) and ChartGPU (WebGPU, main thread), plus SciChart's JavaScript Chart Performance Suite as an external yardstick. Every published result states hardware, OS, browser/WebView version, dataset, warm-up, run count and percentiles. Results are published in `bench/RESULTS.md` per release.
 
 ## 12. Future extensions the design allows
 
