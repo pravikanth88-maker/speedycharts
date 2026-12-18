@@ -20,7 +20,8 @@ html, body, #root { margin: 0; height: 100%; }
 .chart { position: absolute; inset: 0; }
 
 .overlay {
-  position: absolute; top: 10px; right: 10px; width: 300px;
+  z-index: 2;
+  position: absolute; top: 56px; left: 10px; width: 300px;
   padding: 10px 12px; border-radius: 6px;
   background: rgb(16 18 23 / 0.88); border: 1px solid #2b303b;
   font-variant-numeric: tabular-nums; pointer-events: none;
@@ -45,3 +46,10 @@ html, body, #root { margin: 0; height: 100%; }
 .bench th:nth-child(-n+4), .bench td:nth-child(-n+4) { text-align: left; }
 .bench td:nth-child(4) { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .bench tr.fail td { color: #ff6b6b; }
+
+.toolbar .spacer { flex: 1; }
+.error-text { color: #ff6b6b; }
+.chart-error {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  color: #ff6b6b; background: #161920; padding: 12px 16px; border-radius: 6px; border: 1px solid #2b303b;
+}

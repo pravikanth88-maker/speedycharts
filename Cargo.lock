@@ -905,6 +905,7 @@ dependencies = [
 name = "fastchart-engine"
 version = "0.0.1"
 dependencies = [
+ "fastchart-model",
  "fastchart-render",
  "log",
 ]
@@ -941,6 +942,7 @@ dependencies = [
  "console_error_panic_hook",
  "console_log",
  "fastchart-engine",
+ "fastchart-model",
  "fastchart-render",
  "js-sys",
  "log",

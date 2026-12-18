@@ -9,5 +9,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+fastchart-model.workspace = true
 fastchart-render.workspace = true
 log.workspace = true

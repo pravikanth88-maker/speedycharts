@@ -1,5 +1,5 @@
 import react from "@vitejs/plugin-react";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
@@ -46,8 +46,39 @@ const isolation = {
   "Cross-Origin-Embedder-Policy": "require-corp",
 };
 
+/**
+ * Dev-only: serves local bar files from <repo>/data/bars (git-ignored, never committed)
+ * at /__data/bars/*. See docs: data files are { symbol, exchange, interval, time[], open[], ... }.
+ */
+function localData(): Plugin {
+  const dir = join(repoRoot, "data", "bars");
+  return {
+    name: "fastchart-local-data",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use("/__data/bars", (req, res) => {
+        const name = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/").replace(/^\/+/, "");
+        // Plain file names only: no paths, no traversal.
+        if (!/^[A-Za-z0-9_.&-]+\.json$/.test(name)) {
+          res.statusCode = 400;
+          res.end();
+          return;
+        }
+        const file = join(dir, name);
+        if (!existsSync(file)) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        res.setHeader("content-type", "application/json");
+        res.end(readFileSync(file));
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), benchResults()],
+  plugins: [react(), benchResults(), localData()],
   server: { port: 5173, strictPort: true, headers: isolation },
   preview: { port: 4173, strictPort: true, headers: isolation },
   worker: { format: "es" },

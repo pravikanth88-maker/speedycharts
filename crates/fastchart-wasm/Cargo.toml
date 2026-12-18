@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 fastchart-engine.workspace = true
+fastchart-model.workspace = true
 fastchart-render.workspace = true
 wgpu.workspace = true
 log.workspace = true

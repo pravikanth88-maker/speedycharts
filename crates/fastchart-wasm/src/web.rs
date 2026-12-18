@@ -1,4 +1,5 @@
-use fastchart_engine::{Engine, FrameOutcome, InputState, Renderer};
+use fastchart_engine::{Align, Engine, FrameOutcome, InputState, Renderer, SeriesInfo};
+use fastchart_model::{Bars, synthetic};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
@@ -158,6 +159,9 @@ impl ChartEngine {
         css_width: f32,
         css_height: f32,
         device_pixel_ratio: f32,
+        wheel_total: f64,
+        double_clicks: u32,
+        drag_total_x: f64,
     ) {
         self.engine.set_input(InputState {
             pointer_x,
@@ -167,7 +171,72 @@ impl ChartEngine {
             css_width,
             css_height,
             device_pixel_ratio,
+            wheel_total,
+            double_clicks,
+            drag_total_x,
         });
+    }
+
+    /// Load OHLCV columns. `time` is seconds since the Unix epoch (UTC), strictly increasing.
+    #[wasm_bindgen(js_name = setBars)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_bars(
+        &mut self,
+        symbol: String,
+        detail: String,
+        utc_offset_secs: f64,
+        time: Vec<f64>,
+        open: Vec<f64>,
+        high: Vec<f64>,
+        low: Vec<f64>,
+        close: Vec<f64>,
+        volume: Vec<f64>,
+    ) -> Result<(), JsValue> {
+        let time = time.into_iter().map(|t| t as i64).collect();
+        let bars = Bars::new(time, open, high, low, close, volume).map_err(err)?;
+        self.engine.set_bars(
+            bars,
+            SeriesInfo {
+                symbol,
+                detail,
+                utc_offset_secs: utc_offset_secs as i64,
+            },
+        );
+        Ok(())
+    }
+
+    /// Load a reproducible synthetic daily series (for demos and benchmarks).
+    #[wasm_bindgen(js_name = setSyntheticBars)]
+    pub fn set_synthetic_bars(&mut self, count: u32, seed: u32) {
+        let bars = synthetic::daily(count as usize, 1000.0, seed as u64);
+        self.engine.set_bars(
+            bars,
+            SeriesInfo {
+                symbol: "DEMO".into(),
+                detail: "synthetic random walk · 1D".into(),
+                utc_offset_secs: 19_800,
+            },
+        );
+    }
+
+    /// Labels of the last rendered frame, as a flat array:
+    /// [x, y, text, align ("left"|"center"|"right"), color, background|null, bold] per label.
+    pub fn labels(&self) -> js_sys::Array {
+        let out = js_sys::Array::new();
+        for l in self.engine.labels() {
+            out.push(&JsValue::from_f64(l.x as f64));
+            out.push(&JsValue::from_f64(l.y as f64));
+            out.push(&JsValue::from_str(&l.text));
+            out.push(&JsValue::from_str(match l.align {
+                Align::Left => "left",
+                Align::Center => "center",
+                Align::Right => "right",
+            }));
+            out.push(&JsValue::from_str(l.color));
+            out.push(&l.background.map(JsValue::from_str).unwrap_or(JsValue::NULL));
+            out.push(&JsValue::from_bool(l.bold));
+        }
+        out
     }
 
     #[wasm_bindgen(js_name = setContinuous)]

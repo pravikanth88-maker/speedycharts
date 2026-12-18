@@ -2,7 +2,7 @@
 
 A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rendering, React for the UI, and pluggable market data sources.
 
-> **Status: M0 (foundation).** The render spike runs: a WASM engine drawing with WebGPU or WebGL2, either in a Web Worker or on the main thread, with a debug overlay. There are no charts yet. The architecture and roadmap are open for feedback.
+> **Status: early M1.** A first candlestick chart runs: a WASM engine drawing candles and volume with WebGPU or WebGL2, in a Web Worker or on the main thread, with pan, zoom, crosshair, axes and a legend. No indicators, drawings or live data yet. The architecture and roadmap are open for feedback.
 
 ## Why
 
@@ -62,6 +62,25 @@ pnpm install
 | `pnpm desktop` | The same app in the Tauri desktop window |
 | `pnpm build` | Release WASM + production web build |
 | `cargo test --workspace` | Rust tests |
+
+### Your own data
+
+Without data files the app shows a synthetic series. To chart real bars in development, put JSON files in `data/bars/` (git-ignored; never commit market data) with an `index.json` listing them:
+
+```json
+[{ "symbol": "RELIANCE", "file": "RELIANCE.json", "bars": 6704 }]
+```
+
+Each file holds columns, with `time` in seconds since the Unix epoch (UTC):
+
+```json
+{ "symbol": "RELIANCE", "exchange": "NSE", "interval": "1d", "source": "kite",
+  "time": [...], "open": [...], "high": [...], "low": [...], "close": [...], "volume": [...] }
+```
+
+The dev server serves them at `/__data/bars/`. Proper data adapters arrive in M3.
+
+### Frame-pacing bench
 
 Open http://localhost:5173/?bench=1, or start the desktop app with the environment variable `FASTCHART_BENCH=1`, to run the M0 frame-pacing bench. Results are saved to `bench/results/`.
 

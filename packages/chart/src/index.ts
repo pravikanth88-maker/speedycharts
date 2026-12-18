@@ -4,6 +4,9 @@
 // - "worker" (default): rendering in a Web Worker via OffscreenCanvas, so main-thread
 //   work (React, layout, GC) cannot delay chart frames.
 // - "main": rendering on the main thread; the fallback if a platform can't do the worker path.
+//
+// Each chart has two stacked canvases: the GPU canvas, and a 2D text layer on top for
+// axis labels and the legend (docs/ARCHITECTURE.md 6.3, phase 1).
 import {
   absNow,
   CONTROL_BLOCK_BYTES,
@@ -12,11 +15,11 @@ import {
   emptySnapshot,
   type InputSnapshot,
 } from "./control-block";
-import { runLoop, type LoopHandle } from "./loop";
-import type { Backend, FromWorker, RendererInfo, ToWorker } from "./protocol";
+import { applyData, runLoop, type LoopHandle } from "./loop";
+import type { Backend, BarData, DataCommand, FromWorker, RendererInfo, ToWorker } from "./protocol";
 import type { FrameStats } from "./stats";
 
-export type { Backend, FrameStats, RendererInfo };
+export type { Backend, BarData, FrameStats, RendererInfo };
 export type HostKind = "worker" | "main";
 
 export interface ChartOptions {
@@ -33,6 +36,10 @@ export interface ChartHandle {
   readonly ready: Promise<RendererInfo>;
   /** Whether input travels through shared memory (true) or messages (false). */
   readonly sharedInput: boolean;
+  /** Show these bars. The arrays are transferred to the chart and become unusable here. */
+  setBars(data: BarData): void;
+  /** Show a reproducible synthetic daily series. */
+  setSyntheticBars(count: number, seed?: number): void;
   setContinuous(on: boolean): void;
   destroy(): void;
 }
@@ -45,6 +52,8 @@ export function sharedMemoryAvailable(): boolean {
 /** Tracks DOM input and canvas size, and publishes snapshots to the host. */
 class InputTracker {
   private snap: InputSnapshot = emptySnapshot();
+  /** x of the last pointer event while the primary button is down, for drag totals. */
+  private dragFromX: number | null = null;
   private readonly ro: ResizeObserver;
   private readonly off: Array<() => void> = [];
 
@@ -55,19 +64,39 @@ class InputTracker {
     const rect = el.getBoundingClientRect();
     this.snap = { ...this.snap, cssWidth: rect.width || 1, cssHeight: rect.height || 1, dpr: devicePixelRatio || 1 };
 
-    const onMove = (e: PointerEvent) => this.update(e, true);
-    const onLeave = (e: PointerEvent) => this.update(e, false);
-    const onButtons = (e: PointerEvent) => this.update(e, true);
-    el.addEventListener("pointermove", onMove);
-    el.addEventListener("pointerdown", onButtons);
-    el.addEventListener("pointerup", onButtons);
-    el.addEventListener("pointerleave", onLeave);
-    this.off.push(
-      () => el.removeEventListener("pointermove", onMove),
-      () => el.removeEventListener("pointerdown", onButtons),
-      () => el.removeEventListener("pointerup", onButtons),
-      () => el.removeEventListener("pointerleave", onLeave),
+    const on = <K extends keyof HTMLElementEventMap>(
+      type: K,
+      fn: (e: HTMLElementEventMap[K]) => void,
+      opts?: AddEventListenerOptions,
+    ) => {
+      el.addEventListener(type, fn, opts);
+      this.off.push(() => el.removeEventListener(type, fn, opts));
+    };
+    on("pointermove", (e) => this.pointer(e, true));
+    on("pointerdown", (e) => {
+      el.setPointerCapture(e.pointerId);
+      if (e.button === 0) this.dragFromX = e.clientX;
+      this.pointer(e, true);
+    });
+    on("pointerup", (e) => {
+      this.pointer(e, true);
+      if (e.button === 0) this.dragFromX = null;
+    });
+    on("pointercancel", (e) => {
+      this.pointer(e, false);
+      this.dragFromX = null;
+    });
+    on("pointerleave", (e) => this.pointer(e, false));
+    on(
+      "wheel",
+      (e) => {
+        e.preventDefault(); // the chart zooms; the page must not scroll
+        const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+        this.set({ wheelTotal: this.snap.wheelTotal + e.deltaY * scale, eventTime: performance.timeOrigin + e.timeStamp });
+      },
+      { passive: false },
     );
+    on("dblclick", (e) => this.set({ doubleClicks: this.snap.doubleClicks + 1, eventTime: performance.timeOrigin + e.timeStamp }));
 
     this.ro = new ResizeObserver((entries) => {
       const entry = entries[entries.length - 1];
@@ -84,9 +113,15 @@ class InputTracker {
     return this.snap;
   }
 
-  private update(e: PointerEvent, inside: boolean) {
+  private pointer(e: PointerEvent, inside: boolean) {
     const r = this.el.getBoundingClientRect();
+    let dragTotalX = this.snap.dragTotalX;
+    if (this.dragFromX !== null) {
+      dragTotalX += e.clientX - this.dragFromX;
+      this.dragFromX = e.clientX;
+    }
     this.set({
+      dragTotalX,
       pointerX: e.clientX - r.left,
       pointerY: e.clientY - r.top,
       buttons: e.buttons,
@@ -111,14 +146,29 @@ export function createChart(container: HTMLElement, opts: ChartOptions = {}): Ch
   const host: HostKind = opts.host ?? "worker";
   const backend: Backend = opts.backend ?? "auto";
 
+  const wrap = document.createElement("div");
+  wrap.style.cssText = "position:relative;width:100%;height:100%;overflow:hidden;";
   const canvas = document.createElement("canvas");
-  canvas.style.cssText = "display:block;width:100%;height:100%;touch-action:none;";
-  container.appendChild(canvas);
+  canvas.style.cssText = "position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:none;cursor:crosshair;";
+  const text = document.createElement("canvas");
+  text.style.cssText = "position:absolute;inset:0;display:block;width:100%;height:100%;pointer-events:none;";
+  wrap.append(canvas, text);
+  container.appendChild(wrap);
 
-  return host === "worker" ? workerHost(canvas, backend, opts) : mainThreadHost(canvas, backend, opts);
+  return host === "worker" ? workerHost(wrap, canvas, text, backend, opts) : mainThreadHost(wrap, canvas, text, backend, opts);
 }
 
-function workerHost(canvas: HTMLCanvasElement, backend: Backend, opts: ChartOptions): ChartHandle {
+function transferables(d: BarData): Transferable[] {
+  return [d.time, d.open, d.high, d.low, d.close, d.volume].map((a) => a.buffer as ArrayBuffer);
+}
+
+function workerHost(
+  wrap: HTMLElement,
+  canvas: HTMLCanvasElement,
+  text: HTMLCanvasElement,
+  backend: Backend,
+  opts: ChartOptions,
+): ChartHandle {
   const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "fastchart" });
   const send = (m: ToWorker, transfer: Transferable[] = []) => worker.postMessage(m, transfer);
 
@@ -150,6 +200,7 @@ function workerHost(canvas: HTMLCanvasElement, backend: Backend, opts: ChartOpti
   writer?.write(initial);
 
   const offscreen = canvas.transferControlToOffscreen();
+  const offText = text.transferControlToOffscreen();
   const ready = new Promise<RendererInfo>((resolve, reject) => {
     worker.onmessage = (ev: MessageEvent<FromWorker>) => {
       const m = ev.data;
@@ -159,25 +210,36 @@ function workerHost(canvas: HTMLCanvasElement, backend: Backend, opts: ChartOpti
     };
     worker.onerror = (e) => reject(new Error(e.message || "worker failed to start"));
   });
-  send({ type: "init", canvas: offscreen, backend, control, initial }, [offscreen]);
+  send({ type: "init", canvas: offscreen, text: offText, backend, control, initial }, [offscreen, offText]);
   if (opts.continuous) send({ type: "continuous", on: true });
+
+  const data = (command: DataCommand) =>
+    send({ type: "data", command }, command.type === "bars" ? transferables(command.data) : []);
 
   return {
     host: "worker",
     ready,
     sharedInput: shared,
+    setBars: (d) => data({ type: "bars", data: d }),
+    setSyntheticBars: (count, seed = 1) => data({ type: "synthetic", count, seed }),
     setContinuous: (on) => send({ type: "continuous", on }),
     destroy: () => {
       send({ type: "dispose" });
       tracker.dispose();
-      canvas.remove();
+      wrap.remove();
       // Give the worker a moment to stop its loop, then make sure it is gone.
       setTimeout(() => worker.terminate(), 100);
     },
   };
 }
 
-function mainThreadHost(canvas: HTMLCanvasElement, backend: Backend, opts: ChartOptions): ChartHandle {
+function mainThreadHost(
+  wrap: HTMLElement,
+  canvas: HTMLCanvasElement,
+  text: HTMLCanvasElement,
+  backend: Backend,
+  opts: ChartOptions,
+): ChartHandle {
   // Same input path as the worker host when shared memory exists, so measurements compare like with like.
   const shared = sharedMemoryAvailable();
   const control = shared ? new SharedArrayBuffer(CONTROL_BLOCK_BYTES) : null;
@@ -193,6 +255,7 @@ function mainThreadHost(canvas: HTMLCanvasElement, backend: Backend, opts: Chart
 
   let loop: LoopHandle | null = null;
   let continuous = opts.continuous ?? false;
+  let pendingData: DataCommand | null = null;
   let destroyed = false;
 
   const ready = (async () => {
@@ -203,15 +266,24 @@ function mainThreadHost(canvas: HTMLCanvasElement, backend: Backend, opts: Chart
       engine.free();
       throw new Error("chart destroyed during start-up");
     }
-    loop = runLoop(engine, reader ?? { read: () => latest }, "main", (s) => opts.onStats?.(s));
+    if (pendingData) applyData(engine, pendingData);
+    pendingData = null;
+    loop = runLoop(engine, reader ?? { read: () => latest }, text, "main", (s) => opts.onStats?.(s));
     loop.setContinuous(continuous);
     return engine.info() as RendererInfo;
   })();
+
+  const data = (command: DataCommand) => {
+    if (loop) loop.data(command);
+    else pendingData = command;
+  };
 
   return {
     host: "main",
     ready,
     sharedInput: shared,
+    setBars: (d) => data({ type: "bars", data: d }),
+    setSyntheticBars: (count, seed = 1) => data({ type: "synthetic", count, seed }),
     setContinuous: (on) => {
       continuous = on;
       loop?.setContinuous(on);
@@ -220,7 +292,7 @@ function mainThreadHost(canvas: HTMLCanvasElement, backend: Backend, opts: Chart
       destroyed = true;
       loop?.stop();
       tracker.dispose();
-      canvas.remove();
+      wrap.remove();
     },
   };
 }

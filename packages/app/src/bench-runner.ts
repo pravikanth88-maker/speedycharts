@@ -76,6 +76,8 @@ export async function runCase(container: HTMLElement, c: BenchCase): Promise<Ben
     continuous: true,
     onStats: (s) => measuring && windows.push(s),
   });
+  // A realistic scene: 10,000 synthetic daily candles with volume, crosshair following the pointer.
+  chart.setSyntheticBars(10_000, 42);
   const base = { ...c, seconds: 0, fps: 0, intervalP50: 0, intervalP99Max: 0, cpuP50: 0, cpuP99Max: 0, dropped: 0, inputLatencyP50: 0, inputLatencyP99Max: 0 };
   let info: RendererInfo;
   try {

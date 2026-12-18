@@ -209,7 +209,7 @@ pub trait BarBuilder {
 
 | Pipeline | Technique |
 |---|---|
-| Candles / OHLC bars | Instanced quads. One instance per bar (or per LOD bucket): the vertex shader builds body and wick from `(o,h,l,c)` read from a storage buffer. 1 draw call per chunk in view. |
+| Candles / OHLC bars | Instanced quads. One instance per bar (or per LOD bucket): the vertex shader builds body and wick from `(o,h,l,c)` read as per-instance vertex attributes (not a storage buffer: WebGL2 has none in vertex shaders, and attributes work on both backends). 1 draw call per chunk in view; volume reuses the same buffer. |
 | Line / area / baseline | Instanced segments with miter/round joins in the vertex shader; area fill as a triangle strip to the baseline. Min/max spans when zoomed out. |
 | Histogram / volume | Instanced quads. |
 | Grid, separators, crosshair | Instanced pixel-snapped lines. |

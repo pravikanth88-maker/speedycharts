@@ -11,10 +11,30 @@ export interface RendererInfo {
   surfaceFormat: string;
 }
 
+/** OHLCV columns for one instrument. `time` is seconds since the Unix epoch (UTC). */
+export interface BarData {
+  symbol: string;
+  /** Shown next to the symbol in the legend, e.g. "NSE · 1D · Kite". */
+  detail: string;
+  /** Seconds added to UTC for exchange-local dates (IST = 19800). */
+  utcOffsetSecs: number;
+  time: Float64Array;
+  open: Float64Array;
+  high: Float64Array;
+  low: Float64Array;
+  close: Float64Array;
+  volume: Float64Array;
+}
+
+export type DataCommand =
+  | { type: "bars"; data: BarData }
+  | { type: "synthetic"; count: number; seed: number };
+
 export type ToWorker =
   | {
       type: "init";
       canvas: OffscreenCanvas;
+      text: OffscreenCanvas;
       backend: Backend;
       /** Shared input block, or null when the page is not cross-origin isolated. */
       control: SharedArrayBuffer | null;
@@ -23,6 +43,7 @@ export type ToWorker =
   /** Input fallback when SharedArrayBuffer is unavailable: latest state, coalesced per frame. */
   | { type: "input"; snapshot: InputSnapshot }
   | { type: "continuous"; on: boolean }
+  | { type: "data"; command: DataCommand }
   | { type: "dispose" };
 
 export type FromWorker =

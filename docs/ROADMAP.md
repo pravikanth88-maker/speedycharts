@@ -32,7 +32,7 @@ Set up the repo so every later change is built, tested and measured.
 ## M1: Candles that move
 
 - P0 `fastchart-model`: bar-index scale, price scale (linear), chunked SoA series, price origin per chunk.
-- P0 Candle pipeline (instanced, storage buffer), pixel-snapped wicks.
+- P0 Candle pipeline (instanced, per-instance attributes for WebGL2 parity), pixel-snapped wicks.
 - P0 Camera: drag pan with kinetic scrolling, wheel zoom around cursor, price-axis drag, double-click reset, auto-fit price range.
 - P0 Axes: price axis and time axis with "nice" tick generation (2D text layer), date/time label formats per zoom.
 - P0 Crosshair with price/time tags.
@@ -40,6 +40,9 @@ Set up the repo so every later change is built, tested and measured.
 - P1 OHLC bar style, hollow candles, theme (dark/light).
 
 **Done when:** a 1M-bar chart pans and zooms with frame time p99 < 4 ms on the reference machine, and the bench harness records it.
+
+**Status (2026-12-18):** first cut in. Candles and volume come from one GPU buffer uploaded once. Pan (drag), zoom (wheel, anchored at the pointer, or at the right edge while the latest bar is visible) and double-click reset work. The price scale auto-fits; grid, crosshair, axis labels (Indian digit grouping) and legend are drawn. Local JSON data loads, with a synthetic fallback. Measured: 60 fps, engine CPU 0.6 ms p50 with 5,909 bars on screen (worker, WebGPU, integrated GPU). Still to do: chunked buffers, the 1M-bar bench, keyboard, price-axis drag, OHLC/hollow styles and themes.
+
 
 ## M2: Zoomed out, many panes
 

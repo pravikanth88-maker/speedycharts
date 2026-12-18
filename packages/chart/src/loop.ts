@@ -1,6 +1,8 @@
 // The frame loop shared by both hosts. It reads the latest input, lets the engine
-// decide whether to draw, and records timing. The engine does no GPU work when idle.
+// decide whether to draw, draws the engine's labels on the text layer, and records
+// timing. The engine does no GPU work when idle.
 import { absNow, type InputSnapshot } from "./control-block";
+import type { DataCommand } from "./protocol";
 import { StatsCollector, type FrameStats } from "./stats";
 import type { ChartEngine } from "./wasm/fastchart_wasm.js";
 
@@ -10,9 +12,12 @@ export interface InputSource {
 
 export interface LoopHandle {
   setContinuous(on: boolean): void;
+  data(command: DataCommand): void;
   stop(): void;
 }
 
+type TextCanvas = HTMLCanvasElement | OffscreenCanvas;
+type TextContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 type Raf = (cb: (t: number) => void) => number;
 type CancelRaf = (id: number) => void;
 
@@ -28,25 +33,80 @@ function frameScheduler(): { raf: Raf; cancel: CancelRaf } {
   };
 }
 
+const FONT = '12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const FONT_BOLD = '600 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+
+/** Draw the engine's labels: a flat array of [x, y, text, align, color, background, bold]. */
+function drawLabels(ctx: TextContext, canvas: TextCanvas, flat: unknown[], dpr: number) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.textBaseline = "middle";
+  for (let i = 0; i + 6 < flat.length; i += 7) {
+    const x = flat[i] as number;
+    const y = flat[i + 1] as number;
+    const text = flat[i + 2] as string;
+    const align = flat[i + 3] as CanvasTextAlign;
+    const color = flat[i + 4] as string;
+    const bg = flat[i + 5] as string | null;
+    ctx.font = flat[i + 6] ? FONT_BOLD : FONT;
+    ctx.textAlign = align;
+    if (bg) {
+      const w = ctx.measureText(text).width + 10;
+      const left = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.roundRect(left, y - 9, w, 18, 3);
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.fillText(text, align === "left" ? x + 5 : align === "right" ? x - 5 : x, y);
+    } else {
+      ctx.fillStyle = color;
+      ctx.fillText(text, x, y);
+    }
+  }
+}
+
 export function runLoop(
   engine: ChartEngine,
   input: InputSource,
+  text: TextCanvas,
   host: FrameStats["host"],
   report: (s: FrameStats) => void,
 ): LoopHandle {
   const { raf, cancel } = frameScheduler();
+  const ctx = text.getContext("2d") as TextContext | null;
   const stats = new StatsCollector(host);
   let lastSeq = -1;
   let pendingEventTime: number | null = null;
   let running = true;
   let id = 0;
+  let dpr = 1;
 
   const tick = (now: number) => {
     if (!running) return;
     const snap = input.read();
     if (snap.seq !== lastSeq) {
       lastSeq = snap.seq;
-      engine.setInput(snap.pointerX, snap.pointerY, snap.inside, snap.buttons, snap.cssWidth, snap.cssHeight, snap.dpr);
+      dpr = snap.dpr || 1;
+      const w = Math.max(1, Math.round(snap.cssWidth * dpr));
+      const h = Math.max(1, Math.round(snap.cssHeight * dpr));
+      if (text.width !== w || text.height !== h) {
+        text.width = w;
+        text.height = h;
+      }
+      engine.setInput(
+        snap.pointerX,
+        snap.pointerY,
+        snap.inside,
+        snap.buttons,
+        snap.cssWidth,
+        snap.cssHeight,
+        snap.dpr,
+        snap.wheelTotal,
+        snap.doubleClicks,
+        snap.dragTotalX,
+      );
       if (snap.eventTime > 0) pendingEventTime = snap.eventTime;
     }
 
@@ -54,6 +114,7 @@ export function runLoop(
     let rendered = false;
     try {
       rendered = engine.frame(now);
+      if (rendered && ctx) drawLabels(ctx, text, engine.labels() as unknown[], dpr);
     } catch (e) {
       // Device loss and surface errors surface here; keep the loop alive to report them.
       console.warn("fastchart frame failed:", e);
@@ -74,9 +135,19 @@ export function runLoop(
 
   return {
     setContinuous: (on) => engine.setContinuous(on),
+    data: (command) => applyData(engine, command),
     stop: () => {
       running = false;
       cancel(id);
     },
   };
+}
+
+export function applyData(engine: ChartEngine, command: DataCommand) {
+  if (command.type === "synthetic") {
+    engine.setSyntheticBars(command.count, command.seed);
+    return;
+  }
+  const d = command.data;
+  engine.setBars(d.symbol, d.detail, d.utcOffsetSecs, d.time, d.open, d.high, d.low, d.close, d.volume);
 }
