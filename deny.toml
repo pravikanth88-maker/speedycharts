@@ -7,6 +7,11 @@ all-features = false
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+  # chrono is unmaintained (no fixed release). It comes in through arrow/parquet for the
+  # store, and the adapters use it only for calendar dates. Revisit when arrow moves off it.
+  { id = "RUSTSEC-2026-0543", reason = "unmaintained, no vulnerability; required by arrow/parquet" },
+]
 
 [licenses]
 version = 2

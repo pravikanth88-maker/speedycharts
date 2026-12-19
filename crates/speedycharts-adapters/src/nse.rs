@@ -259,7 +259,7 @@ pub fn unzip_csv(zip: &[u8]) -> Result<Vec<u8>> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip))?;
     for i in 0..z.len() {
         let mut f = z.by_index(i)?;
-        if f.name().to_ascii_lowercase().ends_with(".csv") {
+        if f.name()?.to_ascii_lowercase().ends_with(".csv") {
             let mut v = Vec::with_capacity(f.size() as usize);
             f.read_to_end(&mut v)?;
             return Ok(v);
