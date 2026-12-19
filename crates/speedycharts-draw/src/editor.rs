@@ -687,6 +687,7 @@ impl Editor {
             let emph = Some(d.id) == hover || Some(d.id) == self.selected;
             scene.add(d, &buf, emph, text_on_box);
         }
+        scene.declutter();
         if let Some(d) = self.selected.and_then(|id| self.doc.drawing(id)) {
             scene.handles(d, v, background);
         }

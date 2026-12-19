@@ -65,7 +65,7 @@ pub enum Ink {
     Css(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Font {
     /// px; 0 is the chart's 12 px.
     pub size: u8,
@@ -1375,6 +1375,27 @@ pub struct Text {
     pub color: String,
     pub background: Option<String>,
     pub font: Font,
+    /// Typed by the user (text, notes, tables): never moved to make room.
+    pub fixed: bool,
+}
+
+impl Text {
+    /// Estimated box: (left, right, half height), in CSS px.
+    fn extent(&self) -> (f32, f32, f32) {
+        let px = self.font.px() as f32;
+        let pad = if self.background.is_some() { 8.0 } else { 2.0 };
+        let w = self.text.chars().count() as f32 * px * 0.6 + pad;
+        let (l, r) = match self.align {
+            Align::Left => (self.x, self.x + w),
+            Align::Right => (self.x - w, self.x),
+            Align::Center => (self.x - w / 2.0, self.x + w / 2.0),
+        };
+        (
+            l,
+            r,
+            (px + if self.background.is_some() { 6.0 } else { 3.0 }) / 2.0,
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1472,8 +1493,60 @@ impl Scene {
                     color: ink(i),
                     background: bg.as_ref().map(ink),
                     font: *font,
+                    fixed: d.kind.info().caps & crate::registry::cap::ASK != 0,
                 }),
             }
+        }
+    }
+
+    /// Moves labels that would overlap apart vertically: each colliding group
+    /// is stacked, then centred on where its labels wanted to be. Labels the
+    /// user typed stay put.
+    pub fn declutter(&mut self) {
+        let n = self.texts.len();
+        if !(2..=600).contains(&n) {
+            return;
+        }
+        let ext: Vec<(f32, f32, f32)> = self.texts.iter().map(Text::extent).collect();
+        let want: Vec<f32> = self.texts.iter().map(|t| t.y).collect();
+        let mut order: Vec<usize> = (0..n).filter(|&i| !self.texts[i].fixed).collect();
+        order.sort_by(|&a, &b| want[a].total_cmp(&want[b]));
+        let mut group: Vec<usize> = (0..n).collect();
+        fn root(g: &mut [usize], mut i: usize) -> usize {
+            while g[i] != i {
+                g[i] = g[g[i]];
+                i = g[i];
+            }
+            i
+        }
+        let mut y = want.clone();
+        let mut placed: Vec<usize> = Vec::with_capacity(n);
+        for &i in &order {
+            let (l, r, h) = ext[i];
+            // Push down past every placed label it overlaps, until clear.
+            for _ in 0..placed.len() + 1 {
+                let hit = placed.iter().copied().find(|&j| {
+                    let (lj, rj, hj) = ext[j];
+                    l < rj && lj < r && (y[i] - y[j]).abs() < h + hj
+                });
+                let Some(j) = hit else { break };
+                y[i] = y[j] + h + ext[j].2;
+                let (a, b) = (root(&mut group, i), root(&mut group, j));
+                group[a] = b;
+            }
+            placed.push(i);
+        }
+        // Centre each group on its labels' wanted positions.
+        let mut shift = vec![(0.0f32, 0u32); n];
+        for &i in &order {
+            let g = root(&mut group, i);
+            shift[g].0 += y[i] - want[i];
+            shift[g].1 += 1;
+        }
+        for &i in &order {
+            let g = root(&mut group, i);
+            let (s, k) = shift[g];
+            self.texts[i].y = y[i] - s / k as f32;
         }
     }
 
@@ -1716,5 +1789,52 @@ pub(crate) mod tests {
             out.iter()
                 .any(|p| matches!(p, Prim::Label { text, .. } if text == "30 bars, 30m"))
         );
+    }
+}
+
+#[cfg(test)]
+mod declutter_tests {
+    use super::*;
+
+    fn t(x: f32, y: f32, s: &str, fixed: bool) -> Text {
+        Text {
+            x,
+            y,
+            text: s.into(),
+            align: Align::Left,
+            color: String::new(),
+            background: None,
+            font: Font::default(),
+            fixed,
+        }
+    }
+
+    #[test]
+    fn colliding_labels_stack_around_where_they_wanted_to_be() {
+        let mut s = Scene {
+            texts: vec![
+                t(800.0, 100.0, "VAH 1,325.07", false),
+                t(800.0, 102.0, "POC 1,308.56", false),
+                t(805.0, 104.0, "VWAP 1,274.41", false),
+                // Far away: untouched.
+                t(100.0, 100.0, "0.5 (1,278.22)", false),
+                // Typed by the user: never moved, even when overlapped.
+                t(800.0, 300.0, "my note", true),
+                t(800.0, 300.0, "R² 0.30", false),
+            ],
+            ..Scene::default()
+        };
+        s.declutter();
+        let y: Vec<f32> = s.texts.iter().map(|t| t.y).collect();
+        // Stacked 15 px apart (12 px font + 3), centred on the mean 102.
+        assert!(
+            (y[0] - 87.0).abs() < 0.01
+                && (y[1] - 102.0).abs() < 0.01
+                && (y[2] - 117.0).abs() < 0.01,
+            "{y:?}"
+        );
+        assert_eq!(y[3], 100.0);
+        assert_eq!(y[4], 300.0);
+        assert_eq!(y[5], 300.0, "nothing movable to collide with");
     }
 }

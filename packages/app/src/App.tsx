@@ -21,7 +21,7 @@ import { DataSources, type OnImported } from "./DataSources";
 import { DebugOverlay } from "./DebugOverlay";
 import { isTauri } from "@tauri-apps/api/core";
 import { docGet, exportBars, exportJson, listLocalData, nativeTimeframe, timeframeChoices, type DataEntry } from "./data";
-import { TIMEFRAMES } from "./timeframe";
+import { normTf, TIMEFRAMES } from "./timeframe";
 import { DrawingProperties, DrawingToolbar, LayersPanel } from "./Drawings";
 import { IndicatorChips, IndicatorMenu, newIndicator, parseIndicators, type ActiveIndicator } from "./Indicators";
 import { LAYOUTS, LayoutPicker, LinkMenu, type Link } from "./Layout";
@@ -82,7 +82,7 @@ export function App() {
     const n = Number(params.get("layout"));
     return LAYOUTS.some((l) => l.count === n) ? n : 1;
   });
-  const [panels, setPanels] = useState<Panel[]>(() => [newPanel(params.get("symbol") ?? "", [], params.get("tf") ?? "")]);
+  const [panels, setPanels] = useState<Panel[]>(() => [newPanel(params.get("symbol") ?? "", [], normTf(params.get("tf") ?? ""))]);
   const [activeId, setActiveId] = useState(() => panels[0]!.id);
   const [link, setLink] = useState<Link>({ symbol: false, interval: true, crosshair: true, time: true });
 
