@@ -9,7 +9,7 @@ use rstar::{
 };
 
 use crate::geometry::{FIB_EXTENSION, View};
-use crate::model::{Anchor, Document, Kind};
+use crate::model::{Anchor, Document, Drawing, Kind};
 
 type Item = GeomWithData<Rectangle<[f64; 2]>, u32>;
 
@@ -26,24 +26,40 @@ pub struct HitIndex {
     len: usize,
 }
 
-fn unbounded(k: Kind) -> bool {
+/// Runs to the plot edges, or is sized in pixels in a way chart space cannot bound
+/// (circles, rotated rectangles, text boxes): kept in a list, checked one by one.
+fn unbounded(d: &Drawing) -> bool {
     matches!(
-        k,
-        Kind::Ray | Kind::ExtendedLine | Kind::HorizontalLine | Kind::VerticalLine
-    )
+        d.kind,
+        Kind::Ray
+            | Kind::ExtendedLine
+            | Kind::HorizontalLine
+            | Kind::HorizontalRay
+            | Kind::VerticalLine
+            | Kind::CrossLine
+            | Kind::Circle
+            | Kind::RotatedRectangle
+            | Kind::Note
+            | Kind::Comment
+            | Kind::Table
+    ) || d.params.extend_left
+        || d.params.extend_right
 }
 
+/// Has parts a few hundred pixels across at most around its anchors (labels,
+/// markers): queried with the wide box.
 fn wide(k: Kind) -> bool {
-    matches!(
+    !matches!(
         k,
-        Kind::Text
-            | Kind::Callout
-            | Kind::ArrowUp
-            | Kind::ArrowDown
-            | Kind::FibRetracement
-            | Kind::FibExtension
-            | Kind::PriceRange
-            | Kind::DateRange
+        Kind::Trendline
+            | Kind::Rectangle
+            | Kind::ParallelChannel
+            | Kind::Path
+            | Kind::Polyline
+            | Kind::Brush
+            | Kind::Triangle
+            | Kind::Ellipse
+            | Kind::Arc
     )
 }
 
@@ -60,7 +76,7 @@ impl HitIndex {
             }
             len += 1;
             let i = i as u32;
-            if unbounded(d.kind) {
+            if unbounded(d) {
                 unb.push(i);
                 continue;
             }
@@ -90,6 +106,13 @@ impl HitIndex {
                     };
                     pts.push([a[0], a[1] + c[1] - on]);
                     pts.push([b[0], b[1] + c[1] - on]);
+                }
+                Kind::Arc => {
+                    let (a, b, q) = (pts[0], pts[1], pts[2]);
+                    pts.push([
+                        2.0 * q[0] - (a[0] + b[0]) / 2.0,
+                        2.0 * q[1] - (a[1] + b[1]) / 2.0,
+                    ]);
                 }
                 _ => {}
             }

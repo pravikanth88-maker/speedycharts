@@ -268,6 +268,12 @@ impl ChartEngine {
     }
 
     /// The built-in indicators as JSON (see `IndicatorDef` in the TypeScript package).
+    /// The drawing tools, as JSON: `{categories: [{id, name}], tools: [{id, name, …}]}`.
+    #[wasm_bindgen(js_name = drawingCatalog)]
+    pub fn drawing_catalog(&self) -> String {
+        speedycharts_engine::drawing_catalog_json()
+    }
+
     #[wasm_bindgen(js_name = indicatorCatalog)]
     pub fn indicator_catalog(&self) -> String {
         crate::catalog::catalog_json()
@@ -444,7 +450,7 @@ impl ChartEngine {
     }
 
     /// Labels of the last rendered frame, as a flat array:
-    /// [x, y, text, align ("left"|"center"|"right"|"after"), color, background|null, bold]
+    /// [x, y, text, align ("left"|"center"|"right"|"after"), color, background|null, font: bold 1 + italic 2 + px × 4]
     /// per label. "after" labels start `x` pixels after the end of the previous label.
     pub fn labels(&self) -> js_sys::Array {
         let out = js_sys::Array::new();
@@ -465,7 +471,8 @@ impl ChartEngine {
                     .map(JsValue::from_str)
                     .unwrap_or(JsValue::NULL),
             );
-            out.push(&JsValue::from_bool(l.bold));
+            // Bold (1), italic (2) and size in px (times 4) in one number.
+            out.push(&JsValue::from_f64((l.font | l.bold as u16) as f64));
         }
         out
     }

@@ -4,8 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 use speedycharts_draw::{
-    Align as DrawAlign, Anchor, Document, Drawing, Editor, Kind, Magnet, Scene, Snap, TimeAxis,
-    Tool, View,
+    Align as DrawAlign, Anchor, Document, Drawing, Editor, Font, Kind, LineStyle, Magnet, Params,
+    Scene, Snap, TimeAxis, Tool, View,
 };
 use speedycharts_model::{Bars, PriceScale, TimeScale, format};
 use speedycharts_render::{Segment, ShapeVertex};
@@ -66,6 +66,14 @@ impl View for ChartView<'_> {
 
     fn price_text(&self, price: f64) -> String {
         format::price(price, self.decimals)
+    }
+
+    fn volume_between(&self, t0: f64, t1: f64) -> Option<f64> {
+        let n = self.times.len().min(self.bars.len());
+        let times = &self.times[..n];
+        let i = times.partition_point(|&t| (t as f64) < t0);
+        let j = times.partition_point(|&t| (t as f64) <= t1);
+        (i < j).then(|| self.bars.volume[i..j].iter().sum())
     }
 }
 
@@ -129,6 +137,19 @@ pub enum Command {
         dashed: Option<bool>,
         text: Option<String>,
         layer: Option<u32>,
+        /// Replaces the per-tool settings (line style, caps, fill, levels, text style,
+        /// risk, …).
+        params: Option<Params>,
+    },
+    /// Delete every drawing (one undo step).
+    Clear,
+    /// Lock or unlock every layer.
+    LockAll {
+        locked: bool,
+    },
+    /// Hide or show every layer.
+    HideAll {
+        hidden: bool,
     },
     AddLayer {
         name: String,
@@ -314,6 +335,7 @@ impl DrawState {
                 dashed,
                 text,
                 layer,
+                params,
             } => {
                 if let Some(l) = layer
                     && e.doc.layer(l).is_none()
@@ -329,6 +351,19 @@ impl DrawState {
                     }
                     if let Some(x) = dashed {
                         d.dashed = x;
+                        d.params.line = if x {
+                            LineStyle::Dashed
+                        } else {
+                            LineStyle::Solid
+                        };
+                    }
+                    if let Some(mut p) = params {
+                        p.text_size = p.text_size.clamp(0, 48);
+                        if let Some(o) = &mut p.fill_opacity {
+                            *o = o.clamp(0.0, 1.0);
+                        }
+                        d.dashed = p.line == LineStyle::Dashed;
+                        d.params = p;
                     }
                     if let Some(t) = text {
                         d.text = t;
@@ -364,6 +399,20 @@ impl DrawState {
                 }
             }),
             Command::RemoveLayer { id } => e.remove_layer(id),
+            Command::Clear => {
+                e.selected = None;
+                e.edit(|doc| doc.drawings.clear());
+            }
+            Command::LockAll { locked } => e.edit(|doc| {
+                for l in &mut doc.layers {
+                    l.locked = locked;
+                }
+            }),
+            Command::HideAll { hidden } => e.edit(|doc| {
+                for l in &mut doc.layers {
+                    l.visible = !hidden;
+                }
+            }),
             Command::ActiveLayer { id } => {
                 if e.doc.layer(id).is_none() {
                     return Err(format!("no layer {id}"));
@@ -380,7 +429,7 @@ impl DrawState {
         view: Option<&ChartView<'_>>,
         dpr: f64,
         background: [f32; 4],
-        mut text: impl FnMut(f64, f64, String, DrawAlign, String, Option<String>),
+        mut text: impl FnMut(f64, f64, String, DrawAlign, String, Option<String>, Font),
     ) {
         self.segs.clear();
         self.tris.clear();
@@ -411,7 +460,7 @@ impl DrawState {
             if y < 0.0 || y > v.h || x > v.w + 200.0 || x < -200.0 {
                 continue;
             }
-            text(x, y + v.top, t.text, t.align, t.color, t.background);
+            text(x, y + v.top, t.text, t.align, t.color, t.background, t.font);
         }
         self.clip = [
             0,
@@ -600,7 +649,7 @@ mod tests {
         ds.editor.set_tool(Tool::Draw(Kind::HorizontalLine));
         ds.editor.pointer_down(&v, Some(&v), [10.0, 50.0]);
         let mut texts = Vec::new();
-        ds.build(Some(&v), 2.0, [0.0; 4], |x, y, t, _, _, bg| {
+        ds.build(Some(&v), 2.0, [0.0; 4], |x, y, t, _, _, bg, _| {
             texts.push((x, y, t, bg))
         });
         // Rectangle: 2 fill triangles, 4 edges; line: 1 segment; handles: 2 dots.

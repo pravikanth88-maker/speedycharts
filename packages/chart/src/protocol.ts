@@ -93,23 +93,50 @@ export type FeedSpec =
   /** Synthetic trades at a fixed rate after a synthetic 1-second history (stress tests). */
   | { kind: "replay"; ticksPerSecond: number; historyBars?: number; startPrice?: number; seed?: number };
 
+/** Tool ids; `ChartHandle.drawingCatalog` lists them with names and categories. */
 export type DrawingKind =
   | "trendline"
   | "ray"
+  | "info_line"
   | "extended_line"
+  | "trend_angle"
   | "horizontal_line"
+  | "horizontal_ray"
   | "vertical_line"
-  | "rectangle"
+  | "cross_line"
   | "parallel_channel"
   | "fib_retracement"
   | "fib_extension"
-  | "text"
-  | "callout"
+  | "long_position"
+  | "short_position"
+  | "forecast"
+  | "path"
+  | "brush"
+  | "highlighter"
+  | "arrow"
+  | "arrow_marker"
   | "arrow_up"
   | "arrow_down"
-  | "path"
+  | "rectangle"
+  | "rotated_rectangle"
+  | "circle"
+  | "ellipse"
+  | "triangle"
+  | "polyline"
+  | "arc"
+  | "text"
+  | "callout"
+  | "note"
+  | "comment"
+  | "price_label"
+  | "price_note"
+  | "pin"
+  | "signpost"
+  | "flag"
+  | "table"
   | "price_range"
-  | "date_range";
+  | "date_range"
+  | "date_price_range";
 
 /** A drawing point: UTC seconds and price. Never a bar index, so it holds on every timeframe. */
 export interface DrawingAnchor {
@@ -124,9 +151,88 @@ export interface Drawing {
   /** `#rrggbb` */
   color: string;
   width: number;
+  /** Older documents' dashed flag; `params.line` supersedes it. */
   dashed: boolean;
   text: string;
   layer: number;
+  /** Per-tool settings; absent fields take their defaults. */
+  params?: DrawingParams;
+}
+
+export type LineStyle = "solid" | "dashed" | "dotted";
+export type LineCap = "none" | "arrow" | "dot";
+
+export interface DrawingLevel {
+  value: number;
+  /** `#rrggbb`; the drawing's colour when absent. */
+  color?: string;
+  enabled: boolean;
+}
+
+/** Position sizing: quantity = account × risk% ÷ stop distance, in whole lots (or `qty` when set). */
+export interface DrawingRisk {
+  account: number;
+  risk_pct: number;
+  lot: number;
+  qty: number;
+}
+
+export interface DrawingParams {
+  line?: LineStyle;
+  start_cap?: LineCap;
+  end_cap?: LineCap;
+  extend_left?: boolean;
+  extend_right?: boolean;
+  /** Fill `#rrggbb` (the drawing's colour when absent) and opacity 0..1. */
+  fill?: string;
+  fill_opacity?: number;
+  /** Custom Fibonacci levels (the standard ones when empty). */
+  levels?: DrawingLevel[];
+  /** px (12 when 0). */
+  text_size?: number;
+  bold?: boolean;
+  italic?: boolean;
+  text_background?: string;
+  text_align?: "left" | "center" | "right";
+  closed?: boolean;
+  collapsed?: boolean;
+  risk?: DrawingRisk;
+}
+
+/** Capability bits of a tool (what its properties offer). */
+export const TOOL_CAPS = {
+  line: 1,
+  fill: 2,
+  text: 4,
+  extend: 8,
+  caps: 16,
+  levels: 32,
+  risk: 64,
+  close: 128,
+  collapse: 256,
+  multiline: 512,
+  ask: 1024,
+} as const;
+
+/** A drawing tool, as `ChartHandle.drawingCatalog` lists it. */
+export interface DrawingToolDef {
+  id: DrawingKind;
+  name: string;
+  category: string;
+  /** "points": a fixed number of clicks; "open": click until double-click or Enter; "freehand": drag. */
+  placement: "points" | "open" | "freehand";
+  anchors: number;
+  clicks: number;
+  shortcut: string | null;
+  caps: number;
+  hint: string;
+  /** In the default favourites bar. */
+  favourite: boolean;
+}
+
+export interface DrawingCatalog {
+  categories: Array<{ id: string; name: string }>;
+  tools: DrawingToolDef[];
 }
 
 export interface DrawingLayer {
@@ -177,7 +283,11 @@ export type DrawingCommand =
   | { op: "cancel" }
   | { op: "finish" }
   | { op: "select"; id: number | null }
-  | { op: "style"; color?: string; width?: number; dashed?: boolean; text?: string; layer?: number }
+  | { op: "style"; color?: string; width?: number; dashed?: boolean; text?: string; layer?: number; params?: DrawingParams }
+  /** Delete every drawing (undo brings them back). */
+  | { op: "clear" }
+  | { op: "lockAll"; locked: boolean }
+  | { op: "hideAll"; hidden: boolean }
   | { op: "addLayer"; name: string; color: string }
   | { op: "updateLayer"; id: number; name?: string; visible?: boolean; locked?: boolean; color?: string }
   | { op: "removeLayer"; id: number }
@@ -213,7 +323,7 @@ export type ToWorker =
   | { type: "dispose" };
 
 export type FromWorker =
-  | { type: "ready"; info: RendererInfo; catalog: IndicatorDef[] }
+  | { type: "ready"; info: RendererInfo; catalog: IndicatorDef[]; tools: DrawingCatalog }
   | { type: "indicatorError"; id: number; message: string }
   | { type: "feedReport"; error?: string; info?: string }
   | { type: "drawings"; state: DrawingState }

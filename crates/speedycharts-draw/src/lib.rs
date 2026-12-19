@@ -11,9 +11,13 @@ pub mod editor;
 pub mod geometry;
 pub mod index;
 pub mod model;
+pub mod registry;
 pub mod time;
 
 pub use editor::{Editor, Hit, Magnet, Part, Snap, Tool};
-pub use geometry::{Align, Scene, Seg, Text, View};
-pub use model::{Anchor, Document, Drawing, Kind, Layer, rgba};
+pub use geometry::{Align, Font, Scene, Seg, Text, View};
+pub use model::{
+    Anchor, Cap, Document, Drawing, Kind, Layer, Level, LineStyle, Params, Risk, TextAlign, rgba,
+};
+pub use registry::{Category, Placement, TOOLS, ToolInfo, catalog_json};
 pub use time::TimeAxis;

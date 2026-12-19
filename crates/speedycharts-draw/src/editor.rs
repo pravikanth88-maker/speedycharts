@@ -1,7 +1,7 @@
 //! Creating and editing drawings: tools, selection, moving, handles, magnet,
 //! undo/redo and layers. Works in screen space through a [`View`].
 
-use crate::geometry::{Prim, Scene, View, prims, touches};
+use crate::geometry::{Prim, Scene, View, derive, prims, touches};
 use crate::index::HitIndex;
 use crate::model::{Anchor, Document, Drawing, Kind, Layer};
 
@@ -97,6 +97,33 @@ fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
 }
 
+/// Indices of the points Ramer–Douglas–Peucker keeps at `tol` px.
+fn simplify(pts: &[[f64; 2]], tol: f64) -> Vec<usize> {
+    let n = pts.len();
+    if n < 3 {
+        return (0..n).collect();
+    }
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    keep[n - 1] = true;
+    let mut stack = vec![(0, n - 1)];
+    while let Some((i, j)) = stack.pop() {
+        let (mut best, mut at) = (0.0, 0);
+        for k in i + 1..j {
+            let d = crate::geometry::seg_dist(pts[k], pts[i], pts[j]);
+            if d > best {
+                (best, at) = (d, k);
+            }
+        }
+        if best > tol {
+            keep[at] = true;
+            stack.push((i, at));
+            stack.push((at, j));
+        }
+    }
+    (0..n).filter(|&i| keep[i]).collect()
+}
+
 /// Cheap reject for lines that run to the plot edges (the R-tree cannot narrow
 /// them), before building their primitives.
 fn far(d: &Drawing, v: &dyn View, p: [f64; 2]) -> bool {
@@ -104,7 +131,13 @@ fn far(d: &Drawing, v: &dyn View, p: [f64; 2]) -> bool {
     match d.kind {
         // The price label sits on the line, 10 px either side.
         Kind::HorizontalLine => (a[1] - p[1]).abs() > HIT_TOL.max(10.0),
+        Kind::HorizontalRay => (a[1] - p[1]).abs() > HIT_TOL.max(10.0) || p[0] < a[0] - 120.0,
         Kind::VerticalLine => (a[0] - p[0]).abs() > HIT_TOL,
+        Kind::CrossLine => (a[0] - p[0]).abs() > HIT_TOL && (a[1] - p[1]).abs() > HIT_TOL.max(10.0),
+        Kind::Circle => {
+            let r = dist(a, v.to_screen(d.points[1]));
+            dist(a, p) > r + HIT_TOL
+        }
         Kind::Ray | Kind::ExtendedLine => {
             let b = v.to_screen(d.points[1]);
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -257,7 +290,7 @@ impl Editor {
         let Some(d) = self.doc.drawing_mut(id) else {
             return;
         };
-        if d.kind != Kind::Path {
+        if !d.kind.open() {
             return;
         }
         // Drop the trailing point that follows the pointer, and repeats.
@@ -273,6 +306,25 @@ impl Editor {
         }
         if pts.len() >= 2 {
             d.points = pts;
+            self.done_creating();
+        } else {
+            self.cancel_create();
+        }
+    }
+
+    /// A freehand stroke ended: thin its points, keep it if it has length.
+    fn end_stroke(&mut self, v: &dyn View) {
+        let Mode::Creating { id, .. } = self.mode else {
+            return;
+        };
+        let Some(d) = self.doc.drawing_mut(id) else {
+            return;
+        };
+        let screen: Vec<[f64; 2]> = d.points.iter().map(|&a| v.to_screen(a)).collect();
+        let keep = simplify(&screen, 0.75);
+        d.points = keep.iter().map(|&i| d.points[i]).collect();
+        let long = screen.iter().any(|&q| dist(q, screen[0]) > CLICK_PX);
+        if d.points.len() >= 2 && long {
             self.done_creating();
         } else {
             self.cancel_create();
@@ -331,6 +383,7 @@ impl Editor {
     pub fn hit(&mut self, v: &dyn View, p: [f64; 2]) -> Option<Hit> {
         if let Some(d) = self.selected.and_then(|id| self.doc.drawing(id))
             && self.doc.editable(d)
+            && !d.kind.freehand()
         {
             let near = d
                 .points
@@ -389,6 +442,12 @@ impl Editor {
                 return true;
             };
             match d.kind.anchors() {
+                // A stroke whose release was lost: end it here.
+                None if d.kind.freehand() => {
+                    self.index = None;
+                    self.end_stroke(v);
+                    return true;
+                }
                 None => {
                     // Path: fix this point, keep a moving one after it.
                     if let Some(last) = d.points.last_mut() {
@@ -402,7 +461,8 @@ impl Editor {
                     for q in &mut d.points[(k - 1).min(n - 1)..] {
                         *q = a;
                     }
-                    if k >= n {
+                    derive(d, true, None);
+                    if k >= d.kind.clicks() {
                         self.done_creating();
                     }
                 }
@@ -422,16 +482,19 @@ impl Editor {
                     .layer(self.layer)
                     .map_or_else(|| "#2962ff".to_string(), |l| l.color.clone());
                 let n = kind.anchors().unwrap_or(2);
-                self.doc.drawings.push(Drawing {
+                let mut d = Drawing {
                     id,
                     kind,
                     points: vec![a; n],
                     color,
-                    width: 1.5,
+                    width: if kind == Kind::Highlighter { 2.0 } else { 1.5 },
                     dashed: false,
                     text: String::new(),
                     layer: self.layer,
-                });
+                    params: Default::default(),
+                };
+                derive(&mut d, true, None);
+                self.doc.drawings.push(d);
                 self.index = None;
                 self.mode = Mode::Creating {
                     id,
@@ -439,7 +502,7 @@ impl Editor {
                     down: p,
                     before,
                 };
-                if n == 1 {
+                if kind.clicks() == 1 {
                     self.done_creating();
                 }
                 true
@@ -477,7 +540,16 @@ impl Editor {
                 let (id, placed) = (*id, *placed);
                 let a = self.anchor_at(v, s, p);
                 if let Some(d) = self.doc.drawing_mut(id) {
-                    if d.kind == Kind::Path {
+                    if d.kind.freehand() {
+                        // Add a point once the pointer has moved a little.
+                        let far = d
+                            .points
+                            .last()
+                            .is_none_or(|&l| dist(v.to_screen(l), p) >= 2.0);
+                        if far {
+                            d.points.push(a);
+                        }
+                    } else if d.kind.open() {
                         if let Some(last) = d.points.last_mut() {
                             *last = a;
                         }
@@ -486,6 +558,7 @@ impl Editor {
                         for q in &mut d.points[from..] {
                             *q = a;
                         }
+                        derive(d, true, None);
                     }
                 }
                 self.index = None;
@@ -531,6 +604,11 @@ impl Editor {
                 };
                 if let Some(d) = self.doc.drawing_mut(id) {
                     d.points = new;
+                    let moved = match part {
+                        Part::Handle(i) => Some(i),
+                        Part::Body => None,
+                    };
+                    derive(d, false, moved);
                 }
                 self.index = None;
             }
@@ -551,9 +629,14 @@ impl Editor {
         } = &self.mode
         {
             let (id, placed, down) = (*id, *placed, *down);
+            let kind = self.doc.drawing(id).map(|d| d.kind);
+            if kind.is_some_and(|k| k.freehand()) {
+                self.end_stroke(v);
+                return;
+            }
             // Press, drag, release places the second point (drag to draw).
-            let path = self.doc.drawing(id).is_some_and(|d| d.kind == Kind::Path);
-            if placed == 1 && !path && dist(p, down) > CLICK_PX {
+            let open = kind.is_some_and(|k| k.open());
+            if placed == 1 && !open && dist(p, down) > CLICK_PX {
                 self.pointer_down(v, s, p);
             }
             return;
@@ -655,6 +738,51 @@ mod tests {
         click(&mut e, [10.0, 400.0]);
         assert_eq!(e.doc.drawings.len(), 4);
         assert_eq!(e.revision, 4);
+    }
+
+    #[test]
+    fn freehand_strokes_and_positions() {
+        let mut e = Editor::default();
+        e.set_tool(Tool::Draw(Kind::Brush));
+        e.pointer_down(&Flat, None, [100.0, 100.0]);
+        for i in 1..=50 {
+            let x = 100.0 + i as f64 * 2.0;
+            e.pointer_move(&Flat, None, [x, 100.0 + (x / 10.0).sin() * 20.0]);
+        }
+        e.pointer_up(&Flat, None, [200.0, 100.0]);
+        let d = &e.doc.drawings[0];
+        assert_eq!(d.kind, Kind::Brush);
+        // Thinned, but still a curve.
+        assert!(
+            d.points.len() > 4 && d.points.len() < 50,
+            "{}",
+            d.points.len()
+        );
+        assert_eq!(e.tool, Tool::Cursor);
+        assert_eq!(e.selected, Some(d.id));
+        // A click with the brush leaves nothing.
+        e.set_tool(Tool::Draw(Kind::Highlighter));
+        click(&mut e, [300.0, 300.0]);
+        assert_eq!(e.doc.drawings.len(), 1);
+
+        // A long position: entry, then target; the stop mirrors the target.
+        e.set_tool(Tool::Draw(Kind::LongPosition));
+        click(&mut e, [100.0, 300.0]);
+        click(&mut e, [200.0, 250.0]);
+        let d = e.doc.drawings.last().unwrap().clone();
+        assert_eq!(d.points.len(), 3);
+        let (entry, target, stop) = (d.points[0].price, d.points[1].price, d.points[2].price);
+        assert!((entry - stop - (target - entry)).abs() < 1e-9);
+        assert_eq!(d.points[2].time, d.points[1].time);
+        // Dragging the stop's handle sideways moves the target's time with it.
+        e.selected = Some(d.id);
+        let s = Flat.to_screen(d.points[2]);
+        e.pointer_down(&Flat, None, s);
+        e.pointer_move(&Flat, None, [s[0] + 60.0, s[1] + 20.0]);
+        e.pointer_up(&Flat, None, [s[0] + 60.0, s[1] + 20.0]);
+        let d = e.doc.drawings.last().unwrap();
+        assert_eq!(d.points[1].time, d.points[2].time);
+        assert!(d.points[2].price < stop);
     }
 
     #[test]
@@ -783,7 +911,7 @@ mod tests {
             (seed >> 33) as f64 / (1u64 << 31) as f64 * m
         };
         for i in 0..1000u32 {
-            let kind = Kind::ALL[i as usize % Kind::ALL.len()];
+            let kind = Kind::all().nth(i as usize % Kind::all().count()).unwrap();
             let n = kind.anchors().unwrap_or(4);
             // Spread over 10x the screen, mostly off it, like a long history.
             let points = (0..n)
@@ -798,6 +926,7 @@ mod tests {
                 dashed: false,
                 text: String::new(),
                 layer: 0,
+                params: Default::default(),
             });
         }
         let mut e = Editor::new(doc);

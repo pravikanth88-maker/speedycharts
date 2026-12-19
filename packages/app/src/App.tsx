@@ -9,6 +9,7 @@ import {
   type DrawingState,
   type FrameStats,
   type HostKind,
+  type DrawingCatalog,
   type IndicatorDef,
   type RendererInfo,
   type ScaleName,
@@ -21,7 +22,7 @@ import { DebugOverlay } from "./DebugOverlay";
 import { isTauri } from "@tauri-apps/api/core";
 import { docGet, exportBars, exportJson, listLocalData, nativeTimeframe, timeframeChoices, type DataEntry } from "./data";
 import { TIMEFRAMES } from "./timeframe";
-import { DrawingProperties, DrawingToolbar, KIND_NAMES, LayersPanel } from "./Drawings";
+import { DrawingProperties, DrawingToolbar, LayersPanel } from "./Drawings";
 import { IndicatorChips, IndicatorMenu, newIndicator, parseIndicators, type ActiveIndicator } from "./Indicators";
 import { LAYOUTS, LayoutPicker, LinkMenu, type Link } from "./Layout";
 import { Palette, type PaletteItem } from "./Palette";
@@ -75,6 +76,7 @@ export function App() {
   const [forming, setForming] = useState(params.get("forming") === "1");
   const [dataHealth, setDataHealth] = useState(params.get("health") === "1");
   const [catalog, setCatalog] = useState<IndicatorDef[]>([]);
+  const [tools, setTools] = useState<DrawingCatalog | null>(null);
 
   const [count, setCount] = useState(() => {
     const n = Number(params.get("layout"));
@@ -206,6 +208,7 @@ export function App() {
       },
       onInfo: (info, error) => setInfos((m) => ({ ...m, [id]: { info, error } })),
       onCatalog: (c) => setCatalog((cur) => (cur.length ? cur : c)),
+      onTools: (c) => setTools((cur) => cur ?? c),
       onStats: (s) => id === activeRef.current && setStats(s),
       onMessage: (msg) => setMessages((m) => (m[id] === msg ? m : { ...m, [id]: msg })),
       onDrawings: (st) => setDrawStates((m) => ({ ...m, [id]: st })),
@@ -329,11 +332,12 @@ export function App() {
       group: "Indicators",
       run: () => setIndicators([...active.indicators, newIndicator(d, active.indicators)]),
     })),
-    ...(Object.entries(KIND_NAMES) as Array<[keyof typeof KIND_NAMES, string]>).map(([k, n]) => ({
-      id: `draw-${k}`,
-      label: `Draw: ${n}`,
+    ...(tools?.tools ?? []).map((t) => ({
+      id: `draw-${t.id}`,
+      label: `Draw: ${t.name}`,
+      detail: t.shortcut ?? undefined,
       group: "Drawings",
-      run: () => sendDrawing({ op: "tool", tool: k }),
+      run: () => sendDrawing({ op: "tool", tool: t.id }),
     })),
     { id: "undo", label: "Undo drawing", detail: "Ctrl+Z", group: "Drawings", run: () => sendDrawing({ op: "undo" }) },
     { id: "redo", label: "Redo drawing", detail: "Ctrl+Y", group: "Drawings", run: () => sendDrawing({ op: "redo" }) },
@@ -496,7 +500,7 @@ export function App() {
       </header>
       <IndicatorChips catalog={catalog} items={active.indicators} onChange={setIndicators} />
       <main className={watchOpen ? "stage with-watchlist" : "stage"}>
-        <DrawingToolbar state={drawState} send={sendDrawing} layersOpen={layersOpen} onLayers={() => setLayersOpen((o) => !o)} />
+        <DrawingToolbar state={drawState} catalog={tools} send={sendDrawing} layersOpen={layersOpen} onLayers={() => setLayersOpen((o) => !o)} />
         <div className="grid" style={{ gridTemplateColumns: `repeat(${layout.cols}, 1fr)`, gridTemplateRows: `repeat(${layout.rows}, 1fr)` }}>
           {panels.map((p) => (
             <ChartPanel
@@ -537,7 +541,7 @@ export function App() {
             onClose={() => setPalette(null)}
           />
         )}
-        <DrawingProperties state={drawState} send={sendDrawing} />
+        <DrawingProperties state={drawState} catalog={tools} send={sendDrawing} />
         {layersOpen && <LayersPanel state={drawState} send={sendDrawing} onClose={() => setLayersOpen(false)} />}
         {debug && (
           <DebugOverlay

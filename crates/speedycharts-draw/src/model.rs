@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::registry::{self, Placement, TOOLS, ToolInfo, cap};
+
 /// A point of a drawing: UTC time in seconds (fractional: inside a bar) and price.
 /// Never a bar index, so a drawing sits at the same time and price on every timeframe.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -31,85 +33,219 @@ pub enum Kind {
     Path,
     PriceRange,
     DateRange,
+    // M5b.
+    InfoLine,
+    TrendAngle,
+    HorizontalRay,
+    CrossLine,
+    DatePriceRange,
+    Brush,
+    Highlighter,
+    Arrow,
+    ArrowMarker,
+    RotatedRectangle,
+    Circle,
+    Ellipse,
+    Triangle,
+    Polyline,
+    Arc,
+    LongPosition,
+    ShortPosition,
+    #[serde(rename = "forecast")]
+    ForecastBox,
+    PriceLabel,
+    PriceNote,
+    Note,
+    Pin,
+    Comment,
+    Signpost,
+    Flag,
+    Table,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 16] = [
-        Kind::Trendline,
-        Kind::Ray,
-        Kind::ExtendedLine,
-        Kind::HorizontalLine,
-        Kind::VerticalLine,
-        Kind::Rectangle,
-        Kind::ParallelChannel,
-        Kind::FibRetracement,
-        Kind::FibExtension,
-        Kind::Text,
-        Kind::Callout,
-        Kind::ArrowUp,
-        Kind::ArrowDown,
-        Kind::Path,
-        Kind::PriceRange,
-        Kind::DateRange,
-    ];
+    /// Every kind, in toolbar order.
+    pub fn all() -> impl Iterator<Item = Kind> {
+        TOOLS.iter().map(|t| t.kind)
+    }
 
-    /// Anchors a finished drawing has; None for open-ended ones (a path).
+    pub fn info(self) -> &'static ToolInfo {
+        registry::info(self)
+    }
+
+    /// Anchors a finished drawing has; None for open-ended ones (paths, brushes).
     pub fn anchors(self) -> Option<usize> {
-        Some(match self {
-            Kind::HorizontalLine
-            | Kind::VerticalLine
-            | Kind::Text
-            | Kind::ArrowUp
-            | Kind::ArrowDown => 1,
-            Kind::ParallelChannel | Kind::FibExtension => 3,
-            Kind::Path => return None,
-            _ => 2,
-        })
+        let i = self.info();
+        (i.placement == Placement::Points).then_some(i.anchors)
+    }
+
+    /// Clicks that place it (the rest of its anchors are derived).
+    pub fn clicks(self) -> usize {
+        self.info().clicks
+    }
+
+    /// Drawn by pressing and dragging.
+    pub fn freehand(self) -> bool {
+        self.info().placement == Placement::Freehand
+    }
+
+    /// Placed by clicking points until double-click or Enter.
+    pub fn open(self) -> bool {
+        self.info().placement == Placement::Open
     }
 
     pub fn id(self) -> &'static str {
-        match self {
-            Kind::Trendline => "trendline",
-            Kind::Ray => "ray",
-            Kind::ExtendedLine => "extended_line",
-            Kind::HorizontalLine => "horizontal_line",
-            Kind::VerticalLine => "vertical_line",
-            Kind::Rectangle => "rectangle",
-            Kind::ParallelChannel => "parallel_channel",
-            Kind::FibRetracement => "fib_retracement",
-            Kind::FibExtension => "fib_extension",
-            Kind::Text => "text",
-            Kind::Callout => "callout",
-            Kind::ArrowUp => "arrow_up",
-            Kind::ArrowDown => "arrow_down",
-            Kind::Path => "path",
-            Kind::PriceRange => "price_range",
-            Kind::DateRange => "date_range",
-        }
+        self.info().id
     }
 
     pub fn from_id(id: &str) -> Option<Kind> {
-        Kind::ALL.into_iter().find(|k| k.id() == id)
+        TOOLS.iter().find(|t| t.id == id).map(|t| t.kind)
     }
 
     /// Takes text (shown on the chart).
     pub fn has_text(self) -> bool {
-        matches!(
-            self,
-            Kind::Text | Kind::Callout | Kind::ArrowUp | Kind::ArrowDown
-        )
+        self.info().caps & cap::TEXT != 0
     }
 
     /// Drawn with a translucent fill.
     pub fn filled(self) -> bool {
-        matches!(
-            self,
-            Kind::Rectangle
-                | Kind::ParallelChannel
-                | Kind::PriceRange
-                | Kind::DateRange
-                | Kind::FibRetracement
-        )
+        self.info().caps & cap::FILL != 0
+    }
+}
+
+/// Line style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+/// What ends a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cap {
+    #[default]
+    None,
+    Arrow,
+    Dot,
+}
+
+/// Where text sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// A custom level (Fibonacci).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Level {
+    pub value: f64,
+    /// `#rrggbb`; the drawing's colour when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+/// Risk settings of a position.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Risk {
+    /// Account size, in the instrument's currency.
+    pub account: f64,
+    /// Risked per trade, % of the account.
+    pub risk_pct: f64,
+    /// Units per lot (quantity is rounded down to whole lots).
+    pub lot: f64,
+    /// Fixed quantity, overriding the risk sizing when above zero.
+    pub qty: f64,
+}
+
+impl Default for Risk {
+    fn default() -> Self {
+        Self {
+            account: 100_000.0,
+            risk_pct: 1.0,
+            lot: 1.0,
+            qty: 0.0,
+        }
+    }
+}
+
+impl Risk {
+    /// Units to trade for a stop `stop_dist` away (risk sizing, whole lots).
+    pub fn quantity(&self, stop_dist: f64) -> f64 {
+        if self.qty > 0.0 {
+            return self.qty;
+        }
+        let lot = if self.lot > 0.0 { self.lot } else { 1.0 };
+        if stop_dist <= 0.0 || !stop_dist.is_finite() {
+            return 0.0;
+        }
+        ((self.account * self.risk_pct / 100.0 / stop_dist) / lot).floor() * lot
+    }
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+/// Per-tool settings. Every field has a default and is left out of the JSON while it
+/// has it, so documents saved before these existed load unchanged.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Params {
+    #[serde(skip_serializing_if = "is_default")]
+    pub line: LineStyle,
+    #[serde(skip_serializing_if = "is_default")]
+    pub start_cap: Cap,
+    #[serde(skip_serializing_if = "is_default")]
+    pub end_cap: Cap,
+    #[serde(skip_serializing_if = "is_default")]
+    pub extend_left: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub extend_right: bool,
+    /// Fill colour, `#rrggbb` (the drawing's colour when absent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    /// Fill opacity 0..1 (the tool's default when absent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill_opacity: Option<f32>,
+    /// Custom levels (Fibonacci); the standard ones when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<Level>,
+    /// Text size, px (12 when 0).
+    #[serde(skip_serializing_if = "is_default")]
+    pub text_size: u8,
+    #[serde(skip_serializing_if = "is_default")]
+    pub bold: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub italic: bool,
+    /// Text background, `#rrggbb`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_background: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub text_align: TextAlign,
+    /// Polyline: join the last point to the first.
+    #[serde(skip_serializing_if = "is_default")]
+    pub closed: bool,
+    /// Note: show only its marker.
+    #[serde(skip_serializing_if = "is_default")]
+    pub collapsed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
+}
+
+impl Params {
+    pub fn risk(&self) -> Risk {
+        self.risk.clone().unwrap_or_default()
     }
 }
 
@@ -127,12 +263,16 @@ pub struct Drawing {
     /// Line width, CSS px.
     #[serde(default = "default_width")]
     pub width: f32,
+    /// Kept for documents written before the line style; dashed when set and the
+    /// style is solid.
     #[serde(default)]
     pub dashed: bool,
     #[serde(default)]
     pub text: String,
     #[serde(default)]
     pub layer: u32,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub params: Params,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -269,6 +409,7 @@ mod tests {
             dashed: true,
             text: String::new(),
             layer: 0,
+            params: Params::default(),
         });
         let back = Document::from_json(&doc.to_json()).unwrap();
         assert_eq!(back, doc);
@@ -283,8 +424,20 @@ mod tests {
         assert_eq!(d.drawings[0].width, 1.5);
         assert!(d.layers[0].visible);
         assert_eq!(d.next_id(), 3);
-        for k in Kind::ALL {
+        for k in Kind::all() {
             assert_eq!(Kind::from_id(k.id()), Some(k));
         }
+        // Params are left out while default, and round-trip when set.
+        assert!(!doc.to_json().contains("params"));
+        let mut d2 = doc.clone();
+        d2.drawings[0].params.levels = vec![Level {
+            value: 0.65,
+            color: Some("#00ff00".into()),
+            enabled: true,
+        }];
+        d2.drawings[0].params.risk = Some(Risk::default());
+        d2.drawings[0].params.line = LineStyle::Dotted;
+        assert_eq!(Document::from_json(&d2.to_json()).unwrap(), d2);
+        assert_eq!(Risk::default().quantity(25.0), 40.0);
     }
 }

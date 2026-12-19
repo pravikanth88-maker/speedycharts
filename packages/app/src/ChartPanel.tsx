@@ -6,6 +6,7 @@ import {
   type Backend,
   type ChartHandle,
   type ChartLook,
+  type DrawingCatalog,
   type DrawingState,
   type FrameStats,
   type HostKind,
@@ -21,6 +22,7 @@ export interface PanelEvents {
   onHandle: (h: ChartHandle | null) => void;
   onInfo: (info: RendererInfo | null, error: string | null) => void;
   onCatalog: (c: IndicatorDef[]) => void;
+  onTools: (c: DrawingCatalog) => void;
   onStats: (s: FrameStats) => void;
   onMessage: (m: string | null) => void;
   onDrawings: (st: DrawingState) => void;
@@ -101,6 +103,7 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
       (e: unknown) => live && ev.current.onInfo(null, String(e)),
     );
     void chart.indicatorCatalog.then((c) => live && ev.current.onCatalog(c));
+    void chart.drawingCatalog.then((c) => live && ev.current.onTools(c));
     return () => {
       live = false;
       flushSave();

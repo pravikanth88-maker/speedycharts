@@ -28,6 +28,8 @@ mod theme;
 
 use data::{Chunk, LOD_MIN_GROUPS, Series, free_levels};
 use drawings::{ChartView, DrawState};
+/// The drawing tools and their categories, as JSON (for the host's toolbar).
+pub use speedycharts_draw::catalog_json as drawing_catalog_json;
 use speedycharts_feed::{BarBuilder, FeedStatus};
 pub use speedycharts_feed::{DataState, FeedKind, Interval, Session, Tick};
 pub use speedycharts_model::ScaleMode;
@@ -120,6 +122,8 @@ pub struct Label {
     /// Background box colour, if any.
     pub background: Option<Cow<'static, str>>,
     pub bold: bool,
+    /// Size in px times 4, plus 2 when italic (0: the default 12 px upright).
+    pub font: u16,
 }
 
 /// Metadata shown in the legend.
@@ -764,7 +768,7 @@ impl Engine {
             view.as_ref(),
             dpr,
             bg,
-            |x, y, text, align, color, background| {
+            |x, y, text, align, color, background, f| {
                 labels.push(Label {
                     x: x as f32,
                     y: y as f32,
@@ -776,7 +780,8 @@ impl Engine {
                     },
                     color: Cow::Owned(color),
                     background: background.map(Cow::Owned),
-                    bold: false,
+                    bold: f.bold,
+                    font: f.size as u16 * 4 + if f.italic { 2 } else { 0 },
                 })
             },
         );
@@ -1133,7 +1138,7 @@ impl Engine {
             && e.doc.drawings.len() > count
             && e.selected
                 .and_then(|id| e.doc.drawing(id))
-                .is_some_and(|d| d.kind.has_text())
+                .is_some_and(|d| d.kind.info().caps & speedycharts_draw::registry::cap::ASK != 0)
         {
             self.drawings.text_request += 1;
         }

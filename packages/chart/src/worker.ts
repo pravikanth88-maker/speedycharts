@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 // WorkerHost: the engine and its frame loop live here, away from the page's main thread.
 import { ControlBlockReader, type InputSnapshot } from "./control-block";
-import { applyIndicator, catalogOf, runLoop, type InputSource, type LoopHandle } from "./loop";
+import { applyIndicator, catalogOf, runLoop, toolCatalogOf, type InputSource, type LoopHandle } from "./loop";
 import type {
   ChartLook,
   DataCommand,
@@ -78,7 +78,7 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
         pendingFeed = null;
         for (const [id, spec] of indicators) indicator(id, spec);
         for (const c of pendingDrawing.splice(0)) drawing(c);
-        post({ type: "ready", info: engine.info() as RendererInfo, catalog: catalogOf(engine) });
+        post({ type: "ready", info: engine.info() as RendererInfo, catalog: catalogOf(engine), tools: toolCatalogOf(engine) });
       } catch (e) {
         post({ type: "error", message: String(e) });
       }

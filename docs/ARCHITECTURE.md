@@ -106,7 +106,7 @@ speedycharts/
     speedycharts-ta/       technical indicators: batch + incremental, same code             (no GPU, no I/O)
     speedycharts-options/  option pricing (Black-76, BSM), implied vol, Greeks, strategy plans  (no GPU, no I/O)
     speedycharts-render/   wgpu pipelines, WGSL shaders, text layer, frame graph
-    speedycharts-draw/     drawing tools: anchors, time axis, tool geometry, R-tree hit-test, editor  (no GPU, no I/O)
+    speedycharts-draw/     drawing tools: tool registry, anchors, time axis, tool geometry, R-tree hit-test, editor  (no GPU, no I/O)
     speedycharts-engine/   panes, layouts, input, camera, crosshair, drawings, hit-test, replay, sync
     speedycharts-wasm/     wasm-bindgen API for the worker; message protocol
     speedycharts-feed/     source adapter trait, normaliser, bar aggregation, subscriptions (native)

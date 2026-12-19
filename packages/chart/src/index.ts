@@ -15,7 +15,7 @@ import {
   emptySnapshot,
   type InputSnapshot,
 } from "./control-block";
-import { applyData, applyIndicator, applyLook, catalogOf, runLoop, type LoopHandle } from "./loop";
+import { applyData, applyIndicator, applyLook, catalogOf, runLoop, toolCatalogOf, type LoopHandle } from "./loop";
 import type {
   Backend,
   BarData,
@@ -24,11 +24,18 @@ import type {
   DataCommand,
   Drawing,
   DrawingAnchor,
+  DrawingCatalog,
   DrawingCommand,
   DrawingDocument,
   DrawingKind,
   DrawingLayer,
+  DrawingLevel,
+  DrawingParams,
+  DrawingRisk,
   DrawingState,
+  DrawingToolDef,
+  LineCap,
+  LineStyle,
   FeedSpec,
   FromWorker,
   MagnetMode,
@@ -42,6 +49,7 @@ import type {
 } from "./protocol";
 import type { FrameStats } from "./stats";
 import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
+export { TOOL_CAPS } from "./protocol";
 
 export type {
   Backend,
@@ -50,11 +58,18 @@ export type {
   ChartStyle,
   Drawing,
   DrawingAnchor,
+  DrawingCatalog,
   DrawingCommand,
   DrawingDocument,
   DrawingKind,
   DrawingLayer,
+  DrawingLevel,
+  DrawingParams,
+  DrawingRisk,
   DrawingState,
+  DrawingToolDef,
+  LineCap,
+  LineStyle,
   FeedSpec,
   FrameStats,
   IndicatorDef,
@@ -108,6 +123,8 @@ export interface ChartHandle {
   setLook(look: ChartLook): void;
   /** The built-in indicators; resolves with `ready`. */
   readonly indicatorCatalog: Promise<IndicatorDef[]>;
+  /** The drawing tools and their categories; resolves with `ready`. */
+  readonly drawingCatalog: Promise<DrawingCatalog>;
   /** Show an indicator under your own `id` (adds it, or replaces what `id` showed). */
   setIndicator(id: number, spec: IndicatorSpec): void;
   removeIndicator(id: number): void;
@@ -347,11 +364,14 @@ function workerHost(
   const offText = text.transferControlToOffscreen();
   let resolveCatalog: (c: IndicatorDef[]) => void = () => {};
   const indicatorCatalog = new Promise<IndicatorDef[]>((r) => (resolveCatalog = r));
+  let resolveTools: (c: DrawingCatalog) => void = () => {};
+  const drawingCatalog = new Promise<DrawingCatalog>((r) => (resolveTools = r));
   const ready = new Promise<RendererInfo>((resolve, reject) => {
     worker.onmessage = (ev: MessageEvent<FromWorker>) => {
       const m = ev.data;
       if (m.type === "ready") {
         resolveCatalog(m.catalog);
+        resolveTools(m.tools);
         resolve(m.info);
       } else if (m.type === "indicatorError") opts.onIndicatorError?.(m.id, m.message);
       else if (m.type === "feedReport") opts.onFeedReport?.({ error: m.error, info: m.info });
@@ -381,6 +401,7 @@ function workerHost(
     setFeed: (spec) => send({ type: "feed", spec }),
     setLook: (look) => send({ type: "look", look }),
     indicatorCatalog,
+    drawingCatalog,
     setIndicator: (id, spec) => send({ type: "indicator", id, spec }),
     removeIndicator: (id) => send({ type: "indicator", id, spec: null }),
     drawing: (command) => send({ type: "drawing", command }),
@@ -447,6 +468,8 @@ function mainThreadHost(
   };
   let resolveCatalog: (c: IndicatorDef[]) => void = () => {};
   const indicatorCatalog = new Promise<IndicatorDef[]>((r) => (resolveCatalog = r));
+  let resolveTools: (c: DrawingCatalog) => void = () => {};
+  const drawingCatalog = new Promise<DrawingCatalog>((r) => (resolveTools = r));
 
   const ready = (async () => {
     const wasm = await import("./wasm/speedycharts_wasm.js");
@@ -462,6 +485,7 @@ function mainThreadHost(
     pendingData = null;
     for (const [id, spec] of indicators) indicator(id, spec);
     resolveCatalog(catalogOf(engine));
+    resolveTools(toolCatalogOf(engine));
     loop = runLoop(
       engine,
       reader ?? { read: () => latest },
@@ -507,6 +531,7 @@ function mainThreadHost(
       loop?.options(l);
     },
     indicatorCatalog,
+    drawingCatalog,
     setIndicator: (id, spec) => {
       indicators.set(id, spec);
       indicator(id, spec);

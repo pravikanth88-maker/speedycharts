@@ -41,6 +41,7 @@ fn label(x: f64, y: f64, text: String, align: Align, color: impl Into<Cow<'stati
         color: color.into(),
         background: None,
         bold: false,
+        font: 0,
     }
 }
 
@@ -420,6 +421,7 @@ impl Engine {
                         self.labels.push(Label {
                             background: Some(css.into()),
                             bold: true,
+                            font: 0,
                             ..label(
                                 pw + 4.0,
                                 ly,
@@ -551,6 +553,7 @@ impl Engine {
             ));
             self.labels.push(Label {
                 bold: tick.major,
+                font: 0,
                 ..label(
                     x,
                     ph + AXIS_H * 0.5,
@@ -721,6 +724,7 @@ impl Engine {
         };
         self.labels.push(Label {
             bold: true,
+            font: 0,
             ..label(
                 10.0,
                 13.0,
@@ -732,6 +736,7 @@ impl Engine {
         if let Some(b) = self.badge(self.now_ms) {
             self.labels.push(Label {
                 bold: true,
+                font: 0,
                 ..label(14.0, 13.0, b.text, Align::After, b.color)
             });
         }

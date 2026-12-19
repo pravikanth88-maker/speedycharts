@@ -6,6 +6,7 @@ import { startFeed, type FeedHandle, type FeedReport } from "./feed";
 import type {
   ChartLook,
   DataCommand,
+  DrawingCatalog,
   DrawingCommand,
   DrawingState,
   FeedSpec,
@@ -51,8 +52,18 @@ function frameScheduler(): { raf: Raf; cancel: CancelRaf } {
   };
 }
 
-const FONT = '12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-const FONT_BOLD = '600 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const FACE = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const fonts = new Map<number, string>();
+/** Font from the engine's packed number: bold 1, italic 2, px × 4 (0 = 12 px). */
+function fontOf(f: unknown): string {
+  const n = typeof f === "number" ? f : f ? 1 : 0;
+  let s = fonts.get(n);
+  if (!s) {
+    s = `${n & 2 ? "italic " : ""}${n & 1 ? "600 " : ""}${n >> 2 || 12}px ${FACE}`;
+    fonts.set(n, s);
+  }
+  return s;
+}
 
 /** Draw the engine's labels: a flat array of [x, y, text, align, color, background, bold]. */
 function drawLabels(ctx: TextContext, canvas: TextCanvas, flat: unknown[], dpr: number) {
@@ -69,7 +80,7 @@ function drawLabels(ctx: TextContext, canvas: TextCanvas, flat: unknown[], dpr: 
     let align = flat[i + 3] as CanvasTextAlign | "after";
     const color = flat[i + 4] as string;
     const bg = flat[i + 5] as string | null;
-    ctx.font = flat[i + 6] ? FONT_BOLD : FONT;
+    ctx.font = fontOf(flat[i + 6]);
     if (align === "after") {
       x += end;
       align = "left";
@@ -81,7 +92,8 @@ function drawLabels(ctx: TextContext, canvas: TextCanvas, flat: unknown[], dpr: 
       const left = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
       ctx.fillStyle = bg;
       ctx.beginPath();
-      ctx.roundRect(left, y - 9, w, 18, 3);
+      const h = Math.max(18, (Number(flat[i + 6]) >> 2) * 1.5);
+      ctx.roundRect(left, y - h / 2, w, h, 3);
       ctx.fill();
       ctx.fillStyle = color;
       ctx.fillText(text, align === "left" ? x + 5 : align === "right" ? x - 5 : x, y);
@@ -265,6 +277,10 @@ export function applyIndicator(engine: ChartEngine, id: number, spec: IndicatorS
   } catch (e) {
     return String(e);
   }
+}
+
+export function toolCatalogOf(engine: ChartEngine): DrawingCatalog {
+  return JSON.parse(engine.drawingCatalog()) as DrawingCatalog;
 }
 
 export function catalogOf(engine: ChartEngine): IndicatorDef[] {
