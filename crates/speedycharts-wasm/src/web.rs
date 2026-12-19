@@ -491,6 +491,45 @@ impl ChartEngine {
         self.engine.drawing_state()
     }
 
+    /// Mark gaps and suspect bars (data health) on the chart.
+    #[wasm_bindgen(js_name = setDataHealth)]
+    pub fn set_data_health(&mut self, on: bool) {
+        self.engine.set_data_health(on);
+    }
+
+    /// Linked charts: show another chart's crosshair at `time` (UTC seconds); NaN clears it.
+    #[wasm_bindgen(js_name = setLinkedTime)]
+    pub fn set_linked_time(&mut self, time: f64) {
+        self.engine
+            .set_linked_time(time.is_finite().then_some(time));
+    }
+
+    /// Time of the bar under the crosshair (UTC seconds), or NaN.
+    #[wasm_bindgen(js_name = hoverTime)]
+    pub fn hover_time(&self) -> f64 {
+        self.engine.hover_time().unwrap_or(f64::NAN)
+    }
+
+    /// Changes when the user pans or zooms (poll it each frame).
+    #[wasm_bindgen(js_name = viewVersion)]
+    pub fn view_version(&self) -> f64 {
+        self.engine.view_version() as f64
+    }
+
+    /// [left, right] times of the plot edges (UTC seconds), or empty before the view exists.
+    #[wasm_bindgen(js_name = viewTimes)]
+    pub fn view_times(&self) -> Vec<f64> {
+        self.engine
+            .view_times()
+            .map_or_else(Vec::new, |(l, r)| vec![l, r])
+    }
+
+    /// Show the time range [left, right] (UTC seconds).
+    #[wasm_bindgen(js_name = setViewTimes)]
+    pub fn set_view_times(&mut self, left: f64, right: f64) {
+        self.engine.set_view_times(left, right);
+    }
+
     #[wasm_bindgen(js_name = setContinuous)]
     pub fn set_continuous(&mut self, on: bool) {
         self.engine.set_continuous(on);

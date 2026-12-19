@@ -14,7 +14,7 @@ pub mod bars;
 pub mod import;
 
 pub use app::{AppStore, Instrument, SqliteAppStore};
-pub use bars::{BarStore, ParquetBarStore, SeriesKey, SeriesMeta, SeriesSummary};
+pub use bars::{BarStore, ParquetBarStore, SeriesKey, SeriesMeta, SeriesSummary, parquet_bytes};
 
 /// The bar columns type, re-exported so users of the store need not depend on the
 /// model crate.

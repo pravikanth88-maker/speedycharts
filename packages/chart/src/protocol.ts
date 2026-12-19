@@ -39,6 +39,8 @@ export interface ChartLook {
   theme?: ThemeName;
   /** The last bar is still forming (live data): its indicator values are drawn as provisional. */
   lastBarForming?: boolean;
+  /** Mark gaps and suspect bars (outliers, broken bars, likely unadjusted splits). */
+  dataHealth?: boolean;
 }
 
 export interface IndicatorParamDef {
@@ -204,6 +206,10 @@ export type ToWorker =
   | { type: "indicator"; id: number; spec: IndicatorSpec | null }
   | { type: "feed"; spec: FeedSpec | null }
   | { type: "drawing"; command: DrawingCommand }
+  /** Linked charts: another chart's crosshair time (UTC seconds), or null. */
+  | { type: "link"; time: number | null }
+  /** Linked charts: show this time range (UTC seconds). */
+  | { type: "view"; left: number; right: number }
   | { type: "dispose" };
 
 export type FromWorker =
@@ -214,4 +220,6 @@ export type FromWorker =
   | { type: "drawingError"; message: string }
   | { type: "error"; message: string }
   | { type: "stats"; stats: FrameStats }
-  | { type: "cursor"; cursor: string };
+  | { type: "cursor"; cursor: string }
+  | { type: "hover"; time: number | null }
+  | { type: "view"; left: number; right: number };

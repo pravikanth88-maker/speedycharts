@@ -1,13 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  createChart,
   sharedMemoryAvailable,
   type Backend,
   type ChartHandle,
+  type ChartLook,
   type ChartStyle,
   type DrawingCommand,
   type DrawingState,
-  type FeedSpec,
   type FrameStats,
   type HostKind,
   type IndicatorDef,
@@ -16,29 +15,16 @@ import {
   type ThemeName,
   type VolumeMode,
 } from "@speedycharts/chart";
+import { ChartPanel, type PanelEvents } from "./ChartPanel";
 import { DebugOverlay } from "./DebugOverlay";
-import { drawingKey, listLocalData, loadDrawings, loadLocalBars, saveDrawings, type DataEntry } from "./data";
-import { DrawingProperties, DrawingToolbar, LayersPanel } from "./Drawings";
-import { IndicatorChips, IndicatorMenu, parseIndicators, type ActiveIndicator } from "./Indicators";
-
-const DEMO = "__demo__";
-/** A million synthetic bars, to try the level-of-detail path. */
-const DEMO_1M = "__demo_1m__";
-/** Ten years of synthetic 1-minute bars in NSE sessions (about 940,000 bars). */
-const DEMO_INTRADAY = "__demo_1min__";
-
-/** Streaming sources, by symbol value. */
-const FEEDS: Record<string, { label: string; spec: FeedSpec }> = {
-  "live:BTCUSDT:1s": { label: "BTCUSDT · Binance live, 1 s", spec: { kind: "binance", symbol: "BTCUSDT", interval: "1s", historyBars: 10_000 } },
-  "live:BTCUSDT:1m": { label: "BTCUSDT · Binance live, 1 min", spec: { kind: "binance", symbol: "BTCUSDT", interval: "1m", historyBars: 10_000 } },
-  "live:ETHUSDT:1m": { label: "ETHUSDT · Binance live, 1 min", spec: { kind: "binance", symbol: "ETHUSDT", interval: "1m", historyBars: 10_000 } },
-  "replay:1k": { label: "Replay, 1,000 trades/s", spec: { kind: "replay", ticksPerSecond: 1_000 } },
-  "replay:200k": { label: "Replay, 200,000 trades/s", spec: { kind: "replay", ticksPerSecond: 200_000 } },
-  "replay:200k:1m": {
-    label: "Replay, 200,000 trades/s on 1,000,000 bars",
-    spec: { kind: "replay", ticksPerSecond: 200_000, historyBars: 1_000_000 },
-  },
-};
+import { docGet, exportBars, exportJson, listLocalData, timeframesOf, withTimeframe, type DataEntry } from "./data";
+import { DrawingProperties, DrawingToolbar, KIND_NAMES, LayersPanel } from "./Drawings";
+import { IndicatorChips, IndicatorMenu, newIndicator, parseIndicators, type ActiveIndicator } from "./Indicators";
+import { LAYOUTS, LayoutPicker, LinkMenu, type Link } from "./Layout";
+import { Palette, type PaletteItem } from "./Palette";
+import { DEMO, DEMOS, FEEDS } from "./sources";
+import { labelOf, WatchlistPanel } from "./Watchlist";
+import { CURRENT, ExportMenu, LayoutsMenu, parseWorkspace, useAutoSave, type ExportAction, type Workspace } from "./Workspace";
 
 /** Blocks the main thread for `ms` every second, to show what the worker host protects against. */
 function useMainThreadJank(enabled: boolean, ms: number) {
@@ -54,224 +40,333 @@ function useMainThreadJank(enabled: boolean, ms: number) {
   }, [enabled, ms]);
 }
 
+interface Panel {
+  id: string;
+  symbol: string;
+  indicators: ActiveIndicator[];
+}
+
+let nextPanel = 1;
+const newPanel = (symbol: string, indicators: ActiveIndicator[] = []): Panel => ({
+  id: `p${nextPanel++}`,
+  symbol,
+  indicators,
+});
+
 export function App() {
-  const params = new URLSearchParams(location.search);
+  const params = useMemo(() => new URLSearchParams(location.search), []);
   const [host, setHost] = useState<HostKind>((params.get("host") as HostKind) || "worker");
   const [backend, setBackend] = useState<Backend>((params.get("backend") as Backend) || "auto");
   const [continuous, setContinuous] = useState(params.get("continuous") === "1");
   const [jank, setJank] = useState(false);
   const [debug, setDebug] = useState(params.get("debug") === "1");
   const [entries, setEntries] = useState<DataEntry[]>([]);
-  const [symbol, setSymbol] = useState<string>(params.get("symbol") ?? "");
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [info, setInfo] = useState<RendererInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [stats, setStats] = useState<FrameStats | null>(null);
-  const [sharedInput, setSharedInput] = useState(false);
-  const [chartVersion, setChartVersion] = useState(0);
   const [style, setStyle] = useState<ChartStyle>((params.get("style") as ChartStyle) || "candles");
   const [scale, setScale] = useState<ScaleName>((params.get("scale") as ScaleName) || "linear");
   const [volume, setVolume] = useState<VolumeMode>((params.get("volume") as VolumeMode) || "overlay");
   const [theme, setTheme] = useState<ThemeName>((params.get("theme") as ThemeName) || "dark");
   // Debug: draw the last bar as forming, to see provisional indicator values without live data.
   const [forming, setForming] = useState(params.get("forming") === "1");
+  const [dataHealth, setDataHealth] = useState(params.get("health") === "1");
   const [catalog, setCatalog] = useState<IndicatorDef[]>([]);
-  // From the `ind` URL parameter (e.g. ind=ema:20,rsi:14) once the catalog is known.
-  const [indicators, setIndicators] = useState<ActiveIndicator[] | null>(null);
-  // What the current chart shows, by id (as JSON), to send only changes.
-  const applied = useRef(new Map<number, string>());
 
-  const [drawState, setDrawState] = useState<DrawingState | null>(null);
+  const [count, setCount] = useState(() => {
+    const n = Number(params.get("layout"));
+    return LAYOUTS.some((l) => l.count === n) ? n : 1;
+  });
+  const [panels, setPanels] = useState<Panel[]>(() => [newPanel(params.get("symbol") ?? "")]);
+  const [activeId, setActiveId] = useState(() => panels[0]!.id);
+  const [link, setLink] = useState<Link>({ symbol: false, interval: true, crosshair: true, time: true });
+
+  // Per panel: what the toolbar and overlays show for the active one.
+  const [drawStates, setDrawStates] = useState<Record<string, DrawingState>>({});
+  const [messages, setMessages] = useState<Record<string, string | null>>({});
+  const [infos, setInfos] = useState<Record<string, { info: RendererInfo | null; error: string | null }>>({});
+  const [stats, setStats] = useState<FrameStats | null>(null);
   const [layersOpen, setLayersOpen] = useState(false);
-  // A save waiting for the user to pause: where, and what.
-  const pendingSave = useRef<{ key: string; json: string; timer: number } | null>(null);
-
-  const hostRef = useRef<HTMLDivElement>(null);
-  const chartRef = useRef<ChartHandle | null>(null);
+  const [watchOpen, setWatchOpen] = useState(params.get("watchlist") === "1");
+  const [palette, setPalette] = useState<{ kind: "symbol" | "command"; query: string } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const handles = useRef(new Map<string, ChartHandle>());
 
   useMainThreadJank(jank, 200);
 
-  // Which local data files exist (dev server only). Default to NIFTY 50 if present.
+  const active = panels.find((p) => p.id === activeId) ?? panels[0]!;
+  const look: ChartLook = useMemo(
+    () => ({ style, scale, volume, theme, lastBarForming: forming, dataHealth }),
+    [style, scale, volume, theme, forming, dataHealth],
+  );
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  // Which local data files exist. Default to NIFTY 50 if present.
   useEffect(() => {
     void listLocalData().then((list) => {
       setEntries(list);
-      setSymbol((s) => {
-        if (s) return s;
-        return (list.find((e) => e.symbol === "NIFTY 50") ?? list[0])?.symbol ?? DEMO;
-      });
+      const first = (list.find((e) => e.symbol === "NIFTY 50") ?? list[0])?.symbol ?? DEMO;
+      setPanels((ps) => ps.map((p) => (p.symbol ? p : { ...p, symbol: first })));
     });
   }, []);
 
-  // A canvas can be given to a worker or a GPU API only once, so switching host or
-  // backend rebuilds the chart with a fresh canvas.
+  // The last workspace comes back, unless the URL says what to show.
+  const urlDriven = params.has("symbol") || params.has("layout");
+  const [restored, setRestored] = useState(urlDriven);
+  const applyWorkspace = (w: Workspace) => {
+    const ps = w.panels.slice(0, w.count).map((p) => newPanel(p.symbol, p.indicators));
+    while (ps.length < w.count) ps.push(newPanel(ps[0]!.symbol));
+    setPanels(ps);
+    setCount(w.count);
+    setActiveId(ps[w.active]?.id ?? ps[0]!.id);
+    setLink(w.link);
+    setStyle(w.look.style);
+    setScale(w.look.scale);
+    setVolume(w.look.volume);
+    setTheme(w.look.theme);
+    setDataHealth(w.look.dataHealth ?? false);
+  };
   useEffect(() => {
-    const el = hostRef.current;
-    if (!el) return;
-    setInfo(null);
-    setError(null);
-    setStats(null);
-    // Results from a chart that was already torn down (e.g. StrictMode's double mount) are ignored.
-    let live = true;
-    const chart = createChart(el, {
-      host,
-      backend,
-      continuous,
-      look: { style, scale, volume, theme, lastBarForming: forming },
-      onStats: (s) => live && setStats(s),
-      onFeedReport: (r) => live && setLoadError(r.error ?? r.info ?? null),
-      onDrawings: (st) => live && setDrawState(st),
-      onDrawingError: (m) => live && setLoadError(`Drawing: ${m}`),
-    });
-    chartRef.current = chart;
-    applied.current = new Map();
-    setSharedInput(chart.sharedInput);
-    setChartVersion((v) => v + 1);
-    chart.ready.then(
-      (i) => live && setInfo(i),
-      (e: unknown) => live && setError(String(e)),
+    if (urlDriven) return;
+    docGet("workspace", CURRENT).then(
+      (json) => {
+        const w = parseWorkspace(json);
+        if (w) applyWorkspace(w);
+        setRestored(true);
+      },
+      () => setRestored(true),
     );
-    void chart.indicatorCatalog.then((c) => {
-      if (!live) return;
-      setCatalog(c);
-      setIndicators((cur) => cur ?? parseIndicators(params.get("ind"), c));
+  }, []);
+
+  // More panels: new ones start on the active symbol; fewer: drop from the end.
+  useEffect(() => {
+    setPanels((ps) => {
+      if (ps.length === count) return ps;
+      if (ps.length > count) return ps.slice(0, count);
+      const add = Array.from({ length: count - ps.length }, () => newPanel(active.symbol));
+      return [...ps, ...add];
     });
-    return () => {
-      live = false;
-      chart.destroy();
-      chartRef.current = null;
-    };
-    // `continuous` is applied live below, not by rebuilding.
-  }, [host, backend]);
-
+  }, [count]);
   useEffect(() => {
-    chartRef.current?.setContinuous(continuous);
-  }, [continuous]);
+    if (!panels.some((p) => p.id === activeId)) setActiveId(panels[0]!.id);
+  }, [panels, activeId]);
 
-  useEffect(() => {
-    chartRef.current?.setLook({ style, scale, volume, theme, lastBarForming: forming });
-    document.documentElement.dataset.theme = theme;
-  }, [style, scale, volume, theme, forming]);
+  const updatePanel = (id: string, patch: Partial<Panel>) =>
+    setPanels((ps) => ps.map((p) => (p.id === id ? { ...p, ...patch } : p)));
 
-  // Send indicator changes to the chart.
-  useEffect(() => {
-    const chart = chartRef.current;
-    if (!chart || !indicators) return;
-    const next = new Map(indicators.map((a) => [a.id, JSON.stringify(a.spec)]));
-    for (const [id, json] of next) {
-      if (applied.current.get(id) !== json) chart.setIndicator(id, JSON.parse(json));
-    }
-    for (const id of applied.current.keys()) {
-      if (!next.has(id)) chart.removeIndicator(id);
-    }
-    applied.current = next;
-  }, [indicators, chartVersion]);
+  /** The active chart shows `symbol`; linked charts follow (the symbol, or its timeframe). */
+  const setSymbol = (symbol: string) =>
+    setPanels((ps) => ps.map((p) => (p.id === active.id || link.symbol ? { ...p, symbol } : p)));
 
-  // Drawings belong to the instrument, on every timeframe of it.
-  const drawKey = useMemo(() => {
-    const feed = FEEDS[symbol];
-    if (feed) return feed.spec.kind === "binance" ? `binance/${feed.spec.symbol}` : "replay";
-    return drawingKey(
-      entries.find((e) => e.symbol === symbol),
-      `demo/${symbol}`,
+  const setTimeframe = (tf: string) => {
+    setPanels((ps) =>
+      ps.map((p) => {
+        if (p.id !== active.id && !link.interval) return p;
+        const s = withTimeframe(entries, p.symbol, tf);
+        return s ? { ...p, symbol: s } : p;
+      }),
     );
-  }, [symbol, entries]);
-
-  const flushSave = () => {
-    const p = pendingSave.current;
-    if (!p) return;
-    clearTimeout(p.timer);
-    pendingSave.current = null;
-    saveDrawings(p.key, p.json).catch((e: unknown) => setLoadError(`Could not save drawings: ${String(e)}`));
   };
 
-  useEffect(() => {
-    const chart = chartRef.current;
-    if (!chart || !symbol) return;
-    flushSave();
-    let cancelled = false;
-    loadDrawings(drawKey).then(
-      (doc) => !cancelled && chartRef.current === chart && chart.drawing({ op: "load", doc, key: drawKey }),
-      (e: unknown) => !cancelled && setLoadError(`Could not load drawings: ${String(e)}`),
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [drawKey, chartVersion]);
+  const setIndicators = (items: ActiveIndicator[]) => updatePanel(active.id, { indicators: items });
 
-  // Save after each change, once the user pauses; the state names its own key.
+  // The `ind` URL parameter applies to the first chart once the catalog is known.
+  const indApplied = useRef(false);
   useEffect(() => {
-    const st = drawState;
-    if (!st?.key || st.revision === 0) return;
-    if (pendingSave.current && pendingSave.current.key !== st.key) flushSave();
-    if (pendingSave.current) clearTimeout(pendingSave.current.timer);
-    pendingSave.current = { key: st.key, json: JSON.stringify(st.doc), timer: window.setTimeout(flushSave, 400) };
-  }, [drawState?.key, drawState?.revision]);
+    if (indApplied.current || !catalog.length) return;
+    indApplied.current = true;
+    const items = parseIndicators(params.get("ind"), catalog);
+    if (items.length) setPanels((ps) => ps.map((p, i) => (i === 0 ? { ...p, indicators: items } : p)));
+  }, [catalog]);
 
+  const linkRef = useRef(link);
+  linkRef.current = link;
+  const eventsFor = useCallback(
+    (id: string): PanelEvents => ({
+      onHandle: (h) => {
+        if (h) handles.current.set(id, h);
+        else handles.current.delete(id);
+      },
+      onInfo: (info, error) => setInfos((m) => ({ ...m, [id]: { info, error } })),
+      onCatalog: (c) => setCatalog((cur) => (cur.length ? cur : c)),
+      onStats: (s) => id === activeRef.current && setStats(s),
+      onMessage: (msg) => setMessages((m) => (m[id] === msg ? m : { ...m, [id]: msg })),
+      onDrawings: (st) => setDrawStates((m) => ({ ...m, [id]: st })),
+      onHover: (t) => {
+        if (!linkRef.current.crosshair) return;
+        for (const [other, h] of handles.current) if (other !== id) h.setLinkedTime(t);
+      },
+      onView: (l, r) => {
+        if (!linkRef.current.time) return;
+        for (const [other, h] of handles.current) if (other !== id) h.setViewTimes(l, r);
+      },
+    }),
+    [],
+  );
+  const activeRef = useRef(activeId);
+  activeRef.current = activeId;
+  // One events object per panel id, so panels don't re-render for new callbacks.
+  const events = useRef(new Map<string, PanelEvents>());
+  const eventsOf = (id: string) => {
+    let e = events.current.get(id);
+    if (!e) events.current.set(id, (e = eventsFor(id)));
+    return e;
+  };
+
+  // Turning a link off clears what it left on the other charts.
   useEffect(() => {
-    window.addEventListener("beforeunload", flushSave);
-    return () => window.removeEventListener("beforeunload", flushSave);
+    if (!link.crosshair) for (const h of handles.current.values()) h.setLinkedTime(null);
+  }, [link.crosshair]);
+
+  const workspace: Workspace = useMemo(
+    () => ({
+      version: 1,
+      count,
+      active: Math.max(0, panels.findIndex((p) => p.id === activeId)),
+      panels: panels.map((p) => ({ symbol: p.symbol, indicators: p.indicators })),
+      link,
+      look: { style, scale, volume, theme, dataHealth },
+    }),
+    [count, panels, activeId, link, style, scale, volume, theme, dataHealth],
+  );
+  useAutoSave(restored && panels.every((p) => p.symbol) ? workspace : null);
+
+  const activeEntry = entries.find((e) => e.symbol === active.symbol);
+  const fail = (e: unknown) => setNotice(String(e instanceof Error ? e.message : e));
+  const exports: ExportAction[] = [
+    { label: "Bars as CSV", run: () => activeEntry && exportBars(activeEntry, "csv").catch(fail), disabled: !activeEntry },
+    { label: "Bars as Parquet", run: () => activeEntry && exportBars(activeEntry, "parquet").catch(fail), disabled: !activeEntry?.store },
+    {
+      label: "Drawings (JSON)",
+      run: () => {
+        const st = drawStates[active.id];
+        if (st) exportJson(`drawings_${st.key ?? active.symbol}`, JSON.stringify(st.doc, null, 2));
+      },
+      disabled: !drawStates[active.id],
+    },
+    { label: "Layout (JSON)", run: () => exportJson("speedycharts-layout", JSON.stringify(workspace, null, 2)) },
+  ];
+
+  const symbolItems: PaletteItem[] = useMemo(
+    () => [
+      ...entries.map((e) => ({
+        id: e.symbol,
+        label: e.symbol,
+        detail: e.store ? `${e.store.exchange || e.store.source} · ${e.store.timeframe} · ${e.bars.toLocaleString()} bars` : `${e.bars.toLocaleString()} bars`,
+        group: "Local data",
+      })),
+      ...Object.entries(FEEDS).map(([id, f]) => ({ id, label: f.label, group: "Streaming", keywords: "live crypto binance replay" })),
+      ...Object.entries(DEMOS).map(([id, label]) => ({ id, label, group: "Demo", keywords: "synthetic" })),
+    ],
+    [entries],
+  );
+
+  const activate = (step: number) => {
+    const i = panels.findIndex((p) => p.id === active.id);
+    setActiveId(panels[(i + step + panels.length) % panels.length]!.id);
+  };
+  type Command = PaletteItem & { run: () => void };
+  const commands: Command[] = [
+    { id: "symbol", label: "Change symbol…", detail: "type on the chart", group: "Chart", run: () => setPalette({ kind: "symbol", query: "" }) },
+    { id: "next", label: "Next chart", detail: "Alt+→", group: "Chart", run: () => activate(1) },
+    { id: "prev", label: "Previous chart", detail: "Alt+←", group: "Chart", run: () => activate(-1) },
+    { id: "watch", label: watchOpen ? "Hide watchlist" : "Show watchlist", detail: "Alt+W", group: "Chart", run: () => setWatchOpen((o) => !o) },
+    ...LAYOUTS.map((l) => ({
+      id: `layout-${l.count}`,
+      label: `Layout: ${l.count} chart${l.count > 1 ? "s" : ""}`,
+      group: "Layout",
+      run: () => setCount(l.count),
+    })),
+    ...(["symbol", "interval", "crosshair", "time"] as const).map((k) => ({
+      id: `link-${k}`,
+      label: `${link[k] ? "Unlink" : "Link"} ${k === "interval" ? "timeframe" : k === "time" ? "time range" : k}`,
+      group: "Layout",
+      run: () => setLink((l) => ({ ...l, [k]: !l[k] })),
+    })),
+    ...(
+      [
+        ["candles", "Candles"],
+        ["hollow", "Hollow candles"],
+        ["ohlc", "OHLC bars"],
+        ["heikin-ashi", "Heikin-Ashi"],
+        ["line", "Line"],
+        ["area", "Area"],
+        ["baseline", "Baseline"],
+      ] as Array<[ChartStyle, string]>
+    ).map(([v, n]) => ({ id: `style-${v}`, label: `Style: ${n}`, group: "Look", run: () => setStyle(v) })),
+    ...(["linear", "log", "percent"] as ScaleName[]).map((v) => ({ id: `scale-${v}`, label: `Scale: ${v}`, group: "Look", run: () => setScale(v) })),
+    ...(["overlay", "pane", "hidden"] as VolumeMode[]).map((v) => ({ id: `volume-${v}`, label: `Volume: ${v === "pane" ? "own pane" : v}`, group: "Look", run: () => setVolume(v) })),
+    { id: "health", label: dataHealth ? "Hide data health" : "Show data health (gaps, suspect bars)", group: "Look", run: () => setDataHealth((h) => !h) },
+    { id: "theme", label: `Theme: ${theme === "dark" ? "light" : "dark"}`, group: "Look", run: () => setTheme((t) => (t === "dark" ? "light" : "dark")) },
+    ...catalog.map((d) => ({
+      id: `ind-${d.id}`,
+      label: `Add indicator: ${d.name}`,
+      group: "Indicators",
+      run: () => setIndicators([...active.indicators, newIndicator(d, active.indicators)]),
+    })),
+    ...(Object.entries(KIND_NAMES) as Array<[keyof typeof KIND_NAMES, string]>).map(([k, n]) => ({
+      id: `draw-${k}`,
+      label: `Draw: ${n}`,
+      group: "Drawings",
+      run: () => sendDrawing({ op: "tool", tool: k }),
+    })),
+    { id: "undo", label: "Undo drawing", detail: "Ctrl+Z", group: "Drawings", run: () => sendDrawing({ op: "undo" }) },
+    { id: "redo", label: "Redo drawing", detail: "Ctrl+Y", group: "Drawings", run: () => sendDrawing({ op: "redo" }) },
+    ...exports.filter((e) => !e.disabled).map((e) => ({ id: `export-${e.label}`, label: `Export: ${e.label}`, group: "Export", run: e.run })),
+  ];
+
+  // Ctrl+K: commands. Typing a letter or digit outside a text field: symbol search.
+  const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyRef.current = (e: KeyboardEvent) => {
+    if (palette) return;
+    const t = e.target as HTMLElement | null;
+    const typing = t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      setPalette({ kind: "command", query: "" });
+    } else if (e.altKey && !e.ctrlKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
+      e.preventDefault();
+      activate(e.key === "ArrowRight" ? 1 : -1);
+    } else if (e.altKey && !e.ctrlKey && e.key.toLowerCase() === "w") {
+      e.preventDefault();
+      setWatchOpen((o) => !o);
+    } else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && !e.defaultPrevented && /^[a-z0-9]$/i.test(e.key)) {
+      e.preventDefault();
+      setPalette({ kind: "symbol", query: e.key });
+    }
+  };
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => keyRef.current(e);
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
   }, []);
 
-  const sendDrawing = (c: DrawingCommand) => chartRef.current?.drawing(c);
-
-  // Load the selected symbol into the current chart.
-  useEffect(() => {
-    const chart = chartRef.current;
-    if (!chart || !symbol) return;
-    setLoadError(null);
-    const feed = FEEDS[symbol];
-    if (feed) {
-      chart.setFeed(feed.spec);
-      return;
-    }
-    if (symbol === DEMO) {
-      chart.setSyntheticBars(5000, 7);
-      return;
-    }
-    if (symbol === DEMO_1M) {
-      chart.setSyntheticBars(1_000_000, 7);
-      return;
-    }
-    if (symbol === DEMO_INTRADAY) {
-      chart.setSyntheticBars(10 * 250 * 375, 7, true);
-      return;
-    }
-    const entry = entries.find((e) => e.symbol === symbol);
-    if (!entry) return;
-    let cancelled = false;
-    loadLocalBars(entry).then(
-      (data) => !cancelled && chartRef.current === chart && chart.setBars(data),
-      (e: unknown) => !cancelled && setLoadError(String(e)),
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [symbol, entries, chartVersion]);
+  const drawState = drawStates[active.id] ?? null;
+  const sendDrawing = (c: DrawingCommand) => handles.current.get(active.id)?.drawing(c);
+  const message = messages[active.id] ?? null;
+  const { info, error } = infos[active.id] ?? { info: null, error: null };
+  const timeframes = timeframesOf(entries, active.symbol);
+  const currentTf = timeframes.length > 1 ? (entries.find((e) => e.symbol === active.symbol)?.store?.timeframe ?? "") : "";
+  const layout = LAYOUTS.find((l) => l.count === count) ?? LAYOUTS[0]!;
 
   return (
     <div className="app">
       <header className="toolbar">
         <strong>SpeedyCharts</strong>
-        <label>
-          Symbol
-          <select value={symbol} onChange={(e) => setSymbol(e.target.value)}>
-            {entries.map((e) => (
-              <option key={e.symbol} value={e.symbol}>
-                {e.symbol} ({e.bars.toLocaleString()} bars)
-              </option>
-            ))}
-            <option value={DEMO}>DEMO (synthetic)</option>
-            <option value={DEMO_1M}>DEMO, 1,000,000 bars</option>
-            <option value={DEMO_INTRADAY}>DEMO, 10 years of 1-minute bars</option>
-            <optgroup label="Streaming">
-              {Object.entries(FEEDS).map(([value, f]) => (
-                <option key={value} value={value}>
-                  {f.label}
+        <button className="symbol-button" title="Change symbol (or just start typing)" onClick={() => setPalette({ kind: "symbol", query: "" })}>
+          {labelOf(active.symbol) || "Symbol"} <span className="muted">▾</span>
+        </button>
+        {timeframes.length > 1 && (
+          <label>
+            Timeframe
+            <select value={currentTf} onChange={(e) => setTimeframe(e.target.value)}>
+              {timeframes.map((tf) => (
+                <option key={tf} value={tf}>
+                  {tf}
                 </option>
               ))}
-            </optgroup>
-          </select>
-        </label>
+            </select>
+          </label>
+        )}
         <label>
           Style
           <select value={style} onChange={(e) => setStyle(e.target.value as ChartStyle)}>
@@ -300,7 +395,21 @@ export function App() {
             <option value="hidden">Hidden</option>
           </select>
         </label>
-        <IndicatorMenu catalog={catalog} items={indicators ?? []} onChange={setIndicators} />
+        <IndicatorMenu catalog={catalog} items={active.indicators} onChange={setIndicators} />
+        <LayoutPicker count={count} onChange={setCount} />
+        {count > 1 && <LinkMenu link={link} onChange={setLink} />}
+        <LayoutsMenu current={workspace} onLoad={applyWorkspace} onMessage={setNotice} />
+        <ExportMenu actions={exports} />
+        <button className={watchOpen ? "on" : ""} title="Watchlist (Alt+W)" onClick={() => setWatchOpen((o) => !o)}>
+          Watchlist
+        </button>
+        <button title="Commands (Ctrl+K)" onClick={() => setPalette({ kind: "command", query: "" })}>
+          ⌘ Ctrl+K
+        </button>
+        <label title="Mark gaps and suspect bars: outliers, broken bars, likely unadjusted splits">
+          <input type="checkbox" checked={dataHealth} onChange={(e) => setDataHealth(e.target.checked)} />
+          Data health
+        </label>
         <label>
           Theme
           <select value={theme} onChange={(e) => setTheme(e.target.value as ThemeName)}>
@@ -308,10 +417,11 @@ export function App() {
             <option value="light">Light</option>
           </select>
         </label>
-        <span className="muted small" title="Arrow keys pan and zoom; Home and End jump to the oldest and latest bar; drag the price axis to stretch it">
-          Drag to pan · wheel to zoom · drag price axis to stretch · double-click to reset
-        </span>
-        {loadError && <span className="error-text">{loadError}</span>}
+        {(notice ?? message) && (
+          <span className="error-text" onClick={() => setNotice(null)}>
+            {notice ?? message}
+          </span>
+        )}
         <span className="spacer" />
         <label>
           <input type="checkbox" checked={debug} onChange={(e) => setDebug(e.target.checked)} />
@@ -349,10 +459,47 @@ export function App() {
           </>
         )}
       </header>
-      <IndicatorChips catalog={catalog} items={indicators ?? []} onChange={setIndicators} />
-      <main className="stage">
+      <IndicatorChips catalog={catalog} items={active.indicators} onChange={setIndicators} />
+      <main className={watchOpen ? "stage with-watchlist" : "stage"}>
         <DrawingToolbar state={drawState} send={sendDrawing} layersOpen={layersOpen} onLayers={() => setLayersOpen((o) => !o)} />
-        <div className="chart" ref={hostRef} />
+        <div className="grid" style={{ gridTemplateColumns: `repeat(${layout.cols}, 1fr)`, gridTemplateRows: `repeat(${layout.rows}, 1fr)` }}>
+          {panels.map((p) => (
+            <ChartPanel
+              key={p.id}
+              id={p.id}
+              symbol={p.symbol}
+              entries={entries}
+              look={look}
+              host={host}
+              backend={backend}
+              continuous={continuous}
+              indicators={p.indicators}
+              active={count > 1 && p.id === active.id}
+              onActivate={() => setActiveId(p.id)}
+              events={eventsOf(p.id)}
+            />
+          ))}
+        </div>
+        {watchOpen && <WatchlistPanel entries={entries} current={active.symbol} onPick={setSymbol} onClose={() => setWatchOpen(false)} />}
+        {palette?.kind === "symbol" && (
+          <Palette
+            title="Symbol search"
+            placeholder="Search symbols"
+            items={symbolItems}
+            initialQuery={palette.query}
+            onPick={setSymbol}
+            onClose={() => setPalette(null)}
+          />
+        )}
+        {palette?.kind === "command" && (
+          <Palette
+            title="Commands"
+            placeholder="Type a command"
+            items={commands}
+            onPick={(id) => commands.find((c) => c.id === id)?.run()}
+            onClose={() => setPalette(null)}
+          />
+        )}
         <DrawingProperties state={drawState} send={sendDrawing} />
         {layersOpen && <LayersPanel state={drawState} send={sendDrawing} onClose={() => setLayersOpen(false)} />}
         {debug && (
@@ -361,7 +508,7 @@ export function App() {
             info={info}
             error={error}
             stats={stats}
-            sharedInput={sharedInput}
+            sharedInput={sharedMemoryAvailable()}
             isolated={sharedMemoryAvailable()}
             jank={jank}
           />

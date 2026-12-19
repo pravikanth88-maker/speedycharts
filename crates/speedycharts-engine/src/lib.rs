@@ -21,6 +21,7 @@
 
 mod data;
 mod drawings;
+mod health;
 mod layout;
 mod studies;
 mod theme;
@@ -267,6 +268,16 @@ pub struct Engine {
     /// Time of the frame being drawn (host clock, ms).
     now_ms: f64,
     drawings: DrawState,
+    /// Linked charts: the time another chart's crosshair is on (UTC seconds).
+    linked_time: Option<f64>,
+    /// Time of the bar under this chart's own crosshair, for linked charts.
+    hover_time: Option<f64>,
+    /// Bumped when the user moves this chart's view (not when a linked chart does).
+    view_version: u64,
+    /// A visible time range to show once the view exists (left, right; UTC seconds).
+    pending_view: Option<(f64, f64)>,
+    /// Gaps and suspect bars, marked on the chart when on.
+    health: health::Health,
 }
 
 /// A live or replayed stream feeding the chart.
@@ -332,6 +343,11 @@ impl Engine {
             feed: None,
             now_ms: 0.0,
             drawings: DrawState::default(),
+            linked_time: None,
+            hover_time: None,
+            view_version: 0,
+            pending_view: None,
+            health: health::Health::default(),
         }
     }
 
@@ -606,6 +622,86 @@ impl Engine {
     /// for saving.
     pub fn drawing_state(&self) -> String {
         self.drawings.state_json()
+    }
+
+    /// Show a vertical line at `time` (UTC seconds) for a linked chart's crosshair, or
+    /// clear it with None.
+    pub fn set_linked_time(&mut self, time: Option<f64>) {
+        if self.linked_time != time {
+            self.linked_time = time;
+            self.dirty = true;
+        }
+    }
+
+    /// Time of the bar under the crosshair, while the pointer is over the plot.
+    pub fn hover_time(&self) -> Option<f64> {
+        self.hover_time
+    }
+
+    /// Mark gaps and suspect bars on the chart.
+    pub fn set_data_health(&mut self, on: bool) {
+        if self.health.on != on {
+            self.health.on = on;
+            self.dirty = true;
+        }
+    }
+
+    /// (gaps, suspect bars) in the loaded series; computed while the marks are on.
+    pub fn data_health_counts(&self) -> (usize, usize) {
+        self.health.counts()
+    }
+
+    /// Changes when the user pans or zooms this chart.
+    pub fn view_version(&self) -> u64 {
+        self.view_version
+    }
+
+    /// The times at the left and right edges of the plot (UTC seconds; beyond the
+    /// last bar, projected from the exchange calendar).
+    pub fn view_times(&self) -> Option<(f64, f64)> {
+        let times = &self.source.bars.time;
+        if times.is_empty() || !self.has_view {
+            return None;
+        }
+        let axis = &self.drawings.axis;
+        Some((
+            axis.time_at(times, self.time.index_at(0.0)),
+            axis.time_at(times, self.time.right),
+        ))
+    }
+
+    /// Show the time range from `left` to `right` (UTC seconds), e.g. to match a
+    /// linked chart. Applied when the chart has data and a size.
+    pub fn set_view_times(&mut self, left: f64, right: f64) {
+        if !(left.is_finite() && right.is_finite() && right > left) {
+            return;
+        }
+        self.pending_view = Some((left, right));
+        self.apply_pending_view();
+        self.dirty = true;
+    }
+
+    fn apply_pending_view(&mut self) -> bool {
+        let n = self.bar_count();
+        if !self.has_view || n == 0 {
+            return false;
+        }
+        let Some((left, right)) = self.pending_view.take() else {
+            return false;
+        };
+        let times = &self.source.bars.time;
+        let axis = &self.drawings.axis;
+        let (i0, i1) = (axis.index_of(times, left), axis.index_of(times, right));
+        if i1 - i0 > 1e-9 {
+            self.time.spacing = (self.time.width / (i1 - i0)).clamp(
+                self.time.min_spacing(n),
+                speedycharts_model::scale::MAX_SPACING,
+            );
+            self.time.right = i1;
+            self.time.clamp(n);
+            self.kinetic.active = false;
+        }
+        true
     }
 
     /// The main price pane: top and height (CSS px).
@@ -963,6 +1059,8 @@ impl Engine {
         if !self.has_view && n > 0 && self.input.css_width > 0.0 {
             self.time = TimeScale::fit_last(n, DEFAULT_BARS, pw);
             self.has_view = true;
+            // A linked chart's range, if one was asked for before the view existed.
+            self.apply_pending_view();
         }
         let dt = if self.last_frame_ms > 0.0 {
             (now_ms - self.last_frame_ms).clamp(1.0, 100.0)
@@ -1199,7 +1297,11 @@ impl Engine {
             self.last_frame_ms = now_ms;
             return Ok(FrameOutcome::Idle);
         }
+        let (had_view, before) = (self.has_view, (self.time.right, self.time.spacing));
         self.apply_input(now_ms);
+        if had_view && before != (self.time.right, self.time.spacing) {
+            self.view_version += 1;
+        }
 
         let (w, h) = self.input.physical_size();
         self.renderer.resize(w, h);

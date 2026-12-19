@@ -28,6 +28,8 @@ let engineRef: ChartEngine | null = null;
 const indicators = new Map<number, IndicatorSpec>();
 // Drawing commands sent before the engine was ready, in order.
 const pendingDrawing: DrawingCommand[] = [];
+let pendingLink: number | null = null;
+let pendingView: [number, number] | null = null;
 
 function drawing(command: DrawingCommand) {
   const err = loop?.drawing(command);
@@ -60,7 +62,13 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
           (cursor) => post({ type: "cursor", cursor }),
           (r) => post({ type: "feedReport", ...r }),
           (state) => post({ type: "drawings", state }),
+          {
+            onHover: (time) => post({ type: "hover", time }),
+            onView: (left, right) => post({ type: "view", left, right }),
+          },
         );
+        if (pendingLink !== null) loop.link(pendingLink);
+        if (pendingView) loop.view(...pendingView);
         loop.setContinuous(continuous);
         loop.options(look);
         engineRef = engine;
@@ -107,6 +115,14 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
     case "drawing":
       if (loop) drawing(msg.command);
       else pendingDrawing.push(msg.command);
+      break;
+    case "link":
+      if (loop) loop.link(msg.time);
+      else pendingLink = msg.time;
+      break;
+    case "view":
+      if (loop) loop.view(msg.left, msg.right);
+      else pendingView = [msg.left, msg.right];
       break;
     case "dispose":
       loop?.stop();

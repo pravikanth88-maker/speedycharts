@@ -1,0 +1,224 @@
+// One chart of a layout: its own engine (worker or main thread), symbol, indicators
+// and drawings. The app links panels through the callbacks (crosshair, time range).
+import { useEffect, useMemo, useReducer, useRef } from "react";
+import {
+  createChart,
+  type Backend,
+  type ChartHandle,
+  type ChartLook,
+  type DrawingState,
+  type FrameStats,
+  type HostKind,
+  type IndicatorDef,
+  type RendererInfo,
+} from "@speedycharts/chart";
+import { drawingKey, loadDrawings, loadLocalBars, onDrawingsSaved, saveDrawings, type DataEntry } from "./data";
+import { FEEDS, DEMO, DEMO_1M, DEMO_INTRADAY } from "./sources";
+import type { ActiveIndicator } from "./Indicators";
+
+export interface PanelEvents {
+  onHandle: (h: ChartHandle | null) => void;
+  onInfo: (info: RendererInfo | null, error: string | null) => void;
+  onCatalog: (c: IndicatorDef[]) => void;
+  onStats: (s: FrameStats) => void;
+  onMessage: (m: string | null) => void;
+  onDrawings: (st: DrawingState) => void;
+  onHover: (time: number | null) => void;
+  onView: (left: number, right: number) => void;
+}
+
+interface Props {
+  /** Stable id of this panel, so its own saves don't make it reload. */
+  id: string;
+  symbol: string;
+  entries: DataEntry[];
+  look: ChartLook;
+  host: HostKind;
+  backend: Backend;
+  continuous: boolean;
+  indicators: ActiveIndicator[];
+  active: boolean;
+  onActivate: () => void;
+  events: PanelEvents;
+}
+
+/** Where a symbol's drawings are saved: per instrument, shared by its timeframes. */
+export function drawKeyOf(symbol: string, entries: DataEntry[]): string {
+  const feed = FEEDS[symbol];
+  if (feed) return feed.spec.kind === "binance" ? `binance/${feed.spec.symbol}` : "replay";
+  return drawingKey(
+    entries.find((e) => e.symbol === symbol),
+    `demo/${symbol}`,
+  );
+}
+
+export function ChartPanel({ id, symbol, entries, look, host, backend, continuous, indicators, active, onActivate, events }: Props) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<ChartHandle | null>(null);
+  // Callbacks change every render; the chart keeps calling the latest ones.
+  const ev = useRef(events);
+  ev.current = events;
+  const lookRef = useRef(look);
+  lookRef.current = look;
+  // What the chart shows, by indicator id (as JSON), to send only changes.
+  const applied = useRef(new Map<number, string>());
+  const pendingSave = useRef<{ key: string; json: string; timer: number } | null>(null);
+  const loadedKey = useRef<string | null>(null);
+  const drawKey = useMemo(() => drawKeyOf(symbol, entries), [symbol, entries]);
+  // Bumped when the chart is rebuilt, so effects that feed it run again.
+  const [chartVersion, setChartVersion] = useStateCounter();
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    ev.current.onInfo(null, null);
+    let live = true;
+    const chart = createChart(el, {
+      host,
+      backend,
+      continuous,
+      look: lookRef.current,
+      onStats: (s) => live && ev.current.onStats(s),
+      onFeedReport: (r) => live && ev.current.onMessage(r.error ?? r.info ?? null),
+      onDrawings: (st) => {
+        if (!live) return;
+        ev.current.onDrawings(st);
+        scheduleSave(st);
+      },
+      onDrawingError: (m) => live && ev.current.onMessage(`Drawing: ${m}`),
+      onHover: (t) => live && ev.current.onHover(t),
+      onView: (l, r) => live && ev.current.onView(l, r),
+    });
+    chartRef.current = chart;
+    applied.current = new Map();
+    setChartVersion();
+    ev.current.onHandle(chart);
+    chart.ready.then(
+      (i) => live && ev.current.onInfo(i, null),
+      (e: unknown) => live && ev.current.onInfo(null, String(e)),
+    );
+    void chart.indicatorCatalog.then((c) => live && ev.current.onCatalog(c));
+    return () => {
+      live = false;
+      flushSave();
+      chart.destroy();
+      chartRef.current = null;
+      ev.current.onHandle(null);
+    };
+    // `continuous` and the look are applied live below, not by rebuilding.
+  }, [host, backend]);
+
+  useEffect(() => {
+    chartRef.current?.setContinuous(continuous);
+  }, [continuous]);
+
+  useEffect(() => {
+    chartRef.current?.setLook(look);
+  }, [look.style, look.scale, look.volume, look.theme, look.lastBarForming, look.dataHealth]);
+
+  // Send indicator changes to the chart.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const next = new Map(indicators.map((a) => [a.id, JSON.stringify(a.spec)]));
+    for (const [iid, json] of next) {
+      if (applied.current.get(iid) !== json) chart.setIndicator(iid, JSON.parse(json));
+    }
+    for (const iid of applied.current.keys()) {
+      if (!next.has(iid)) chart.removeIndicator(iid);
+    }
+    applied.current = next;
+  }, [indicators, chartVersion]);
+
+  // Drawings: save after each change once the user pauses; the state names its own key.
+  const flushSave = () => {
+    const p = pendingSave.current;
+    if (!p) return;
+    clearTimeout(p.timer);
+    pendingSave.current = null;
+    saveDrawings(p.key, p.json, id).catch((e: unknown) => ev.current.onMessage(`Could not save drawings: ${String(e)}`));
+  };
+  const lastRevision = useRef<{ key: string | null; revision: number }>({ key: null, revision: 0 });
+  const scheduleSave = (st: DrawingState) => {
+    const last = lastRevision.current;
+    const changed = st.key !== last.key || st.revision !== last.revision;
+    lastRevision.current = { key: st.key, revision: st.revision };
+    if (!changed || !st.key || st.revision === 0) return;
+    if (pendingSave.current && pendingSave.current.key !== st.key) flushSave();
+    if (pendingSave.current) clearTimeout(pendingSave.current.timer);
+    pendingSave.current = { key: st.key, json: JSON.stringify(st.doc), timer: window.setTimeout(flushSave, 400) };
+  };
+
+  const loadDoc = (chart: ChartHandle, key: string, isCancelled: () => boolean) => {
+    loadDrawings(key).then(
+      (doc) => {
+        if (isCancelled() || chartRef.current !== chart) return;
+        loadedKey.current = key;
+        chart.drawing({ op: "load", doc, key });
+      },
+      (e: unknown) => !isCancelled() && ev.current.onMessage(`Could not load drawings: ${String(e)}`),
+    );
+  };
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !symbol) return;
+    flushSave();
+    let cancelled = false;
+    loadDoc(chart, drawKey, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [drawKey, chartVersion]);
+
+  // Another chart saved this instrument's drawings: show them here too.
+  useEffect(
+    () =>
+      onDrawingsSaved((key, from) => {
+        const chart = chartRef.current;
+        if (!chart || from === id || key !== loadedKey.current) return;
+        loadDoc(chart, key, () => false);
+      }),
+    [id],
+  );
+
+  useEffect(() => {
+    window.addEventListener("beforeunload", flushSave);
+    return () => window.removeEventListener("beforeunload", flushSave);
+  }, []);
+
+  // Load the symbol.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !symbol) return;
+    ev.current.onMessage(null);
+    const feed = FEEDS[symbol];
+    if (feed) {
+      chart.setFeed(feed.spec);
+      return;
+    }
+    if (symbol === DEMO) return chart.setSyntheticBars(5000, 7);
+    if (symbol === DEMO_1M) return chart.setSyntheticBars(1_000_000, 7);
+    if (symbol === DEMO_INTRADAY) return chart.setSyntheticBars(10 * 250 * 375, 7, true);
+    const entry = entries.find((e) => e.symbol === symbol);
+    if (!entry) return;
+    let cancelled = false;
+    loadLocalBars(entry).then(
+      (data) => !cancelled && chartRef.current === chart && chart.setBars(data),
+      (e: unknown) => !cancelled && ev.current.onMessage(String(e)),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [symbol, entries, chartVersion]);
+
+  return (
+    <div className={active ? "panel active" : "panel"} onPointerDownCapture={onActivate} onFocusCapture={onActivate}>
+      <div className="panel-chart" ref={hostRef} />
+    </div>
+  );
+}
+
+function useStateCounter(): [number, () => void] {
+  return useReducer((n: number) => n + 1, 0);
+}

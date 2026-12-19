@@ -2,6 +2,7 @@
 //! axis labels, crosshair and legend.
 
 use crate::data::{Chunk, Series};
+use crate::health;
 use crate::studies::{Study, split_forming, value_text};
 use crate::{AXIS_H, AXIS_W, Align, ChartType, Engine, LOD_MIN_PX, Label, PaneKind, VolumeMode};
 use speedycharts_model::{PriceScale, ScaleMode, format, scale, time::Date};
@@ -583,6 +584,17 @@ impl Engine {
         } else {
             None
         };
+        self.hover_time = hover.map(|i| self.source.bars.time[i] as f64);
+        // A linked chart's crosshair: the bar containing that time.
+        let linked = match (in_plot, self.linked_time) {
+            (false, Some(t)) => {
+                let times = &self.source.bars.time;
+                let i = times.partition_point(|&x| (x as f64) <= t);
+                (i > 0 && (i < n || t < times[n - 1] as f64 + self.drawings.axis.typical()))
+                    .then(|| i - 1)
+            }
+            _ => None,
+        };
         let date_text = |i: usize| {
             let tm = self.source.bars.time[i];
             let d = Date::from_unix(tm, self.info.utc_offset_secs).long();
@@ -631,8 +643,70 @@ impl Engine {
             }
         }
 
+        if let Some(i) = linked {
+            let x = self.time.x_of(i as f64);
+            if x >= 0.0 && x <= pw {
+                self.front.push(vline(x, 0.0, ph, t.crosshair));
+                self.labels.push(Label {
+                    background: Some(t.tag_bg.into()),
+                    ..label(
+                        x,
+                        ph + AXIS_H * 0.5,
+                        date_text(i),
+                        Align::Center,
+                        t.tag_text,
+                    )
+                });
+            }
+        }
+
+        // Data health: gaps as bands, suspect bars as marks along the bottom of the
+        // main pane.
+        if self.health.on {
+            self.health.update(&self.source.bars, &self.drawings.axis);
+            if let Some(mp) = self.panes.iter().position(|p| p.kind == PaneKind::Price)
+                && rects[mp].1 > 0.0
+            {
+                let (top, h) = rects[mp];
+                let (from, to) = self.time.visible(n);
+                let sp = self.time.spacing;
+                for issue in self.health.range(from, to) {
+                    let x = self.time.x_of(issue.index as f64);
+                    match issue.kind {
+                        health::IssueKind::Gap { .. } => {
+                            let x0 = self.time.x_of(issue.index as f64 - 1.0) + sp * 0.5;
+                            let x1 = (x - sp * 0.5).max(x0 + 2.0);
+                            let (x0, x1) = (x0.max(0.0), x1.min(pw));
+                            self.back.push(Rect {
+                                x: px(x0),
+                                y: px(top),
+                                w: (px(x1) - px(x0)).max(2.0),
+                                h: px(top + h) - px(top),
+                                color: [1.0, 0.6, 0.0, 0.10],
+                            });
+                        }
+                        kind => {
+                            let color = match kind {
+                                health::IssueKind::Broken => [0.94, 0.33, 0.31, 0.95],
+                                health::IssueKind::Split { .. } => [0.67, 0.28, 0.74, 0.95],
+                                _ => [1.0, 0.6, 0.0, 0.95],
+                            };
+                            let s = 6.0f64.min(sp.max(3.0));
+                            self.front.push(Rect {
+                                x: px(x - s * 0.5),
+                                y: px(top + h - s - 3.0),
+                                w: px(s).max(2.0),
+                                h: px(s).max(2.0),
+                                color,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
         // Legend.
-        let i = hover.unwrap_or(n - 1);
+        let i = hover.or(linked).unwrap_or(n - 1);
         let b = &drawn.bars;
         let prev_close = if i > 0 { b.close[i - 1] } else { b.open[i] };
         let change = if prev_close != 0.0 {
@@ -692,6 +766,34 @@ impl Engine {
             Align::Left,
             if up { t.up_css } else { t.down_css },
         ));
+        if self.health.on {
+            let notes: Vec<String> = self.health.at(i).map(|x| x.text()).collect();
+            let (gaps, suspect) = self.health.counts();
+            let text = if !notes.is_empty() && (hover.is_some() || linked.is_some()) {
+                format!("⚠ {}", notes.join(" · "))
+            } else if gaps + suspect > 0 {
+                format!(
+                    "Data: {gaps} gap{}, {suspect} suspect bar{}",
+                    if gaps == 1 { "" } else { "s" },
+                    if suspect == 1 { "" } else { "s" }
+                )
+            } else {
+                "Data: no gaps or suspect bars found".into()
+            };
+            // Bottom left of the price pane, above the marks.
+            let y = self
+                .panes
+                .iter()
+                .position(|p| p.kind == PaneKind::Price)
+                .map_or(ph - 20.0, |p| rects[p].0 + rects[p].1 - 20.0);
+            self.labels.push(label(
+                10.0,
+                y,
+                text,
+                Align::Left,
+                if notes.is_empty() { t.text } else { "#ff9800" },
+            ));
+        }
 
         // One legend line per indicator: title, then each output's value in its colour.
         let study_legend = |labels: &mut Vec<Label>, s: &Study, y: f64, decimals: usize| {

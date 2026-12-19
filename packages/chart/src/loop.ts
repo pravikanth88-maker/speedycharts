@@ -27,6 +27,10 @@ export interface LoopHandle {
   feed(spec: FeedSpec | null): void;
   /** Apply a drawing command. Returns an error message, if any. */
   drawing(command: DrawingCommand): string | null;
+  /** Linked charts: another chart's crosshair time (UTC seconds), or null. */
+  link(time: number | null): void;
+  /** Linked charts: show this time range (UTC seconds). */
+  view(left: number, right: number): void;
   stop(): void;
 }
 
@@ -88,6 +92,14 @@ function drawLabels(ctx: TextContext, canvas: TextCanvas, flat: unknown[], dpr: 
   }
 }
 
+/** What linked charts need from this one. */
+export interface SyncEvents {
+  /** The time under this chart's crosshair changed (null: the pointer left the plot). */
+  onHover?: (time: number | null) => void;
+  /** The user panned or zoomed: the times at the plot's edges. */
+  onView?: (left: number, right: number) => void;
+}
+
 export function runLoop(
   engine: ChartEngine,
   input: InputSource,
@@ -97,8 +109,11 @@ export function runLoop(
   onCursor: (cursor: string) => void = () => {},
   onFeed: FeedReport = () => {},
   onDrawings: (s: DrawingState) => void = () => {},
+  sync: SyncEvents = {},
 ): LoopHandle {
   let drawingVersion = -1;
+  let hover: number | null = null;
+  let viewVersion = 0;
   let feed: FeedHandle | null = null;
   let ticksSeen = 0;
   let ticksAt = performance.now();
@@ -171,6 +186,20 @@ export function runLoop(
       drawingVersion = dv;
       onDrawings(JSON.parse(engine.drawingState()) as DrawingState);
     }
+    if (rendered) {
+      const h = engine.hoverTime();
+      const ht = Number.isNaN(h) ? null : h;
+      if (ht !== hover) {
+        hover = ht;
+        sync.onHover?.(ht);
+      }
+      const vv = engine.viewVersion();
+      if (vv !== viewVersion) {
+        viewVersion = vv;
+        const t = engine.viewTimes();
+        if (t.length === 2) sync.onView?.(t[0]!, t[1]!);
+      }
+    }
 
     let latency: number | null = null;
     if (rendered && pendingEventTime !== null) {
@@ -213,6 +242,8 @@ export function runLoop(
         return String(e);
       }
     },
+    link: (time) => engine.setLinkedTime(time ?? NaN),
+    view: (left, right) => engine.setViewTimes(left, right),
     stop: () => {
       feed?.stop();
       feed = null;
@@ -246,6 +277,7 @@ export function applyLook(engine: ChartEngine, o: ChartLook) {
   if (o.volume) engine.setVolume(o.volume);
   if (o.theme) engine.setTheme(o.theme);
   if (o.lastBarForming !== undefined) engine.setLastBarForming(o.lastBarForming);
+  if (o.dataHealth !== undefined) engine.setDataHealth(o.dataHealth);
 }
 
 export function applyData(engine: ChartEngine, command: DataCommand) {

@@ -7,7 +7,7 @@
 
 use serde::Serialize;
 use speedycharts_store::{
-    AppStore, BarStore, ParquetBarStore, SeriesKey, SqliteAppStore, default_root,
+    AppStore, BarStore, ParquetBarStore, SeriesKey, SqliteAppStore, default_root, parquet_bytes,
 };
 use std::sync::Mutex;
 use tauri::Manager;
@@ -18,18 +18,52 @@ struct Store(ParquetBarStore);
 /// Instruments, drawings, layouts and settings (SQLite), next to the bar files.
 struct App(Mutex<SqliteAppStore>);
 
-/// Saved drawings of an instrument (JSON), if any.
-#[tauri::command]
-fn drawings_get(app: tauri::State<'_, App>, key: String) -> Result<Option<String>, String> {
-    let db = app.0.lock().map_err(|e| e.to_string())?;
-    db.get("drawings", &key).map_err(|e| e.to_string())
+/// Kinds of document the web app may keep in the app store.
+const DOC_KINDS: &[&str] = &["drawings", "workspace", "layouts", "watchlists", "settings"];
+
+fn doc_kind(kind: &str) -> Result<&str, String> {
+    DOC_KINDS
+        .iter()
+        .find(|k| **k == kind)
+        .copied()
+        .ok_or_else(|| format!("unknown document kind: {kind}"))
 }
 
-/// Save an instrument's drawings (JSON).
+/// A saved document (JSON), if any: drawings of an instrument, a layout, a watchlist, …
 #[tauri::command]
-fn drawings_put(app: tauri::State<'_, App>, key: String, json: String) -> Result<(), String> {
+fn doc_get(
+    app: tauri::State<'_, App>,
+    kind: String,
+    key: String,
+) -> Result<Option<String>, String> {
     let db = app.0.lock().map_err(|e| e.to_string())?;
-    db.put("drawings", &key, &json).map_err(|e| e.to_string())
+    db.get(doc_kind(&kind)?, &key).map_err(|e| e.to_string())
+}
+
+/// Save a document (JSON).
+#[tauri::command]
+fn doc_put(
+    app: tauri::State<'_, App>,
+    kind: String,
+    key: String,
+    json: String,
+) -> Result<(), String> {
+    let db = app.0.lock().map_err(|e| e.to_string())?;
+    db.put(doc_kind(&kind)?, &key, &json)
+        .map_err(|e| e.to_string())
+}
+
+/// Every document of a kind, as [key, json] pairs.
+#[tauri::command]
+fn doc_list(app: tauri::State<'_, App>, kind: String) -> Result<Vec<(String, String)>, String> {
+    let db = app.0.lock().map_err(|e| e.to_string())?;
+    db.list(doc_kind(&kind)?).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn doc_delete(app: tauri::State<'_, App>, kind: String, key: String) -> Result<(), String> {
+    let db = app.0.lock().map_err(|e| e.to_string())?;
+    db.delete(doc_kind(&kind)?, &key).map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -75,6 +109,21 @@ fn store_load(
     Ok(Response::new(encode_bars(&bars)))
 }
 
+/// A stored series as a Parquet file (bytes), for the web app to download.
+#[tauri::command]
+fn store_export_parquet(
+    store: tauri::State<'_, Store>,
+    source: String,
+    instrument: String,
+    timeframe: String,
+) -> Result<Response, String> {
+    let key = SeriesKey::new(&source, &instrument, &timeframe);
+    let bars = store.0.read(&key, None, None).map_err(|e| e.to_string())?;
+    let meta = store.0.meta(&key).map_err(|e| e.to_string())?;
+    let bytes = parquet_bytes(&key, &meta, &bars).map_err(|e| e.to_string())?;
+    Ok(Response::new(bytes))
+}
+
 /// `n` as little-endian u64, then six little-endian f64 columns of `n` values each:
 /// time (seconds, UTC), open, high, low, close, volume.
 fn encode_bars(b: &speedycharts_store::bars_model::Bars) -> Vec<u8> {
@@ -95,8 +144,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             store_list,
             store_load,
-            drawings_get,
-            drawings_put
+            store_export_parquet,
+            doc_get,
+            doc_put,
+            doc_list,
+            doc_delete
         ])
         .setup(|app| {
             let root = default_root();

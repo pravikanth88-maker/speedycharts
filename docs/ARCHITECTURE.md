@@ -203,7 +203,7 @@ pub trait BarBuilder {
 
 ### 6.1 Surface and frame structure
 
-- One `OffscreenCanvas` per **window**, transferred to the worker. All panes of all charts in that window render into it using viewports and scissor rects. This avoids per-pane GPU contexts and the browser's context limit.
+- One `OffscreenCanvas` per **window**, transferred to the worker. All panes of all charts in that window render into it using viewports and scissor rects. This avoids per-pane GPU contexts and the browser's context limit. *(As built in M6, each chart of a layout keeps its own worker and canvas, linked by messages: charts render in parallel and only when they change, and 8 charts stay well inside the browser's context limit. See [decisions/0002-multi-chart-layouts.md](decisions/0002-multi-chart-layouts.md).)*
 - The worker runs its own `requestAnimationFrame` loop and renders **only when something is dirty** (camera moved, data arrived, hover changed). An idle chart costs nothing.
 - A frame is a list of passes per pane: background/grid → series (in z-order) → drawings → crosshair → text layer.
 

@@ -140,43 +140,57 @@ impl ParquetBarStore {
         meta: &SeriesMeta,
         bars: &Bars,
     ) -> Result<()> {
-        let schema = Arc::new(schema());
-        let columns: Vec<ArrayRef> = vec![
-            // Milliseconds: Parquet has no seconds unit, and every tool reads this one.
-            Arc::new(
-                TimestampMillisecondArray::from(
-                    bars.time.iter().map(|t| t * 1000).collect::<Vec<_>>(),
-                )
-                .with_timezone("UTC"),
-            ),
-            Arc::new(Float64Array::from(bars.open.clone())),
-            Arc::new(Float64Array::from(bars.high.clone())),
-            Arc::new(Float64Array::from(bars.low.clone())),
-            Arc::new(Float64Array::from(bars.close.clone())),
-            Arc::new(Float64Array::from(bars.volume.clone())),
-        ];
-        let batch = RecordBatch::try_new(schema.clone(), columns)?;
-        let props = WriterProperties::builder()
-            .set_compression(Compression::ZSTD(ZstdLevel::try_new(3)?))
-            .set_key_value_metadata(Some(vec![
-                KeyValue::new(META_EXCHANGE.into(), meta.exchange.clone()),
-                KeyValue::new(META_OFFSET.into(), meta.utc_offset_secs.to_string()),
-                KeyValue::new(
-                    META_KEY.into(),
-                    format!("{}/{}/{}", key.source, key.instrument, key.timeframe),
-                ),
-            ]))
-            .build();
         // Write next to the target, then replace it: readers never see half a file.
         let tmp = path.with_extension("parquet.tmp");
-        {
-            let mut w = ArrowWriter::try_new(File::create(&tmp)?, schema, Some(props))?;
-            w.write(&batch)?;
-            w.close()?;
-        }
+        write_parquet(File::create(&tmp)?, key, meta, bars)?;
         fs::rename(&tmp, path)?;
         Ok(())
     }
+}
+
+/// Write bars as one Parquet file (the store's schema and metadata) to `out`.
+fn write_parquet<W: std::io::Write + Send>(
+    out: W,
+    key: &SeriesKey,
+    meta: &SeriesMeta,
+    bars: &Bars,
+) -> Result<()> {
+    let schema = Arc::new(schema());
+    let columns: Vec<ArrayRef> = vec![
+        // Milliseconds: Parquet has no seconds unit, and every tool reads this one.
+        Arc::new(
+            TimestampMillisecondArray::from(bars.time.iter().map(|t| t * 1000).collect::<Vec<_>>())
+                .with_timezone("UTC"),
+        ),
+        Arc::new(Float64Array::from(bars.open.clone())),
+        Arc::new(Float64Array::from(bars.high.clone())),
+        Arc::new(Float64Array::from(bars.low.clone())),
+        Arc::new(Float64Array::from(bars.close.clone())),
+        Arc::new(Float64Array::from(bars.volume.clone())),
+    ];
+    let batch = RecordBatch::try_new(schema.clone(), columns)?;
+    let props = WriterProperties::builder()
+        .set_compression(Compression::ZSTD(ZstdLevel::try_new(3)?))
+        .set_key_value_metadata(Some(vec![
+            KeyValue::new(META_EXCHANGE.into(), meta.exchange.clone()),
+            KeyValue::new(META_OFFSET.into(), meta.utc_offset_secs.to_string()),
+            KeyValue::new(
+                META_KEY.into(),
+                format!("{}/{}/{}", key.source, key.instrument, key.timeframe),
+            ),
+        ]))
+        .build();
+    let mut w = ArrowWriter::try_new(out, schema, Some(props))?;
+    w.write(&batch)?;
+    w.close()?;
+    Ok(())
+}
+
+/// Bars as a Parquet file in memory (for export), readable by DuckDB, pandas and Polars.
+pub fn parquet_bytes(key: &SeriesKey, meta: &SeriesMeta, bars: &Bars) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    write_parquet(&mut out, key, meta, bars)?;
+    Ok(out)
 }
 
 fn schema() -> Schema {

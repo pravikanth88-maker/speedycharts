@@ -135,17 +135,125 @@ export function drawingKey(entry: DataEntry | undefined, fallback: string): stri
   return fallback;
 }
 
-const LOCAL = "speedycharts.drawings.";
+// Documents (drawings, layouts, watchlists, the workspace) live in the desktop app's
+// SQLite app store, or in localStorage in the browser.
+export type DocKind = "drawings" | "workspace" | "layouts" | "watchlists" | "settings";
+const local = (kind: DocKind, key: string) => `speedycharts.${kind}.${key}`;
 
-export async function loadDrawings(key: string): Promise<string | null> {
-  if (isTauri()) return invoke<string | null>("drawings_get", { key });
-  return localStorage.getItem(LOCAL + key);
+export async function docGet(kind: DocKind, key: string): Promise<string | null> {
+  if (isTauri()) return invoke<string | null>("doc_get", { kind, key });
+  return localStorage.getItem(local(kind, key));
 }
 
-export async function saveDrawings(key: string, json: string): Promise<void> {
-  if (isTauri()) {
-    await invoke("drawings_put", { key, json });
+export async function docPut(kind: DocKind, key: string, json: string): Promise<void> {
+  if (isTauri()) await invoke("doc_put", { kind, key, json });
+  else localStorage.setItem(local(kind, key), json);
+}
+
+/** Every document of a kind: [key, json] pairs. */
+export async function docList(kind: DocKind): Promise<Array<[string, string]>> {
+  if (isTauri()) return invoke<Array<[string, string]>>("doc_list", { kind });
+  const prefix = local(kind, "");
+  const out: Array<[string, string]> = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k?.startsWith(prefix)) out.push([k.slice(prefix.length), localStorage.getItem(k) ?? ""]);
+  }
+  return out.sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+export async function docDelete(kind: DocKind, key: string): Promise<void> {
+  if (isTauri()) await invoke("doc_delete", { kind, key });
+  else localStorage.removeItem(local(kind, key));
+}
+
+export async function loadDrawings(key: string): Promise<string | null> {
+  return docGet("drawings", key);
+}
+
+type SavedListener = (key: string, from: string) => void;
+const savedListeners = new Set<SavedListener>();
+
+/** Called after any chart saves drawings (`from` names it), so other charts of the
+ *  same instrument can show them. Returns the unsubscribe function. */
+export function onDrawingsSaved(fn: SavedListener): () => void {
+  savedListeners.add(fn);
+  return () => savedListeners.delete(fn);
+}
+
+export async function saveDrawings(key: string, json: string, from = ""): Promise<void> {
+  await docPut("drawings", key, json);
+  for (const fn of savedListeners) fn(key, from);
+}
+
+/** The instrument and timeframe of a picker entry, for switching timeframe. */
+export function seriesOf(entry: DataEntry | undefined): { instrument: string; timeframe: string } | null {
+  if (!entry) return null;
+  if (entry.store) return { instrument: `${entry.store.source}/${entry.store.instrument}`, timeframe: entry.store.timeframe };
+  return { instrument: `dev/${entry.symbol}`, timeframe: "1d" };
+}
+
+/** The entry for `instrument` in `timeframe`, if the data has it. */
+export function withTimeframe(entries: DataEntry[], symbol: string, timeframe: string): string | null {
+  const s = seriesOf(entries.find((e) => e.symbol === symbol));
+  if (!s) return null;
+  if (s.timeframe === timeframe) return symbol;
+  return entries.find((e) => {
+    const o = seriesOf(e);
+    return o?.instrument === s.instrument && o.timeframe === timeframe;
+  })?.symbol ?? null;
+}
+
+/** Timeframes the data has for this symbol's instrument. */
+export function timeframesOf(entries: DataEntry[], symbol: string): string[] {
+  const s = seriesOf(entries.find((e) => e.symbol === symbol));
+  if (!s) return [];
+  const out = new Set<string>();
+  for (const e of entries) {
+    const o = seriesOf(e);
+    if (o?.instrument === s.instrument) out.add(o.timeframe);
+  }
+  return [...out];
+}
+
+// Export.
+
+function download(name: string, data: BlobPart, type: string) {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+const safeName = (s: string) => s.replace(/[^\w.-]+/g, "_");
+
+/** Bars as CSV: time (ISO 8601, UTC), open, high, low, close, volume. */
+export function barsCsv(d: BarData): string {
+  const rows = ["time,open,high,low,close,volume"];
+  for (let i = 0; i < d.time.length; i++) {
+    rows.push(`${new Date(d.time[i]! * 1000).toISOString()},${d.open[i]},${d.high[i]},${d.low[i]},${d.close[i]},${d.volume[i]}`);
+  }
+  return rows.join("\n") + "\n";
+}
+
+/** Download a series' bars: CSV anywhere, Parquet from the desktop app's store. */
+export async function exportBars(entry: DataEntry, format: "csv" | "parquet"): Promise<void> {
+  const name = safeName(entry.store ? `${entry.store.instrument}_${entry.store.timeframe}` : entry.symbol);
+  if (format === "parquet") {
+    if (!entry.store) throw new Error("Parquet export needs the desktop app's store");
+    const s = entry.store;
+    const buf = await invoke<ArrayBuffer>("store_export_parquet", { source: s.source, instrument: s.instrument, timeframe: s.timeframe });
+    download(`${name}.parquet`, buf, "application/vnd.apache.parquet");
     return;
   }
-  localStorage.setItem(LOCAL + key, json);
+  download(`${name}.csv`, barsCsv(await loadLocalBars(entry)), "text/csv");
+}
+
+/** Download JSON (drawings, a layout). */
+export function exportJson(name: string, json: string) {
+  download(`${safeName(name)}.json`, json, "application/json");
 }

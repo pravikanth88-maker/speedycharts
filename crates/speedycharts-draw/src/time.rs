@@ -104,21 +104,24 @@ impl TimeAxis {
             } else {
                 Step::Intraday(step.max(1))
             };
-            let mut seen = [false; 7];
+            let mut count = [0usize; 7];
             let (mut open, mut close) = (DAY, 0);
             for &t in recent {
                 let local = t + utc_offset_secs;
-                seen[weekday(local.div_euclid(DAY))] = true;
+                count[weekday(local.div_euclid(DAY))] += 1;
                 if let Step::Intraday(s) = axis.step {
                     let sod = local.rem_euclid(DAY);
                     open = open.min(sod);
                     close = close.max(sod + s);
                 }
             }
-            // Daily bars on a calendar with weekends: weekdays seen are the trading
-            // days. Weekly and monthly bars all start on one weekday: keep every day.
+            // Daily bars on a calendar with weekends: weekdays with bars are the
+            // trading days, but not a weekday with only the odd special session (NSE
+            // opens on a few Saturdays). Weekly and monthly bars all start on one
+            // weekday: keep every day.
             if matches!(axis.step, Step::Intraday(_) | Step::Days(_)) {
-                axis.weekdays = seen;
+                let most = count.iter().copied().max().unwrap_or(0);
+                axis.weekdays = count.map(|c| c > 0 && c * 5 >= most);
             }
             if let Step::Intraday(_) = axis.step {
                 axis.open = open;
@@ -192,7 +195,7 @@ impl TimeAxis {
     }
 
     /// Typical bar length in seconds (for extrapolation).
-    fn typical(&self) -> f64 {
+    pub fn typical(&self) -> f64 {
         match self.step {
             Step::Intraday(s) => s as f64,
             Step::Days(n) => n as f64 * DAY as f64,
@@ -326,6 +329,23 @@ mod tests {
             am.next(days_from(2026, 1, 1) * DAY),
             days_from(2026, 2, 1) * DAY
         );
+    }
+
+    #[test]
+    fn special_weekend_sessions_are_not_trading_days() {
+        let mut days = nse_days(MON - 70 * DAY * 7, 70);
+        // Two special Saturday sessions in the history.
+        days.push(MON - 21 * DAY - 2 * DAY);
+        days.push(MON - 49 * DAY - 2 * DAY);
+        days.sort_unstable();
+        assert!(
+            days.iter()
+                .filter(|&&t| weekday((t + IST).div_euclid(DAY)) == 5)
+                .count()
+                == 2
+        );
+        let a = TimeAxis::infer(&days, IST);
+        assert_eq!(a.weekdays, [true, true, true, true, true, false, false]);
     }
 
     #[test]

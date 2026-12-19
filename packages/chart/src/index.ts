@@ -83,6 +83,10 @@ export interface ChartOptions {
   onDrawings?: (state: DrawingState) => void;
   /** A drawing command was refused. */
   onDrawingError?: (message: string) => void;
+  /** Linked charts: the time under this chart's crosshair (UTC seconds), or null. */
+  onHover?: (time: number | null) => void;
+  /** Linked charts: the user panned or zoomed; the times at the plot's edges. */
+  onView?: (left: number, right: number) => void;
 }
 
 export interface ChartHandle {
@@ -109,6 +113,10 @@ export interface ChartHandle {
   removeIndicator(id: number): void;
   /** Drawing tools: pick a tool, load or edit drawings, undo and redo. */
   drawing(command: DrawingCommand): void;
+  /** Linked charts: show another chart's crosshair at `time` (UTC seconds); null hides it. */
+  setLinkedTime(time: number | null): void;
+  /** Linked charts: show the time range [left, right] (UTC seconds). */
+  setViewTimes(left: number, right: number): void;
   setContinuous(on: boolean): void;
   destroy(): void;
 }
@@ -352,6 +360,8 @@ function workerHost(
       else if (m.type === "cursor") canvas.style.cursor = m.cursor;
       else if (m.type === "drawings") opts.onDrawings?.(m.state);
       else if (m.type === "drawingError") opts.onDrawingError?.(m.message);
+      else if (m.type === "hover") opts.onHover?.(m.time);
+      else if (m.type === "view") opts.onView?.(m.left, m.right);
     };
     worker.onerror = (e) => reject(new Error(e.message || "worker failed to start"));
   });
@@ -374,6 +384,8 @@ function workerHost(
     setIndicator: (id, spec) => send({ type: "indicator", id, spec }),
     removeIndicator: (id) => send({ type: "indicator", id, spec: null }),
     drawing: (command) => send({ type: "drawing", command }),
+    setLinkedTime: (time) => send({ type: "link", time }),
+    setViewTimes: (left, right) => send({ type: "view", left, right }),
     setContinuous: (on) => send({ type: "continuous", on }),
     destroy: () => {
       send({ type: "dispose" });
@@ -426,6 +438,8 @@ function mainThreadHost(
   let destroyed = false;
   let engineRef: ChartEngine | null = null;
   const indicators = new Map<number, IndicatorSpec>();
+  let linked: number | null = null;
+  let pendingView: [number, number] | null = null;
   const indicator = (id: number, spec: IndicatorSpec | null) => {
     if (!engineRef) return;
     const err = applyIndicator(engineRef, id, spec);
@@ -457,8 +471,12 @@ function mainThreadHost(
       (c) => (canvas.style.cursor = c),
       (r) => opts.onFeedReport?.(r),
       (st) => opts.onDrawings?.(st),
+      { onHover: (t) => opts.onHover?.(t), onView: (l, r) => opts.onView?.(l, r) },
     );
     loop.setContinuous(continuous);
+    if (linked !== null) loop.link(linked);
+    const pv = pendingView as [number, number] | null;
+    if (pv) loop.view(pv[0], pv[1]);
     for (const c of pendingDrawing.splice(0)) drawing(c);
     if (pendingFeed) loop.feed(pendingFeed);
     pendingFeed = null;
@@ -498,6 +516,14 @@ function mainThreadHost(
       indicator(id, null);
     },
     drawing,
+    setLinkedTime: (time) => {
+      linked = time;
+      loop?.link(time);
+    },
+    setViewTimes: (left, right) => {
+      if (loop) loop.view(left, right);
+      else pendingView = [left, right];
+    },
     setContinuous: (on) => {
       continuous = on;
       loop?.setContinuous(on);
