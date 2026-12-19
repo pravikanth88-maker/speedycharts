@@ -2,7 +2,7 @@
 
 A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rendering, React for the UI, and pluggable market data sources.
 
-> **Status: M3 + M4.** A WASM engine draws candles, hollow candles, OHLC, Heikin-Ashi, line, area and baseline charts with WebGPU or WebGL2, in a Web Worker or on the main thread. Linear, log and percent price scales; volume overlaid or in its own resizable pane. 15 indicators (SMA, EMA, WMA, Bollinger, Donchian, Keltner, VWAP, Supertrend, RSI, MACD, Stochastic, ATR, ADX, OBV, volume MA), parity-tested and repaint-free, over the price or in their own panes. It pans, zooms and stays at 60 fps from one day to ten years of 1-minute bars through a level-of-detail pyramid. Dark and light themes. Live data: streams Binance trades (or a synthetic replay at up to 200,000 trades/s) into the chart, updating only the newest bars and indicators, with a live/stale badge on every chart. No drawings or data store yet. The architecture and roadmap are open for feedback.
+> **Status: M3 + M4.** A WASM engine draws candles, hollow candles, OHLC, Heikin-Ashi, line, area and baseline charts with WebGPU or WebGL2, in a Web Worker or on the main thread. Linear, log and percent price scales; volume overlaid or in its own resizable pane. 15 indicators (SMA, EMA, WMA, Bollinger, Donchian, Keltner, VWAP, Supertrend, RSI, MACD, Stochastic, ATR, ADX, OBV, volume MA), parity-tested and repaint-free, over the price or in their own panes. It pans, zooms and stays at 60 fps from one day to ten years of 1-minute bars through a level-of-detail pyramid. Dark and light themes. Live data: streams Binance trades (or a synthetic replay at up to 200,000 trades/s) into the chart, updating only the newest bars and indicators, with a live/stale badge on every chart. The desktop app opens bars from a local Parquet store, with an import tool for CSV and Parquet files. No drawings yet. The architecture and roadmap are open for feedback.
 
 ## Why
 
@@ -78,7 +78,25 @@ Each file holds columns, with `time` in seconds since the Unix epoch (UTC):
   "time": [...], "open": [...], "high": [...], "low": [...], "close": [...], "volume": [...] }
 ```
 
-The dev server serves them at `/__data/bars/`. Proper data adapters arrive in M3.
+The dev server serves them at `/__data/bars/`.
+
+The desktop app (`pnpm desktop`) reads bars from the local store instead: Parquet files, one per series and year, readable by any Parquet tool. Import CSV, Parquet or the JSON files above with the store tool. Development builds keep the store in `data/store/` (git-ignored); set `SPEEDYCHARTS_STORE` to use another folder.
+
+```powershell
+cargo run -p speedycharts-store --release -- import data/bars/RELIANCE.json
+```
+
+```powershell
+cargo run -p speedycharts-store --release -- import my_bars.csv --instrument "NIFTY 50" --exchange NSE --utc-offset 19800 --store data/store
+```
+
+```powershell
+cargo run -p speedycharts-store --release -- list --store data/store
+```
+
+CSV files may use any common delimiter and column names (`date`/`time`/`timestamp`, `open`, `high`, `low`, `close`, `volume`), with ISO, `DD-MM-YYYY` or epoch times. Times without a zone are taken as exchange time at `--utc-offset`. The timeframe is detected from the bar spacing. `info <source> <instrument> <timeframe>` lists missing bars (exchange holidays show up as gaps).
+
+Release builds keep the store in the user's data folder, so give release builds of the tool `--store data/store` to share the development store.
 
 ### Frame-pacing bench
 

@@ -1,5 +1,6 @@
 [package]
 name = "speedycharts-store"
+description = "SpeedyCharts local store: bars in Parquet files, app state in SQLite, importers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,3 +9,14 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+speedycharts-model.workspace = true
+speedycharts-feed.workspace = true
+parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd"] }
+arrow-array = "60"
+arrow-schema = "60"
+csv = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

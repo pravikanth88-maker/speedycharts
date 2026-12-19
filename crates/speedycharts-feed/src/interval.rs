@@ -100,6 +100,33 @@ impl Session {
         self.weekdays[weekday] && sod >= self.open && sod < self.close
     }
 
+    /// The first time at or after `t` when the market is open (seconds, UTC), or None
+    /// if it never opens.
+    pub fn next_open(&self, t: i64) -> Option<i64> {
+        if self.contains(t) {
+            return Some(t);
+        }
+        if self.open >= self.close || !self.weekdays.contains(&true) {
+            return None;
+        }
+        let (day, sod) = self.local_day(t);
+        for d in 0..8 {
+            let day = day + d;
+            let weekday = (day + 3).rem_euclid(7) as usize;
+            if !self.weekdays[weekday] || (d == 0 && sod >= self.close) {
+                continue;
+            }
+            let local = day * DAY
+                + if d == 0 {
+                    self.open.max(sod)
+                } else {
+                    self.open
+                };
+            return Some(local - self.utc_offset_secs);
+        }
+        None
+    }
+
     /// Start (seconds, UTC) of the bar that contains `t`, or None outside the session.
     /// Intraday bars are counted from the session open, so NSE hourly bars start at
     /// 09:15, 10:15, …; the last bar of a session may be shorter.

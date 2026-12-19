@@ -8,10 +8,12 @@
 
 pub mod builder;
 pub mod interval;
+pub mod series;
 pub mod state;
 
 pub use builder::{BarBuilder, Updates};
 pub use interval::{Interval, Session};
+pub use series::{Gap, gaps, resample};
 pub use state::{DataState, FeedKind, FeedStatus};
 
 /// One trade, normalised. `time_ms` is milliseconds since the Unix epoch (UTC).

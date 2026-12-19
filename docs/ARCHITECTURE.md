@@ -463,13 +463,13 @@ Credentials (API keys, access tokens) are stored in the OS keychain, never in co
 
 Both default engines are embedded libraries (no server, nothing to install), which suits Windows desktops.
 
-- **Bars: DuckDB.** Bars live in Parquet files partitioned by `source/instrument/timeframe/year`; DuckDB (via the `duckdb` crate) queries them for range loads, resampling to other timeframes, gap checks and imports, and returns Arrow batches that map straight into series columns. The hot "open a chart" path can also read a single Parquet file directly with `arrow-rs` when that is faster; benchmarks decide.
-- **App state: SQLite:** instruments, watchlists, layouts, drawings, indicator configs, settings. Small, transactional, single file.
+- **Bars: Parquet files.** Bars live in Parquet files partitioned by `source/instrument/timeframe/year` (time as a UTC millisecond timestamp, OHLCV as f64, exchange and UTC offset in the file metadata), so DuckDB, pandas or Polars can read them directly. The default `ParquetBarStore` reads and writes them with the pure-Rust `parquet` crate: writes merge by time and replace a year file atomically; reads load a time range. Resampling and gap checks live in `speedycharts-feed` (they follow exchange sessions). Built in M3 without DuckDB on purpose: the DuckDB crate either compiles DuckDB's C++ (a large build on every CI run) or downloads a prebuilt library to ship with the app. A DuckDB `BarStore` can be added behind the same trait when SQL over the files (ad-hoc queries, big resamples) is worth that cost.
+- **App state: SQLite:** instruments, watchlists, layouts, drawings, indicator configs, settings. Small, transactional, single file. Built in M3 as instruments plus JSON documents by kind and key, with a versioned schema migrated on open.
 - Store access sits behind two traits, `BarStore` and `AppStore`, so the backend is swappable.
 
 | Backend | Status | When to use |
 |---|---|---|
-| DuckDB + SQLite (embedded) | Default | Zero setup: the app works out of the box with no database server to install. Right for most users |
+| Parquet + SQLite (embedded) | Default | Zero setup: the app works out of the box with no database server to install. Right for most users |
 | **ClickHouse** (`speedycharts-store-clickhouse`) | Optional backend, planned for M6 | You already run ClickHouse, keep large histories (years of 1-minute or tick data), or share data with an analytics stack. Bars via `RowBinary`/`ArrowStream`; app state as versioned rows in `ReplacingMergeTree` tables |
 | Custom | Via the traits | Embedding applications bring their own store |
 
