@@ -19,7 +19,8 @@ import { ChartPanel, type PanelEvents } from "./ChartPanel";
 import { DataSources, type OnImported } from "./DataSources";
 import { DebugOverlay } from "./DebugOverlay";
 import { isTauri } from "@tauri-apps/api/core";
-import { docGet, exportBars, exportJson, listLocalData, timeframesOf, withTimeframe, type DataEntry } from "./data";
+import { docGet, exportBars, exportJson, listLocalData, nativeTimeframe, timeframeChoices, type DataEntry } from "./data";
+import { TIMEFRAMES } from "./timeframe";
 import { DrawingProperties, DrawingToolbar, KIND_NAMES, LayersPanel } from "./Drawings";
 import { IndicatorChips, IndicatorMenu, newIndicator, parseIndicators, type ActiveIndicator } from "./Indicators";
 import { LAYOUTS, LayoutPicker, LinkMenu, type Link } from "./Layout";
@@ -45,13 +46,16 @@ function useMainThreadJank(enabled: boolean, ms: number) {
 interface Panel {
   id: string;
   symbol: string;
+  /** Timeframe shown ("" = as stored or streamed). */
+  timeframe: string;
   indicators: ActiveIndicator[];
 }
 
 let nextPanel = 1;
-const newPanel = (symbol: string, indicators: ActiveIndicator[] = []): Panel => ({
+const newPanel = (symbol: string, indicators: ActiveIndicator[] = [], timeframe = ""): Panel => ({
   id: `p${nextPanel++}`,
   symbol,
+  timeframe,
   indicators,
 });
 
@@ -76,7 +80,7 @@ export function App() {
     const n = Number(params.get("layout"));
     return LAYOUTS.some((l) => l.count === n) ? n : 1;
   });
-  const [panels, setPanels] = useState<Panel[]>(() => [newPanel(params.get("symbol") ?? "")]);
+  const [panels, setPanels] = useState<Panel[]>(() => [newPanel(params.get("symbol") ?? "", [], params.get("tf") ?? "")]);
   const [activeId, setActiveId] = useState(() => panels[0]!.id);
   const [link, setLink] = useState<Link>({ symbol: false, interval: true, crosshair: true, time: true });
 
@@ -117,7 +121,7 @@ export function App() {
   const urlDriven = params.has("symbol") || params.has("layout");
   const [restored, setRestored] = useState(urlDriven);
   const applyWorkspace = (w: Workspace) => {
-    const ps = w.panels.slice(0, w.count).map((p) => newPanel(p.symbol, p.indicators));
+    const ps = w.panels.slice(0, w.count).map((p) => newPanel(p.symbol, p.indicators, p.timeframe ?? ""));
     while (ps.length < w.count) ps.push(newPanel(ps[0]!.symbol));
     setPanels(ps);
     setCount(w.count);
@@ -146,7 +150,7 @@ export function App() {
     setPanels((ps) => {
       if (ps.length === count) return ps;
       if (ps.length > count) return ps.slice(0, count);
-      const add = Array.from({ length: count - ps.length }, () => newPanel(active.symbol));
+      const add = Array.from({ length: count - ps.length }, () => newPanel(active.symbol, [], active.timeframe));
       return [...ps, ...add];
     });
   }, [count]);
@@ -168,17 +172,18 @@ export function App() {
   };
 
   const setSymbol = (symbol: string) =>
-    setPanels((ps) => ps.map((p) => (p.id === active.id || link.symbol ? { ...p, symbol } : p)));
-
-  const setTimeframe = (tf: string) => {
     setPanels((ps) =>
-      ps.map((p) => {
-        if (p.id !== active.id && !link.interval) return p;
-        const s = withTimeframe(entries, p.symbol, tf);
-        return s ? { ...p, symbol: s } : p;
-      }),
+      ps.map((p) =>
+        p.id === active.id || link.symbol
+          ? // Keep the timeframe if the new symbol has it.
+            { ...p, symbol, timeframe: p.timeframe && timeframeChoices(entries, symbol).includes(p.timeframe) ? p.timeframe : "" }
+          : p,
+      ),
     );
-  };
+
+  /** The active chart (and, when linked, the others) shows `tf`; "" = as stored. */
+  const setTimeframe = (tf: string) =>
+    setPanels((ps) => ps.map((p) => (p.id === active.id || link.interval ? { ...p, timeframe: tf } : p)));
 
   const setIndicators = (items: ActiveIndicator[]) => updatePanel(active.id, { indicators: items });
 
@@ -235,7 +240,7 @@ export function App() {
       version: 1,
       count,
       active: Math.max(0, panels.findIndex((p) => p.id === activeId)),
-      panels: panels.map((p) => ({ symbol: p.symbol, indicators: p.indicators })),
+      panels: panels.map((p) => ({ symbol: p.symbol, timeframe: p.timeframe, indicators: p.indicators })),
       link,
       look: { style, scale, volume, theme, dataHealth },
     }),
@@ -283,6 +288,13 @@ export function App() {
     { id: "next", label: "Next chart", detail: "Alt+→", group: "Chart", run: () => activate(1) },
     { id: "prev", label: "Previous chart", detail: "Alt+←", group: "Chart", run: () => activate(-1) },
     ...(desktop ? [{ id: "data", label: "Data sources: Kite, NSE and MCX bhavcopy", group: "Data", run: () => setDataOpen(true) }] : []),
+    ...timeframeChoices(entries, active.symbol).map((tf) => ({
+      id: `tf:${tf}`,
+      label: `Timeframe: ${TIMEFRAMES.find((t) => t.tf === tf)?.title ?? tf}`,
+      group: "Timeframe",
+      keywords: tf,
+      run: () => setTimeframe(tf === nativeTimeframe(entries, active.symbol) ? "" : tf),
+    })),
     { id: "watch", label: watchOpen ? "Hide watchlist" : "Show watchlist", detail: "Alt+W", group: "Chart", run: () => setWatchOpen((o) => !o) },
     ...LAYOUTS.map((l) => ({
       id: `layout-${l.count}`,
@@ -358,8 +370,8 @@ export function App() {
   const sendDrawing = (c: DrawingCommand) => handles.current.get(active.id)?.drawing(c);
   const message = messages[active.id] ?? null;
   const { info, error } = infos[active.id] ?? { info: null, error: null };
-  const timeframes = timeframesOf(entries, active.symbol);
-  const currentTf = timeframes.length > 1 ? (entries.find((e) => e.symbol === active.symbol)?.store?.timeframe ?? "") : "";
+  const tfChoices = timeframeChoices(entries, active.symbol);
+  const currentTf = active.timeframe || nativeTimeframe(entries, active.symbol) || "";
   const layout = LAYOUTS.find((l) => l.count === count) ?? LAYOUTS[0]!;
 
   return (
@@ -367,19 +379,23 @@ export function App() {
       <header className="toolbar">
         <strong>SpeedyCharts</strong>
         <button className="symbol-button" title="Change symbol (or just start typing)" onClick={() => setPalette({ kind: "symbol", query: "" })}>
-          {labelOf(active.symbol) || "Symbol"} <span className="muted">▾</span>
+          {(active.timeframe ? labelOf(active.symbol).replace(/, 1 (min|s)$/, "") : labelOf(active.symbol)) || "Symbol"}{" "}
+          <span className="muted">▾</span>
         </button>
-        {timeframes.length > 1 && (
-          <label>
-            Timeframe
-            <select value={currentTf} onChange={(e) => setTimeframe(e.target.value)}>
-              {timeframes.map((tf) => (
-                <option key={tf} value={tf}>
-                  {tf}
-                </option>
-              ))}
-            </select>
-          </label>
+        {tfChoices.length > 0 && (
+          <div className="timeframes" role="group" aria-label="Timeframe">
+            {TIMEFRAMES.filter((t) => tfChoices.includes(t.tf)).map((t) => (
+              <button
+                key={t.tf}
+                className={currentTf === t.tf ? "on" : ""}
+                title={t.title}
+                aria-pressed={currentTf === t.tf}
+                onClick={() => setTimeframe(t.tf === nativeTimeframe(entries, active.symbol) ? "" : t.tf)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
         )}
         <label>
           Style
@@ -487,6 +503,7 @@ export function App() {
               key={p.id}
               id={p.id}
               symbol={p.symbol}
+              timeframe={p.timeframe}
               entries={entries}
               look={look}
               host={host}

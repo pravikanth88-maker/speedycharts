@@ -10,6 +10,8 @@
 // synthetic series.
 import type { BarData } from "@speedycharts/chart";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { FEEDS } from "./sources";
+import { BINANCE_INTERVALS, canBuild, normTf, TIMEFRAMES, tfSeconds } from "./timeframe";
 
 export interface DataEntry {
   /** Unique label, also the picker's value. */
@@ -256,4 +258,39 @@ export async function exportBars(entry: DataEntry, format: "csv" | "parquet"): P
 /** Download JSON (drawings, a layout). */
 export function exportJson(name: string, json: string) {
   download(`${safeName(name)}.json`, json, "application/json");
+}
+
+// Timeframes beyond what is stored: built from finer bars (see timeframe.ts).
+
+/** The timeframe a symbol shows when none is chosen. */
+export function nativeTimeframe(entries: DataEntry[], symbol: string): string | null {
+  const feed = FEEDS[symbol];
+  if (feed) return feed.spec.kind === "binance" ? feed.spec.interval : null;
+  const s = seriesOf(entries.find((e) => e.symbol === symbol));
+  return s ? normTf(s.timeframe) : null;
+}
+
+/** What to load to show `symbol` in `tf`: a stored series, maybe resampled. */
+export function planTimeframe(entries: DataEntry[], symbol: string, tf: string): { symbol: string; resample: string | null } | null {
+  if (!tf) return { symbol, resample: null };
+  const exact = withTimeframe(entries, symbol, tf) ?? withTimeframe(entries, symbol, tf.toUpperCase());
+  if (exact) return { symbol: exact, resample: null };
+  const s = seriesOf(entries.find((e) => e.symbol === symbol));
+  if (!s) return null;
+  // The coarsest stored series it can be built from (fewest bars to read).
+  let best: { symbol: string; secs: number } | null = null;
+  for (const e of entries) {
+    const o = seriesOf(e);
+    if (o?.instrument !== s.instrument || !canBuild(normTf(o.timeframe), tf)) continue;
+    const secs = tfSeconds(normTf(o.timeframe)) ?? 0;
+    if (!best || secs > best.secs) best = { symbol: e.symbol, secs };
+  }
+  return best && { symbol: best.symbol, resample: tf };
+}
+
+/** Timeframes a symbol can be shown in. */
+export function timeframeChoices(entries: DataEntry[], symbol: string): string[] {
+  const feed = FEEDS[symbol];
+  if (feed) return feed.spec.kind === "binance" ? BINANCE_INTERVALS : [];
+  return TIMEFRAMES.map((t) => t.tf).filter((tf) => planTimeframe(entries, symbol, tf) !== null);
 }

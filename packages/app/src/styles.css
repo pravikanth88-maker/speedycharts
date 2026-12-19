@@ -207,3 +207,10 @@ button.on { border-color: #2962ff; color: #5b8cff; }
 [data-theme=light] .palette.data-dialog { background: #fff; border-color: #d6d9e0; }
 [data-theme=light] .data-form p { color: #4a5060; }
 [data-theme=light] .data-form input:not([type=file]):not([type=checkbox]) { background: #fff; border-color: #c9cdd6; }
+
+/* Timeframe buttons */
+.timeframes { display: inline-flex; border: 1px solid #323744; border-radius: 4px; overflow: hidden; }
+.timeframes button { border: 0; border-radius: 0; padding: 4px 7px; min-width: 30px; background: transparent; }
+.timeframes button + button { border-left: 1px solid #323744; }
+.timeframes button.on { background: #2962ff; color: #fff; }
+[data-theme=light] .timeframes, [data-theme=light] .timeframes button + button { border-color: #c9cdd6; }

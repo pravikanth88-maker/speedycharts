@@ -12,7 +12,8 @@ import {
   type IndicatorDef,
   type RendererInfo,
 } from "@speedycharts/chart";
-import { drawingKey, loadDrawings, loadLocalBars, onDrawingsSaved, saveDrawings, type DataEntry } from "./data";
+import { drawingKey, loadDrawings, loadLocalBars, onDrawingsSaved, planTimeframe, saveDrawings, type DataEntry } from "./data";
+import { resampleBars } from "./timeframe";
 import { FEEDS, DEMO, DEMO_1M, DEMO_INTRADAY } from "./sources";
 import type { ActiveIndicator } from "./Indicators";
 
@@ -31,6 +32,8 @@ interface Props {
   /** Stable id of this panel, so its own saves don't make it reload. */
   id: string;
   symbol: string;
+  /** Timeframe to show ("" = as stored or streamed). */
+  timeframe: string;
   entries: DataEntry[];
   look: ChartLook;
   host: HostKind;
@@ -52,7 +55,7 @@ export function drawKeyOf(symbol: string, entries: DataEntry[]): string {
   );
 }
 
-export function ChartPanel({ id, symbol, entries, look, host, backend, continuous, indicators, active, onActivate, events }: Props) {
+export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend, continuous, indicators, active, onActivate, events }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ChartHandle | null>(null);
   // Callbacks change every render; the chart keeps calling the latest ones.
@@ -194,23 +197,31 @@ export function ChartPanel({ id, symbol, entries, look, host, backend, continuou
     ev.current.onMessage(null);
     const feed = FEEDS[symbol];
     if (feed) {
-      chart.setFeed(feed.spec);
+      chart.setFeed(feed.spec.kind === "binance" && timeframe ? { ...feed.spec, interval: timeframe } : feed.spec);
       return;
     }
     if (symbol === DEMO) return chart.setSyntheticBars(5000, 7);
     if (symbol === DEMO_1M) return chart.setSyntheticBars(1_000_000, 7);
     if (symbol === DEMO_INTRADAY) return chart.setSyntheticBars(10 * 250 * 375, 7, true);
-    const entry = entries.find((e) => e.symbol === symbol);
+    const plan = planTimeframe(entries, symbol, timeframe);
+    if (!plan) {
+      ev.current.onMessage(`No data to build ${timeframe} bars for this symbol: fetch finer bars (e.g. 1-minute from Kite).`);
+      return;
+    }
+    const entry = entries.find((e) => e.symbol === plan.symbol);
     if (!entry) return;
     let cancelled = false;
     loadLocalBars(entry).then(
-      (data) => !cancelled && chartRef.current === chart && chart.setBars(data),
+      (data) => {
+        if (cancelled || chartRef.current !== chart) return;
+        chart.setBars(plan.resample ? resampleBars(data, plan.resample, entry.store?.exchange ?? "") : data);
+      },
       (e: unknown) => !cancelled && ev.current.onMessage(String(e)),
     );
     return () => {
       cancelled = true;
     };
-  }, [symbol, entries, chartVersion]);
+  }, [symbol, timeframe, entries, chartVersion]);
 
   return (
     <div className={active ? "panel active" : "panel"} onPointerDownCapture={onActivate} onFocusCapture={onActivate}>

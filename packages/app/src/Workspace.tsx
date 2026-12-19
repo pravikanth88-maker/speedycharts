@@ -10,7 +10,7 @@ export interface Workspace {
   version: 1;
   count: number;
   active: number;
-  panels: Array<{ symbol: string; indicators: ActiveIndicator[] }>;
+  panels: Array<{ symbol: string; timeframe?: string; indicators: ActiveIndicator[] }>;
   link: Link;
   look: { style: ChartStyle; scale: ScaleName; volume: VolumeMode; theme: ThemeName; dataHealth?: boolean };
 }
@@ -24,7 +24,11 @@ export function parseWorkspace(json: string | null | undefined): Workspace | nul
     if (!LAYOUTS.some((l) => l.count === w.count)) return null;
     const panels = w.panels
       .filter((p) => p && typeof p.symbol === "string")
-      .map((p) => ({ symbol: p.symbol, indicators: Array.isArray(p.indicators) ? p.indicators : [] }));
+      .map((p) => ({
+        symbol: p.symbol,
+        timeframe: typeof p.timeframe === "string" ? p.timeframe : "",
+        indicators: Array.isArray(p.indicators) ? p.indicators : [],
+      }));
     if (!panels.length) return null;
     return { ...(w as Workspace), panels, active: Math.min(Math.max(0, w.active ?? 0), panels.length - 1) };
   } catch {
