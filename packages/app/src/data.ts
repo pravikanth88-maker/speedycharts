@@ -35,24 +35,49 @@ interface StoreSeries {
 }
 
 async function listStore(): Promise<DataEntry[]> {
-  const list = await invoke<StoreSeries[]>("store_list");
-  // One instrument in several timeframes or sources gets a qualified label.
-  const count = new Map<string, number>();
-  for (const s of list) count.set(s.instrument, (count.get(s.instrument) ?? 0) + 1);
+  const list = isTauri() ? await invoke<StoreSeries[]>("store_list") : await webStoreList();
+  // The plain name opens an instrument's daily series (or its only one); the timeframe
+  // buttons reach the others, which also get a qualified label in the picker.
+  const plain = new Map<string, StoreSeries>();
+  const sources = new Map<string, Set<string>>();
+  for (const s of list) {
+    const p = plain.get(s.instrument);
+    if (!p || (s.timeframe === "1d" && p.timeframe !== "1d")) plain.set(s.instrument, s);
+    sources.set(s.instrument, (sources.get(s.instrument) ?? new Set()).add(s.source));
+  }
   return list.map((s) => ({
-    symbol: count.get(s.instrument)! > 1 ? `${s.instrument} · ${s.timeframe} · ${s.source}` : s.instrument,
+    symbol:
+      plain.get(s.instrument) === s
+        ? s.instrument
+        : [s.instrument, s.timeframe, ...(sources.get(s.instrument)!.size > 1 ? [s.source] : [])].join(" · "),
     file: "",
     bars: s.bars,
     store: s,
   }));
 }
 
+/** The dev server's view of the local store (see vite.config.ts); empty without it. */
+async function webStoreList(): Promise<StoreSeries[]> {
+  try {
+    const res = await fetch("/__store/list");
+    if (!res.ok) return [];
+    const list = (await res.json()) as StoreSeries[];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
 async function loadStore(s: StoreSeries): Promise<BarData> {
-  const buf = await invoke<ArrayBuffer>("store_load", {
-    source: s.source,
-    instrument: s.instrument,
-    timeframe: s.timeframe,
-  });
+  const q = { source: s.source, instrument: s.instrument, timeframe: s.timeframe };
+  let buf: ArrayBuffer;
+  if (isTauri()) {
+    buf = await invoke<ArrayBuffer>("store_load", q);
+  } else {
+    const res = await fetch(`/__store/load?${new URLSearchParams(q)}`);
+    if (!res.ok) throw new Error(`could not load ${s.instrument} ${s.timeframe}: HTTP ${res.status}`);
+    buf = await res.arrayBuffer();
+  }
   // u64 count, then six f64 columns (time, open, high, low, close, volume), little-endian.
   const n = Number(new DataView(buf).getBigUint64(0, true));
   const col = (i: number) => new Float64Array(buf.slice(8 + i * n * 8, 8 + (i + 1) * n * 8));
@@ -92,14 +117,20 @@ export async function listLocalData(): Promise<DataEntry[]> {
       return [];
     }
   }
+  // The store when the dev server can read it, plus bar files for anything it lacks.
+  const stored = await listStore();
+  let files: DataEntry[] = [];
   try {
     const res = await fetch("/__data/bars/index.json");
-    if (!res.ok) return [];
-    const list = (await res.json()) as DataEntry[];
-    return Array.isArray(list) ? list : [];
+    if (res.ok) {
+      const list = (await res.json()) as DataEntry[];
+      if (Array.isArray(list)) files = list;
+    }
   } catch {
-    return [];
+    // No bar files.
   }
+  const have = new Set(stored.map((e) => e.store!.instrument));
+  return [...stored, ...files.filter((f) => !have.has(f.symbol.replace(/_/g, " ")) && !have.has(f.symbol))];
 }
 
 const OFFSETS: Record<string, number> = { NSE: 19_800, BSE: 19_800, MCX: 19_800 };

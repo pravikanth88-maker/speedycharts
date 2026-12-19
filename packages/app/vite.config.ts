@@ -1,4 +1,5 @@
 import react from "@vitejs/plugin-react";
+import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,8 +78,51 @@ function localData(): Plugin {
   };
 }
 
+/**
+ * Dev-only: the local store (<repo>/data/store, git-ignored) through the
+ * speedycharts-store CLI, as the desktop app reads it: /__store/list (JSON) and
+ * /__store/load?source=&instrument=&timeframe= (the desktop app's binary bars).
+ * Needs `cargo build --release -p speedycharts-store`; without it the routes 404.
+ */
+function localStore(): Plugin {
+  const exe = process.platform === "win32" ? ".exe" : "";
+  const bin = ["release", "debug"].map((p) => join(repoRoot, "target", p, `speedycharts-store${exe}`)).find(existsSync);
+  const store = join(repoRoot, "data", "store");
+  const run = (args: string[], done: (err: Error | null, out: Buffer) => void) =>
+    execFile(bin!, ["--store", store, ...args], { encoding: "buffer", maxBuffer: 2 ** 31 - 1, windowsHide: true }, (err, out) =>
+      done(err, out as Buffer),
+    );
+  return {
+    name: "speedycharts-local-store",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use("/__store", (req, res) => {
+        const url = new URL(req.url ?? "/", "http://x");
+        const fail = (code: number, msg = "") => {
+          res.statusCode = code;
+          res.end(msg);
+        };
+        if (!bin || !existsSync(store)) return fail(404);
+        const reply = (type: string) => (err: Error | null, out: Buffer) => {
+          if (err) return fail(500, String(err.message));
+          res.setHeader("content-type", type);
+          res.end(out);
+        };
+        if (url.pathname === "/list") return run(["list", "--json"], reply("application/json"));
+        if (url.pathname === "/load") {
+          const q = ["source", "instrument", "timeframe"].map((k) => url.searchParams.get(k) ?? "");
+          // Names only: the CLI maps them to folders itself and refuses traversal.
+          if (q.some((v) => !v || v.length > 64 || /[\\/]|\.\./.test(v))) return fail(400);
+          return run(["dump", ...q], reply("application/octet-stream"));
+        }
+        fail(404);
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), benchResults(), localData()],
+  plugins: [react(), benchResults(), localData(), localStore()],
   server: { port: 5173, strictPort: true, headers: isolation },
   preview: { port: 4173, strictPort: true, headers: isolation },
   worker: { format: "es" },

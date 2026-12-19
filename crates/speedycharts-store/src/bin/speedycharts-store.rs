@@ -4,6 +4,10 @@
 //!                                      [--exchange E] [--utc-offset SECS]
 //!   speedycharts-store list
 //!   speedycharts-store info <source> <instrument> <timeframe>
+//!   speedycharts-store list --json                     every series, as JSON (for the dev server)
+//!   speedycharts-store dump <source> <instrument> <timeframe>
+//!       the bars on stdout: u64 count, then six f64 columns (time, open, high,
+//!       low, close, volume), little-endian; the desktop app's format
 //!
 //! The store is at `SPEEDYCHARTS_STORE`, or `<repo>/data/store` in development builds,
 //! or the user's data folder (`--store DIR` overrides).
@@ -29,6 +33,8 @@ const USAGE: &str = "usage:
   speedycharts-store import <files...> [--source S] [--instrument I] [--timeframe TF] [--exchange E] [--utc-offset SECS]
   speedycharts-store list
   speedycharts-store info <source> <instrument> <timeframe>
+  speedycharts-store list --json
+  speedycharts-store dump <source> <instrument> <timeframe>
 options: --store DIR (default: SPEEDYCHARTS_STORE, or data/store in dev builds)";
 
 fn run(args: Vec<String>) -> Result<(), String> {
@@ -36,7 +42,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let mut pos = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
-        if let Some(k) = a.strip_prefix("--") {
+        if a == "--json" {
+            opts.insert("json".to_string(), String::new());
+        } else if let Some(k) = a.strip_prefix("--") {
             let v = it.next().ok_or(format!("--{k} needs a value"))?;
             opts.insert(k.to_string(), v);
         } else {
@@ -113,6 +121,50 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 );
             }
             Ok(())
+        }
+        "list" if opts.contains_key("json") => {
+            let list = store.list().map_err(|e| e.to_string())?;
+            let v: Vec<serde_json::Value> = list
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "source": s.key.source,
+                        "instrument": s.key.instrument,
+                        "timeframe": s.key.timeframe,
+                        "exchange": s.meta.exchange,
+                        "utcOffsetSecs": s.meta.utc_offset_secs,
+                        "bars": s.bars,
+                        "first": s.first,
+                        "last": s.last,
+                    })
+                })
+                .collect();
+            println!("{}", serde_json::Value::Array(v));
+            Ok(())
+        }
+        "dump" => {
+            use std::io::Write;
+            let [src, inst, tf] = rest else {
+                return Err(USAGE.into());
+            };
+            let b = store
+                .read(&SeriesKey::new(src, inst, tf), None, None)
+                .map_err(|e| e.to_string())?;
+            let n = b.len();
+            let mut out = Vec::with_capacity(8 + n * 48);
+            out.extend_from_slice(&(n as u64).to_le_bytes());
+            for t in &b.time {
+                out.extend_from_slice(&(*t as f64).to_le_bytes());
+            }
+            for col in [&b.open, &b.high, &b.low, &b.close, &b.volume] {
+                for x in col.iter() {
+                    out.extend_from_slice(&x.to_le_bytes());
+                }
+            }
+            std::io::stdout()
+                .lock()
+                .write_all(&out)
+                .map_err(|e| e.to_string())
         }
         "list" => {
             let list = store.list().map_err(|e| e.to_string())?;

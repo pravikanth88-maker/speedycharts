@@ -516,9 +516,205 @@ pub fn fetch_into(
     Ok((fetched, total))
 }
 
+/// The instrument a saved Kite reply belongs to, from its file name
+/// `EXCHANGE_SYMBOL_YYYYMMDD_YYYYMMDD_<fetched>.json.gz`. Such names have `&`
+/// and spaces turned into `_`: index names (NIFTY ...) get their spaces back
+/// and other symbols their `&` (`M_M` is `M&M`).
+pub fn archive_name(file: &str) -> Option<(String, String)> {
+    let stem = file.strip_suffix(".gz").unwrap_or(file);
+    let stem = stem.strip_suffix(".json").unwrap_or(stem);
+    let parts: Vec<&str> = stem.split('_').collect();
+    // Exchange, at least one symbol part, two dates and the fetch time.
+    if parts.len() < 5 {
+        return None;
+    }
+    let n = parts.len();
+    let date = |p: &str| p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit());
+    if !date(parts[n - 3]) || !date(parts[n - 2]) {
+        return None;
+    }
+    let exchange = parts[0].to_string();
+    let sym = &parts[1..n - 3];
+    let symbol = if sym[0] == "NIFTY" || sym[0] == "SENSEX" || sym[0] == "INDIA" {
+        sym.join(" ")
+    } else {
+        sym.join("&")
+    };
+    Some((exchange, symbol))
+}
+
+/// What [`import_archive`] did.
+#[derive(Debug, Default)]
+pub struct ArchiveImport {
+    pub instruments: usize,
+    pub files: usize,
+    pub bars: usize,
+    /// (file, why) for files that could not be read.
+    pub errors: Vec<(String, String)>,
+}
+
+/// Import saved Kite candle replies (`.json` or `.json.gz`, named as
+/// [`archive_name`] reads) as `kite/<symbol>/<timeframe>`, one write per
+/// instrument, several instruments at a time.
+pub fn import_archive(
+    store: &(dyn BarStore + Sync),
+    files: &[std::path::PathBuf],
+    timeframe: &str,
+    progress: &(dyn Fn(usize, usize, &str, usize) + Sync),
+) -> ArchiveImport {
+    use std::collections::BTreeMap;
+    use std::io::Read;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut groups: BTreeMap<(String, String), Vec<&std::path::PathBuf>> = BTreeMap::new();
+    let mut out = ArchiveImport::default();
+    for f in files {
+        let name = f
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        match archive_name(&name) {
+            Some(k) => groups.entry(k).or_default().push(f),
+            None => out
+                .errors
+                .push((name, "not a Kite archive file name".into())),
+        }
+    }
+    let groups: Vec<_> = groups.into_iter().collect();
+    let total = groups.len();
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let shared = Mutex::new(out);
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8);
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            sc.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(((exchange, symbol), paths)) = groups.get(i) else {
+                        break;
+                    };
+                    let mut all = Bars::default();
+                    let mut errs = Vec::new();
+                    for p in paths {
+                        let read = || -> std::result::Result<Bars, String> {
+                            let raw = std::fs::read(p).map_err(|e| e.to_string())?;
+                            let body = if p.extension().is_some_and(|e| e == "gz") {
+                                let mut v = Vec::new();
+                                flate2::read::GzDecoder::new(&raw[..])
+                                    .read_to_end(&mut v)
+                                    .map_err(|e| e.to_string())?;
+                                v
+                            } else {
+                                raw
+                            };
+                            parse_candles(&body, timeframe == "1d").map_err(|e| e.0)
+                        };
+                        match read() {
+                            Ok(b) => {
+                                for k in 0..b.len() {
+                                    all.push(
+                                        b.time[k],
+                                        b.open[k],
+                                        b.high[k],
+                                        b.low[k],
+                                        b.close[k],
+                                        b.volume[k],
+                                    );
+                                }
+                            }
+                            Err(e) => errs.push((p.display().to_string(), e)),
+                        }
+                    }
+                    let meta = SeriesMeta {
+                        exchange: exchange.clone(),
+                        utc_offset_secs: IST,
+                    };
+                    let all = crate::sorted_unique(all);
+                    let n = all.len();
+                    if n > 0
+                        && let Err(e) =
+                            store.write(&SeriesKey::new("kite", symbol, timeframe), &meta, &all)
+                    {
+                        errs.push((symbol.clone(), e.to_string()));
+                    }
+                    {
+                        let mut o = shared.lock().unwrap();
+                        o.instruments += 1;
+                        o.files += paths.len();
+                        o.bars += n;
+                        o.errors.extend(errs);
+                    }
+                    let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    progress(d, total, symbol, n);
+                }
+            });
+        }
+    });
+    shared.into_inner().unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_names() {
+        let n = |s: &str| archive_name(s).map(|(e, s)| format!("{e}:{s}"));
+        assert_eq!(
+            n("NSE_RELIANCE_20251104_20260102_20261219T010242257.json.gz").as_deref(),
+            Some("NSE:RELIANCE")
+        );
+        assert_eq!(
+            n("NSE_NIFTY_BANK_20251104_20260102_20261219T010242257.json.gz").as_deref(),
+            Some("NSE:NIFTY BANK")
+        );
+        assert_eq!(
+            n("NSE_M_MFIN_20251104_20260102_20261219T010242257.json.gz").as_deref(),
+            Some("NSE:M&MFIN")
+        );
+        assert_eq!(
+            n("NSE_BAJAJ-AUTO_20251104_20260102_x.json.gz").as_deref(),
+            Some("NSE:BAJAJ-AUTO")
+        );
+        assert_eq!(n("notes.txt"), None);
+    }
+
+    #[test]
+    fn imports_an_archive_once_per_instrument() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = br#"{"status":"success","data":{"candles":[
+            ["2026-12-17T09:15:00+0530",100,101,99.5,100.5,1200],
+            ["2026-12-17T09:16:00+0530",100.5,102,100,101.5,800]]}}"#;
+        let mut files = Vec::new();
+        for name in [
+            "NSE_M_M_20261201_20261217_a.json.gz",
+            "NSE_M_M_20261217_20261218_b.json.gz",
+        ] {
+            let p = dir.path().join(name);
+            let mut gz = flate2::write::GzEncoder::new(
+                std::fs::File::create(&p).unwrap(),
+                flate2::Compression::fast(),
+            );
+            std::io::Write::write_all(&mut gz, body).unwrap();
+            gz.finish().unwrap();
+            files.push(p);
+        }
+        let store = speedycharts_store::ParquetBarStore::new(dir.path().join("store"));
+        let r = import_archive(&store, &files, "1m", &|_, _, _, _| {});
+        assert_eq!(
+            (r.instruments, r.files, r.bars, r.errors.len()),
+            (1, 2, 2, 0)
+        );
+        let b = store
+            .read(&SeriesKey::new("kite", "M&M", "1m"), None, None)
+            .unwrap();
+        assert_eq!(b.len(), 2);
+        assert_eq!(b.time[0], 1_797_479_100); // 2026-12-17 03:45 UTC
+    }
 
     #[test]
     fn login_url_carries_state() {

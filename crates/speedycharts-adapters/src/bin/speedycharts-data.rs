@@ -22,6 +22,7 @@ const USAGE: &str = "usage:
   speedycharts-data mcx-files <files...>
   speedycharts-data kite status | login [--redirect URL] | logout [--forget-keys]
   speedycharts-data kite fetch EXCHANGE:SYMBOL TIMEFRAME FROM [TO]
+  speedycharts-data kite-files TIMEFRAME <files or folders...>   saved Kite replies (.json, .json.gz)
 options: --store DIR";
 
 fn main() -> ExitCode {
@@ -102,6 +103,56 @@ fn run(args: Vec<String>) -> Result<(), String> {
             } else {
                 let (f, s, b) = mcx::import_files(&store, &files).map_err(e)?;
                 println!("{f} files, {s} series, {b} bars into mcx");
+            }
+            Ok(())
+        }
+        Some("kite-files") => {
+            let tf = pos.get(1).ok_or(USAGE)?.clone();
+            let mut files = Vec::new();
+            fn walk(p: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+                if p.is_dir() {
+                    let mut v: Vec<_> = std::fs::read_dir(p)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|e| e.path())
+                        .collect();
+                    v.sort();
+                    for q in v {
+                        walk(&q, out);
+                    }
+                } else if p.to_string_lossy().ends_with(".json")
+                    || p.to_string_lossy().ends_with(".json.gz")
+                {
+                    out.push(p.to_path_buf());
+                }
+            }
+            for p in &pos[2..] {
+                walk(std::path::Path::new(p), &mut files);
+            }
+            if files.is_empty() {
+                return Err("no .json or .json.gz files found".into());
+            }
+            eprintln!("{} files", files.len());
+            let t0 = std::time::Instant::now();
+            let r = kite::import_archive(&store, &files, &tf, &|d, n, sym, bars| {
+                eprintln!(
+                    "  [{d:>3}/{n}] {sym:<14} {bars:>9} bars  {:.0}s",
+                    t0.elapsed().as_secs_f64()
+                );
+            });
+            println!(
+                "{} instruments, {} files, {} bars into kite/*/{tf} in {:.0}s",
+                r.instruments,
+                r.files,
+                r.bars,
+                t0.elapsed().as_secs_f64()
+            );
+            for (f, why) in r.errors.iter().take(20) {
+                println!("  failed {f}: {why}");
+            }
+            if r.errors.len() > 20 {
+                println!("  ... and {} more", r.errors.len() - 20);
             }
             Ok(())
         }
