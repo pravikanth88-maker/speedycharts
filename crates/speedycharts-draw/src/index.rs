@@ -42,6 +42,28 @@ fn unbounded(d: &Drawing) -> bool {
             | Kind::Note
             | Kind::Comment
             | Kind::Table
+            | Kind::RegressionTrend
+            | Kind::Pitchfork
+            | Kind::SchiffPitchfork
+            | Kind::ModifiedSchiffPitchfork
+            | Kind::InsidePitchfork
+            | Kind::AnchoredVwap
+            | Kind::FixedRangeVolumeProfile
+            | Kind::AnchoredVolumeProfile
+            | Kind::FibTimeZone
+            | Kind::TrendFibTime
+            | Kind::FibSpeedFan
+            | Kind::FibCircles
+            | Kind::FibSpiral
+            | Kind::FibSpeedArcs
+            | Kind::FibWedge
+            | Kind::Pitchfan
+            | Kind::GannFan
+            | Kind::CyclicLines
+            | Kind::TimeCycles
+            | Kind::SineLine
+            | Kind::HeadShoulders
+            | Kind::TrianglePattern
     ) || d.params.extend_left
         || d.params.extend_right
 }

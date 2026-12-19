@@ -17,9 +17,35 @@ pub trait View {
     /// Screen point to chart space.
     fn chart_at(&self, p: [f64; 2]) -> [f64; 2];
     fn price_text(&self, price: f64) -> String;
-    /// Volume traded between two times (inclusive bars), if the view has bars.
-    fn volume_between(&self, _t0: f64, _t1: f64) -> Option<f64> {
+    /// The bars (as stored, not Heikin-Ashi) whose open times lie in [t0, t1].
+    fn bars_in(&self, _t0: f64, _t1: f64) -> Option<BarSlice<'_>> {
         None
+    }
+    /// Volume traded between two times (inclusive bars), if the view has bars.
+    fn volume_between(&self, t0: f64, t1: f64) -> Option<f64> {
+        let b = self.bars_in(t0, t1)?;
+        (!b.time.is_empty()).then(|| b.volume.iter().sum())
+    }
+}
+
+/// Bars a drawing reads (regression, VWAP, volume profiles).
+#[derive(Clone, Copy, Debug)]
+pub struct BarSlice<'a> {
+    pub time: &'a [i64],
+    pub open: &'a [f64],
+    pub high: &'a [f64],
+    pub low: &'a [f64],
+    pub close: &'a [f64],
+    pub volume: &'a [f64],
+}
+
+impl BarSlice<'_> {
+    pub fn len(&self) -> usize {
+        self.time.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.time.is_empty()
     }
 }
 
@@ -102,8 +128,8 @@ pub enum Prim {
 pub const FIB_RETRACEMENT: [f64; 7] = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0];
 pub const FIB_EXTENSION: [f64; 6] = [0.0, 0.618, 1.0, 1.272, 1.618, 2.618];
 
-const GREEN: &str = "#26a69a";
-const RED: &str = "#ef5350";
+pub(crate) const GREEN: &str = "#26a69a";
+pub(crate) const RED: &str = "#ef5350";
 
 /// Rough label box (no font metrics on this side): about 7 px a character at 12 px.
 pub fn label_box(p: [f64; 2], text: &str, align: Align) -> [f64; 4] {
@@ -123,7 +149,13 @@ pub fn label_box_font(p: [f64; 2], text: &str, align: Align, font: Font) -> [f64
 }
 
 /// Stretch the segment a→b to the plot edges, backwards and/or forwards.
-fn extend(a: [f64; 2], b: [f64; 2], back: bool, fwd: bool, size: [f64; 2]) -> ([f64; 2], [f64; 2]) {
+pub(crate) fn extend(
+    a: [f64; 2],
+    b: [f64; 2],
+    back: bool,
+    fwd: bool,
+    size: [f64; 2],
+) -> ([f64; 2], [f64; 2]) {
     let d = [b[0] - a[0], b[1] - a[1]];
     if d[0].abs() < 1e-9 && d[1].abs() < 1e-9 {
         return (a, b);
@@ -165,7 +197,7 @@ pub fn duration(secs: f64) -> String {
 }
 
 /// 1234567 → "1.23M".
-fn compact(v: f64) -> String {
+pub(crate) fn compact(v: f64) -> String {
     let a = v.abs();
     if a >= 1e9 {
         format!("{:.2}B", v / 1e9)
@@ -178,15 +210,15 @@ fn compact(v: f64) -> String {
     }
 }
 
-fn rect(a: [f64; 2], b: [f64; 2]) -> Vec<[f64; 2]> {
+pub(crate) fn rect(a: [f64; 2], b: [f64; 2]) -> Vec<[f64; 2]> {
     vec![a, [b[0], a[1]], b, [a[0], b[1]]]
 }
 
-fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
+pub fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
 }
 
-fn outline(out: &mut Vec<Prim>, pts: &[[f64; 2]], style: LineStyle) {
+pub(crate) fn outline(out: &mut Vec<Prim>, pts: &[[f64; 2]], style: LineStyle) {
     for i in 0..pts.len() {
         let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
         out.push(Prim::Line { a, b, style });
@@ -194,7 +226,7 @@ fn outline(out: &mut Vec<Prim>, pts: &[[f64; 2]], style: LineStyle) {
 }
 
 /// Arrowhead at `tip` pointing along from→tip, as a filled triangle.
-fn arrowhead(out: &mut Vec<Prim>, from: [f64; 2], tip: [f64; 2], size: f64) {
+pub(crate) fn arrowhead(out: &mut Vec<Prim>, from: [f64; 2], tip: [f64; 2], size: f64) {
     let d = [tip[0] - from[0], tip[1] - from[1]];
     let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
     if len < 1e-6 {
@@ -229,7 +261,7 @@ fn cap(out: &mut Vec<Prim>, c: Cap, from: [f64; 2], tip: [f64; 2], width: f32) {
 }
 
 /// Points around an ellipse (centre, radii), screen space.
-fn ellipse(c: [f64; 2], r: [f64; 2], n: usize) -> Vec<[f64; 2]> {
+pub(crate) fn ellipse(c: [f64; 2], r: [f64; 2], n: usize) -> Vec<[f64; 2]> {
     (0..n)
         .map(|i| {
             let t = i as f64 / n as f64 * std::f64::consts::TAU;
@@ -259,7 +291,7 @@ fn chaikin(pts: &[[f64; 2]], rounds: usize) -> Vec<[f64; 2]> {
 }
 
 /// Triangles of a simple polygon (ear clipping), as convex fills.
-fn triangulate(pts: &[[f64; 2]]) -> Vec<[[f64; 2]; 3]> {
+pub(crate) fn triangulate(pts: &[[f64; 2]]) -> Vec<[[f64; 2]; 3]> {
     let n = pts.len();
     if n < 3 {
         return Vec::new();
@@ -328,7 +360,7 @@ fn font_of(d: &Drawing) -> Font {
     }
 }
 
-fn rgb_of(css: &str) -> [f32; 3] {
+pub(crate) fn rgb_of(css: &str) -> [f32; 3] {
     let c = rgba(css, 1.0);
     [c[0], c[1], c[2]]
 }
@@ -343,15 +375,15 @@ fn lines_of<'a>(d: &'a Drawing, default: &'a str) -> Vec<&'a str> {
     t.lines().collect()
 }
 
-struct Ctx<'a> {
-    d: &'a Drawing,
-    v: &'a dyn View,
-    style: LineStyle,
-    font: Font,
+pub(crate) struct Ctx<'a> {
+    pub d: &'a Drawing,
+    pub v: &'a dyn View,
+    pub style: LineStyle,
+    pub font: Font,
 }
 
 impl Ctx<'_> {
-    fn line(&self, out: &mut Vec<Prim>, a: [f64; 2], b: [f64; 2]) {
+    pub(crate) fn line(&self, out: &mut Vec<Prim>, a: [f64; 2], b: [f64; 2]) {
         out.push(Prim::Line {
             a,
             b,
@@ -359,7 +391,7 @@ impl Ctx<'_> {
         });
     }
 
-    fn fill(&self, out: &mut Vec<Prim>, pts: Vec<[f64; 2]>, default_alpha: f32) {
+    pub(crate) fn fill(&self, out: &mut Vec<Prim>, pts: Vec<[f64; 2]>, default_alpha: f32) {
         out.push(Prim::Fill {
             pts,
             alpha: self.d.params.fill_opacity.unwrap_or(default_alpha),
@@ -368,14 +400,21 @@ impl Ctx<'_> {
     }
 
     /// The drawing's text as a label (nothing when it has none).
-    fn text(&self, out: &mut Vec<Prim>, p: [f64; 2], align: Align) {
+    pub(crate) fn text(&self, out: &mut Vec<Prim>, p: [f64; 2], align: Align) {
         if self.d.text.trim().is_empty() {
             return;
         }
         self.label(out, p, self.d.text.clone(), align, None);
     }
 
-    fn label(&self, out: &mut Vec<Prim>, p: [f64; 2], text: String, align: Align, bg: Option<Ink>) {
+    pub(crate) fn label(
+        &self,
+        out: &mut Vec<Prim>,
+        p: [f64; 2],
+        text: String,
+        align: Align,
+        bg: Option<Ink>,
+    ) {
         let bg = bg.or_else(|| self.d.params.text_background.clone().map(Ink::Css));
         out.push(Prim::Label {
             p,
@@ -392,7 +431,14 @@ impl Ctx<'_> {
     }
 
     /// Boxed label on a fixed colour, white text.
-    fn tag(&self, out: &mut Vec<Prim>, p: [f64; 2], text: String, align: Align, css: &str) {
+    pub(crate) fn tag(
+        &self,
+        out: &mut Vec<Prim>,
+        p: [f64; 2],
+        text: String,
+        align: Align,
+        css: &str,
+    ) {
         out.push(Prim::Label {
             p,
             text,
@@ -403,12 +449,12 @@ impl Ctx<'_> {
         });
     }
 
-    fn price(&self, p: f64) -> String {
+    pub(crate) fn price(&self, p: f64) -> String {
         self.v.price_text(p)
     }
 
     /// "+12.30 (+1.20%)".
-    fn change(&self, from: f64, to: f64) -> String {
+    pub(crate) fn change(&self, from: f64, to: f64) -> String {
         let diff = to - from;
         let pct = if from != 0.0 {
             diff / from * 100.0
@@ -420,13 +466,13 @@ impl Ctx<'_> {
     }
 
     /// "15 bars, 15d".
-    fn span(&self, t0: f64, t1: f64) -> String {
+    pub(crate) fn span(&self, t0: f64, t1: f64) -> String {
         let bars = (self.v.index_of(t1) - self.v.index_of(t0)).round();
         format!("{bars} bars, {}", duration(t1 - t0))
     }
 
     /// A multi-line text box with its top-left corner at `p`.
-    fn text_box(
+    pub(crate) fn text_box(
         &self,
         out: &mut Vec<Prim>,
         p: [f64; 2],
@@ -500,6 +546,12 @@ pub fn prims(d: &Drawing, v: &dyn View, out: &mut Vec<Prim>) {
         font: font_of(d),
     };
     let pr = &d.params;
+    if crate::channels::prims(&c, &p, out)
+        || crate::fibgann::prims(&c, &p, out)
+        || crate::patterns::prims(&c, &p, out)
+    {
+        return;
+    }
     match d.kind {
         Kind::Trendline | Kind::InfoLine | Kind::Arrow => {
             let (a, b) = extend(p[0], p[1], pr.extend_left, pr.extend_right, size);
@@ -1164,6 +1216,44 @@ pub fn prims(d: &Drawing, v: &dyn View, out: &mut Vec<Prim>) {
                 x += cw;
             }
         }
+        // Drawn by `channels` (returned above).
+        Kind::RegressionTrend
+        | Kind::FlatChannel
+        | Kind::DisjointChannel
+        | Kind::Pitchfork
+        | Kind::SchiffPitchfork
+        | Kind::ModifiedSchiffPitchfork
+        | Kind::InsidePitchfork
+        | Kind::AnchoredVwap
+        | Kind::FixedRangeVolumeProfile
+        | Kind::AnchoredVolumeProfile
+        | Kind::FibChannel
+        | Kind::FibTimeZone
+        | Kind::FibSpeedFan
+        | Kind::TrendFibTime
+        | Kind::FibCircles
+        | Kind::FibSpiral
+        | Kind::FibSpeedArcs
+        | Kind::FibWedge
+        | Kind::Pitchfan
+        | Kind::GannBox
+        | Kind::GannSquare
+        | Kind::GannSquareFixed
+        | Kind::GannFan
+        | Kind::Xabcd
+        | Kind::Cypher
+        | Kind::Abcd
+        | Kind::HeadShoulders
+        | Kind::TrianglePattern
+        | Kind::ThreeDrives
+        | Kind::ElliottImpulse
+        | Kind::ElliottCorrection
+        | Kind::ElliottTriangle
+        | Kind::ElliottDoubleCombo
+        | Kind::ElliottTripleCombo
+        | Kind::CyclicLines
+        | Kind::TimeCycles
+        | Kind::SineLine => {}
         Kind::PriceRange | Kind::DateRange | Kind::DatePriceRange => {
             let (a, b) = (p[0], p[1]);
             c.fill(out, rect(a, b), 0.15);
@@ -1464,7 +1554,15 @@ pub(crate) mod tests {
     fn every_tool_builds_and_can_be_hit() {
         for kind in Kind::all() {
             let n = kind.anchors().unwrap_or(3);
-            let pts = [(100.0, 100.0), (300.0, 200.0), (400.0, 150.0)];
+            let pts = [
+                (100.0, 100.0),
+                (300.0, 200.0),
+                (400.0, 150.0),
+                (450.0, 230.0),
+                (500.0, 170.0),
+                (550.0, 250.0),
+                (600.0, 190.0),
+            ];
             let d = drawing(1, kind, &pts[..n]);
             let mut out = Vec::new();
             prims(&d, &Flat, &mut out);

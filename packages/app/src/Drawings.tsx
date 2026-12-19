@@ -143,6 +143,54 @@ const ICONS: Record<DrawingKind | "cursor", ReactNode> = {
   price_range: <path {...S} d="M12 4v16M9 7l3-3 3 3M9 17l3 3 3-3M5 4h14M5 20h14" />,
   date_range: <path {...S} d="M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3M4 5v14M20 5v14" />,
   date_price_range: <path {...S} d="M4 4h16v16H4zM12 7v10M7 12h10M10 9l2-2 2 2M15 10l2 2-2 2" />,
+  regression_trend: <path {...S} d="M3 17L21 7M3 12L21 2M3 22L21 12" />,
+  flat_channel: <path {...S} d="M3 18h18M3 13L21 4" />,
+  disjoint_channel: <path {...S} d="M3 6l18 5M3 18l18-5" />,
+  pitchfork: <path {...S} d="M3 13L21 8M8 5l13-1M8 20l13-6M8 5v15" />,
+  schiff_pitchfork: <path {...S} d="M5 16L21 9M8 5l13 0M8 20l13-5M8 5v15M3 20l2-4" />,
+  modified_schiff_pitchfork: <path {...S} d="M6 14L21 9M9 5l12 0M9 20l12-5M9 5v15M3 14h3" />,
+  inside_pitchfork: <path {...S} d="M3 13L21 9M10 8l11-1M10 17l11-3M8 5v15" />,
+  anchored_vwap: (
+    <>
+      <path {...S} d="M4 18c4-1 6-6 9-7s5-4 8-6M4 14v8" />
+      {dot(4, 18)}
+    </>
+  ),
+  fixed_range_volume_profile: <path {...S} d="M4 4v16M20 4v16M4 6h6M4 9h10M4 12h13M4 15h8M4 18h4" />,
+  anchored_volume_profile: <path {...S} d="M4 4v16M4 6h6M4 9h10M4 12h14M4 15h8M4 18h4M4 4l2 2" />,
+  fib_channel: <path {...S} d="M3 9L21 3M3 13L21 7M3 17L21 11M3 21L21 15" />,
+  fib_time_zone: <path {...S} d="M3 3v18M6 3v18M9 3v18M13 3v18M20 3v18" />,
+  trend_fib_time: <path {...S} d="M3 18l5-10 4 6M12 3v18M16 3v18M21 3v18" />,
+  fib_speed_fan: <path {...S} d="M3 21L21 3M3 21L21 9M3 21L21 15M3 21L9 3M3 21L15 3" />,
+  fib_speed_arcs: <path {...S} d="M20 20a6 6 0 00-6-6M20 20a10 10 0 00-10-10M20 20a15 15 0 00-15-15" />,
+  fib_circles: (
+    <>
+      <circle {...S} cx={12} cy={12} r={3.5} />
+      <circle {...S} cx={12} cy={12} r={6.5} />
+      <circle {...S} cx={12} cy={12} r={9.5} />
+    </>
+  ),
+  fib_spiral: <path {...S} d="M12 12a1.5 1.5 0 012 2 3 3 0 01-4 2 5 5 0 01-2-7 8 8 0 0111-1 11 11 0 012 10" />,
+  fib_wedge: <path {...S} d="M3 20L21 6M3 20h18M10 20a7 7 0 00-1.5-4.4M16 20a13 13 0 00-2.8-8.1" />,
+  pitchfan: <path {...S} d="M3 20L21 3M3 20L21 9M3 20L21 15M3 20L21 20" />,
+  gann_box: <path {...S} d="M4 4h16v16H4zM4 9h16M4 15h16M9 4v16M15 4v16" />,
+  gann_square: <path {...S} d="M4 4h16v16H4zM4 4l16 16M4 20L20 4M4 12h16M12 4v16" />,
+  gann_square_fixed: <path {...S} d="M4 4h16v16H4zM4 4l16 16M4 20L20 4M17 7l3-3" />,
+  gann_fan: <path {...S} d="M3 21L21 3M3 21L21 12M3 21L12 3M3 21L21 17M3 21L7 3" />,
+  xabcd: <path {...S} d="M3 18L7 5l4 9 5-6 5 12M3 18l8-4M7 5l9 3" />,
+  cypher: <path {...S} d="M3 16L8 6l3 7 6-10 4 15" />,
+  abcd: <path {...S} d="M3 18L9 6l5 7 7-10" />,
+  triangle_pattern: <path {...S} d="M3 4l5 15 4-11 4 8 3-5M3 4l18 8M8 19l13-7" />,
+  three_drives: <path {...S} d="M2 20l4-6 2 3 4-8 2 3 4-8 2 3" />,
+  head_shoulders: <path {...S} d="M2 18l4-7 3 4 3-11 3 11 3-4 4 7M5 15h15" />,
+  elliott_impulse: <path {...S} d="M2 20l4-9 3 4 5-11 3 6 5-7" />,
+  elliott_correction: <path {...S} d="M3 5l6 10 4-5 8 10" />,
+  elliott_triangle: <path {...S} d="M2 5l4 13 4-10 4 7 3-5 3 4" />,
+  elliott_double_combo: <path {...S} d="M3 5l5 9 4-5 8 11" />,
+  elliott_triple_combo: <path {...S} d="M2 4l4 8 3-4 4 7 3-4 6 9" />,
+  cyclic_lines: <path {...S} d="M4 3v18M10 3v18M16 3v18M22 3v18" />,
+  time_cycles: <path {...S} d="M2 18a5 5 0 0110 0M12 18a5 5 0 0110 0M2 18h20" />,
+  sine_line: <path {...S} d="M2 12c2.5-8 5.5-8 8 0s5.5 8 8 0 3-6 4-4" />,
 };
 
 const COLORS = ["#2962ff", "#26a69a", "#ef5350", "#ff9800", "#ab47bc", "#ffeb3b", "#90a4ae", "#ffffff"];
@@ -599,6 +647,45 @@ export function DrawingProperties({ state, catalog, send }: { state: DrawingStat
             e.stopPropagation();
           }}
         />
+      )}
+      {has(TOOL_CAPS.deviation) && d.kind === "regression_trend" && (
+        <NumberField label="σ" value={p.std_dev ?? 2} step={0.5} min={0} title="Channel width, standard deviations" onCommit={(v) => setParams({ std_dev: v })} />
+      )}
+      {has(TOOL_CAPS.deviation) && d.kind === "anchored_vwap" && (
+        <input
+          className="draw-text"
+          title="Bands, standard deviations, comma-separated (empty: none)"
+          placeholder="Bands σ: 1, 2"
+          defaultValue={(p.bands ?? []).join(", ")}
+          key={`bands-${d.id}`}
+          onBlur={(e) =>
+            setParams({
+              bands: e.target.value
+                .split(/[,\s]+/)
+                .map(Number)
+                .filter((x) => e.target.value.trim() !== "" && Number.isFinite(x) && x > 0),
+            })
+          }
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+            e.stopPropagation();
+          }}
+        />
+      )}
+      {has(TOOL_CAPS.profile) && (
+        <>
+          <NumberField label="Rows" value={p.rows || 24} min={4} title="Price rows" onCommit={(v) => setParams({ rows: Math.round(v) })} />
+          <NumberField label="VA %" value={Math.round((p.value_area ?? 0.7) * 100)} min={10} title="Value area, % of the volume" onCommit={(v) => setParams({ value_area: v / 100 })} />
+        </>
+      )}
+      {has(TOOL_CAPS.degree) && (
+        <select value={p.degree ?? 5} title="Wave degree" onChange={(e) => setParams({ degree: Number(e.target.value) })}>
+          {["Grand Supercycle", "Supercycle", "Cycle", "Primary", "Intermediate", "Minor", "Minute", "Minuette", "Subminuette"].map((n, i) => (
+            <option key={n} value={i}>
+              {n}
+            </option>
+          ))}
+        </select>
       )}
       {has(TOOL_CAPS.risk) && (
         <>

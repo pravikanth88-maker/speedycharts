@@ -4,8 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 use speedycharts_draw::{
-    Align as DrawAlign, Anchor, Document, Drawing, Editor, Font, Kind, LineStyle, Magnet, Params,
-    Scene, Snap, TimeAxis, Tool, View,
+    Align as DrawAlign, Anchor, BarSlice, Document, Drawing, Editor, Font, Kind, LineStyle, Magnet,
+    Params, Scene, Snap, TimeAxis, Tool, View,
 };
 use speedycharts_model::{Bars, PriceScale, TimeScale, format};
 use speedycharts_render::{Segment, ShapeVertex};
@@ -17,6 +17,8 @@ pub(crate) struct ChartView<'a> {
     pub times: &'a [i64],
     /// The drawn bars (Heikin-Ashi when shown), for the magnet.
     pub bars: &'a Bars,
+    /// The bars as stored, for drawings that compute from data (VWAP, profiles).
+    pub raw: &'a Bars,
     pub axis: &'a TimeAxis,
     pub time: TimeScale,
     pub price: PriceScale,
@@ -68,12 +70,19 @@ impl View for ChartView<'_> {
         format::price(price, self.decimals)
     }
 
-    fn volume_between(&self, t0: f64, t1: f64) -> Option<f64> {
-        let n = self.times.len().min(self.bars.len());
-        let times = &self.times[..n];
-        let i = times.partition_point(|&t| (t as f64) < t0);
-        let j = times.partition_point(|&t| (t as f64) <= t1);
-        (i < j).then(|| self.bars.volume[i..j].iter().sum())
+    fn bars_in(&self, t0: f64, t1: f64) -> Option<BarSlice<'_>> {
+        let b = self.raw;
+        let n = b.time.len();
+        let i = b.time.partition_point(|&t| (t as f64) < t0);
+        let j = b.time.partition_point(|&t| (t as f64) <= t1).max(i).min(n);
+        Some(BarSlice {
+            time: &b.time[i..j],
+            open: &b.open[i..j],
+            high: &b.high[i..j],
+            low: &b.low[i..j],
+            close: &b.close[i..j],
+            volume: &b.volume[i..j],
+        })
     }
 }
 
@@ -139,7 +148,7 @@ pub enum Command {
         layer: Option<u32>,
         /// Replaces the per-tool settings (line style, caps, fill, levels, text style,
         /// risk, …).
-        params: Option<Params>,
+        params: Option<Box<Params>>,
     },
     /// Delete every drawing (one undo step).
     Clear,
@@ -357,7 +366,7 @@ impl DrawState {
                             LineStyle::Solid
                         };
                     }
-                    if let Some(mut p) = params {
+                    if let Some(mut p) = params.map(|p| *p) {
                         p.text_size = p.text_size.clamp(0, 48);
                         if let Some(o) = &mut p.fill_opacity {
                             *o = o.clamp(0.0, 1.0);
@@ -512,6 +521,7 @@ mod tests {
         ChartView {
             times,
             bars: b,
+            raw: b,
             axis,
             time: TimeScale {
                 right: n - 1.0 + 5.0,

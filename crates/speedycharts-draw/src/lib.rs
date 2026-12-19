@@ -7,15 +7,18 @@
 //! ([`index`]) and the editor ([`editor`]). It knows nothing of the GPU: the engine
 //! turns a [`Scene`] into draw calls.
 
+mod channels;
 pub mod editor;
+mod fibgann;
 pub mod geometry;
 pub mod index;
 pub mod model;
+pub mod patterns;
 pub mod registry;
 pub mod time;
 
 pub use editor::{Editor, Hit, Magnet, Part, Snap, Tool};
-pub use geometry::{Align, Font, Scene, Seg, Text, View};
+pub use geometry::{Align, BarSlice, Font, Scene, Seg, Text, View};
 pub use model::{
     Anchor, Cap, Document, Drawing, Kind, Layer, Level, LineStyle, Params, Risk, TextAlign, rgba,
 };

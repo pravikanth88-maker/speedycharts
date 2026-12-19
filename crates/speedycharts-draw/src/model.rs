@@ -61,6 +61,46 @@ pub enum Kind {
     Signpost,
     Flag,
     Table,
+    // M5b P1: channels, pitchforks, volume.
+    RegressionTrend,
+    FlatChannel,
+    DisjointChannel,
+    Pitchfork,
+    SchiffPitchfork,
+    ModifiedSchiffPitchfork,
+    InsidePitchfork,
+    AnchoredVwap,
+    FixedRangeVolumeProfile,
+    AnchoredVolumeProfile,
+    // M5b P1: Fibonacci and Gann.
+    FibChannel,
+    FibTimeZone,
+    FibSpeedFan,
+    TrendFibTime,
+    FibCircles,
+    FibSpiral,
+    FibSpeedArcs,
+    FibWedge,
+    Pitchfan,
+    GannBox,
+    GannSquare,
+    GannSquareFixed,
+    GannFan,
+    // M5b P1: patterns, Elliott waves, cycles.
+    Xabcd,
+    Cypher,
+    Abcd,
+    HeadShoulders,
+    TrianglePattern,
+    ThreeDrives,
+    ElliottImpulse,
+    ElliottCorrection,
+    ElliottTriangle,
+    ElliottDoubleCombo,
+    ElliottTripleCombo,
+    CyclicLines,
+    TimeCycles,
+    SineLine,
 }
 
 impl Kind {
@@ -241,6 +281,24 @@ pub struct Params {
     pub collapsed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub risk: Option<Risk>,
+    /// Regression channel width, standard deviations (2 when absent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub std_dev: Option<f64>,
+    /// Anchored VWAP bands, standard deviations (none when empty).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bands: Vec<f64>,
+    /// Volume profile rows (24 when 0).
+    #[serde(skip_serializing_if = "is_default")]
+    pub rows: u16,
+    /// Volume profile value area, share of the volume (0.7 when absent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_area: Option<f64>,
+    /// Elliott wave degree, 0 (Grand Supercycle) to 8 (Subminuette); 5 (Minor) when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub degree: Option<u8>,
+    /// Price per bar of a fixed-aspect Gann square, set when it is placed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f64>,
 }
 
 impl Params {

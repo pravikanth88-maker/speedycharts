@@ -730,6 +730,7 @@ impl Engine {
         let view = ChartView {
             times: &self.source.bars.time,
             bars: &drawn.bars,
+            raw: &self.source.bars,
             axis: &self.drawings.axis,
             time: self.time,
             price,
@@ -753,6 +754,7 @@ impl Engine {
             (Some((top, h)), Some(price)) => Some(ChartView {
                 times: &self.source.bars.time,
                 bars: &drawn.bars,
+                raw: &self.source.bars,
                 axis: &axis,
                 time: self.time,
                 price,

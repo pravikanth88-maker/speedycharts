@@ -462,6 +462,7 @@ impl Editor {
                         *q = a;
                     }
                     derive(d, true, None);
+                    crate::fibgann::constrain(d, v, true);
                     if k >= d.kind.clicks() {
                         self.done_creating();
                     }
@@ -559,6 +560,7 @@ impl Editor {
                             *q = a;
                         }
                         derive(d, true, None);
+                        crate::fibgann::constrain(d, v, true);
                     }
                 }
                 self.index = None;
@@ -609,6 +611,7 @@ impl Editor {
                         Part::Body => None,
                     };
                     derive(d, false, moved);
+                    crate::fibgann::constrain(d, v, false);
                 }
                 self.index = None;
             }

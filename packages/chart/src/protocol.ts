@@ -136,7 +136,44 @@ export type DrawingKind =
   | "table"
   | "price_range"
   | "date_range"
-  | "date_price_range";
+  | "date_price_range"
+  | "regression_trend"
+  | "flat_channel"
+  | "disjoint_channel"
+  | "pitchfork"
+  | "schiff_pitchfork"
+  | "modified_schiff_pitchfork"
+  | "inside_pitchfork"
+  | "anchored_vwap"
+  | "fixed_range_volume_profile"
+  | "anchored_volume_profile"
+  | "fib_channel"
+  | "fib_time_zone"
+  | "trend_fib_time"
+  | "fib_speed_fan"
+  | "fib_speed_arcs"
+  | "fib_circles"
+  | "fib_spiral"
+  | "fib_wedge"
+  | "pitchfan"
+  | "gann_box"
+  | "gann_square"
+  | "gann_square_fixed"
+  | "gann_fan"
+  | "xabcd"
+  | "cypher"
+  | "abcd"
+  | "triangle_pattern"
+  | "three_drives"
+  | "head_shoulders"
+  | "elliott_impulse"
+  | "elliott_correction"
+  | "elliott_triangle"
+  | "elliott_double_combo"
+  | "elliott_triple_combo"
+  | "cyclic_lines"
+  | "time_cycles"
+  | "sine_line";
 
 /** A drawing point: UTC seconds and price. Never a bar index, so it holds on every timeframe. */
 export interface DrawingAnchor {
@@ -197,6 +234,17 @@ export interface DrawingParams {
   closed?: boolean;
   collapsed?: boolean;
   risk?: DrawingRisk;
+  /** Regression channel width in σ (2 when absent). */
+  std_dev?: number;
+  /** Anchored VWAP bands in σ. */
+  bands?: number[];
+  /** Volume profile rows (24 when 0) and value area share (0.7). */
+  rows?: number;
+  value_area?: number;
+  /** Elliott degree 0 (Grand Supercycle) to 8 (Subminuette); 5 (Minor) when absent. */
+  degree?: number;
+  /** Gann square fixed: price per bar. */
+  ratio?: number;
 }
 
 /** Capability bits of a tool (what its properties offer). */
@@ -212,6 +260,9 @@ export const TOOL_CAPS = {
   collapse: 256,
   multiline: 512,
   ask: 1024,
+  deviation: 2048,
+  profile: 4096,
+  degree: 8192,
 } as const;
 
 /** A drawing tool, as `ChartHandle.drawingCatalog` lists it. */

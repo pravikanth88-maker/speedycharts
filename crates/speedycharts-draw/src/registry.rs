@@ -23,7 +23,9 @@ pub enum Placement {
 #[serde(rename_all = "snake_case")]
 pub enum Category {
     Lines,
+    Pitchforks,
     Fibonacci,
+    Patterns,
     Forecasting,
     Shapes,
     Annotations,
@@ -31,9 +33,11 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Category; 6] = [
+    pub const ALL: [Category; 8] = [
         Category::Lines,
+        Category::Pitchforks,
         Category::Fibonacci,
+        Category::Patterns,
         Category::Forecasting,
         Category::Shapes,
         Category::Annotations,
@@ -43,8 +47,10 @@ impl Category {
     pub fn name(self) -> &'static str {
         match self {
             Category::Lines => "Lines & channels",
-            Category::Fibonacci => "Fibonacci",
-            Category::Forecasting => "Forecasting & positions",
+            Category::Pitchforks => "Pitchforks",
+            Category::Fibonacci => "Fibonacci & Gann",
+            Category::Patterns => "Patterns, waves & cycles",
+            Category::Forecasting => "Forecasting & volume",
             Category::Shapes => "Brushes, arrows & shapes",
             Category::Annotations => "Annotations",
             Category::Measurers => "Measurers",
@@ -76,6 +82,12 @@ pub mod cap {
     pub const MULTILINE: u16 = 1 << 9;
     /// Asks for its text as soon as it is placed.
     pub const ASK: u16 = 1 << 10;
+    /// Standard deviations (regression channel, VWAP bands).
+    pub const DEVIATION: u16 = 1 << 11;
+    /// Profile rows and value area.
+    pub const PROFILE: u16 = 1 << 12;
+    /// Elliott wave degree.
+    pub const DEGREE: u16 = 1 << 13;
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -162,14 +174,53 @@ pub const TOOLS: &[ToolInfo] = &[
     key(t(Kind::VerticalLine, "vertical_line", "Vertical line", C::Lines, P::Points, 1, LINE | TEXT), "Alt+V"),
     key(t(Kind::CrossLine, "cross_line", "Cross line", C::Lines, P::Points, 1, LINE), "Alt+C"),
     hint(t(Kind::ParallelChannel, "parallel_channel", "Parallel channel", C::Lines, P::Points, 3, LINE | FILL | EXTEND), "Three points: the line, then the channel width"),
+    hint(t(Kind::RegressionTrend, "regression_trend", "Regression trend", C::Lines, P::Points, 2, LINE | FILL | EXTEND | DEVIATION), "From the first bar to the last: a least-squares fit of the closes, with ±σ bands and R²"),
+    hint(t(Kind::FlatChannel, "flat_channel", "Flat top/bottom", C::Lines, P::Points, 3, LINE | FILL | EXTEND), "Two points for the sloped side, the third for the flat one"),
+    hint(t(Kind::DisjointChannel, "disjoint_channel", "Disjoint channel", C::Lines, P::Points, 3, LINE | FILL), "Two points for one side; the other mirrors its slope from the third"),
+    // Pitchforks.
+    hint(t(Kind::Pitchfork, "pitchfork", "Pitchfork", C::Pitchforks, P::Points, 3, LINE | FILL), "Andrews' pitchfork: the pivot, then the two swings"),
+    hint(t(Kind::SchiffPitchfork, "schiff_pitchfork", "Schiff pitchfork", C::Pitchforks, P::Points, 3, LINE | FILL), "The pivot moves halfway to the first swing"),
+    hint(t(Kind::ModifiedSchiffPitchfork, "modified_schiff_pitchfork", "Modified Schiff pitchfork", C::Pitchforks, P::Points, 3, LINE | FILL), "The pivot moves halfway in time to the first swing"),
+    hint(t(Kind::InsidePitchfork, "inside_pitchfork", "Inside pitchfork", C::Pitchforks, P::Points, 3, LINE | FILL), "Prongs halfway between the median line and the swings"),
     // Fibonacci.
     fav(key(t(Kind::FibRetracement, "fib_retracement", "Fib retracement", C::Fibonacci, P::Points, 2, LINE | FILL | LEVELS | EXTEND), "Alt+F")),
     hint(t(Kind::FibExtension, "fib_extension", "Trend-based fib extension", C::Fibonacci, P::Points, 3, LINE | LEVELS | EXTEND), "Three points: the move, then where the next leg starts"),
+    hint(t(Kind::FibChannel, "fib_channel", "Fib channel", C::Fibonacci, P::Points, 3, LINE | FILL | LEVELS | EXTEND), "Two points for the base line, the third for the channel width"),
+    hint(t(Kind::FibTimeZone, "fib_time_zone", "Fib time zone", C::Fibonacci, P::Points, 2, LINE | LEVELS), "Vertical lines at 1, 2, 3, 5, 8, 13… times the first span"),
+    hint(t(Kind::TrendFibTime, "trend_fib_time", "Trend-based fib time", C::Fibonacci, P::Points, 3, LINE | LEVELS), "The move's duration, projected in ratios from the third point"),
+    hint(t(Kind::FibSpeedFan, "fib_speed_fan", "Fib speed resistance fan", C::Fibonacci, P::Points, 2, LINE | LEVELS), "Rays from the first point through ratios of the box's price and time"),
+    hint(t(Kind::FibSpeedArcs, "fib_speed_arcs", "Fib speed resistance arcs", C::Fibonacci, P::Points, 2, LINE | LEVELS), "Arcs around the second point at ratios of the move"),
+    hint(t(Kind::FibCircles, "fib_circles", "Fib circles", C::Fibonacci, P::Points, 2, LINE | LEVELS), "Circles around the first point at ratios of the radius"),
+    hint(t(Kind::FibSpiral, "fib_spiral", "Fib spiral", C::Fibonacci, P::Points, 2, LINE), "A golden spiral around the first point, through the second"),
+    hint(t(Kind::FibWedge, "fib_wedge", "Fib wedge", C::Fibonacci, P::Points, 3, LINE | LEVELS), "The apex, then the two sides"),
+    hint(t(Kind::Pitchfan, "pitchfan", "Pitchfan", C::Fibonacci, P::Points, 3, LINE | LEVELS), "Rays from the pivot through ratios between the two swings"),
+    hint(t(Kind::GannBox, "gann_box", "Gann box", C::Fibonacci, P::Points, 2, LINE | FILL | LEVELS), "Price and time divided at Gann ratios"),
+    hint(t(Kind::GannSquare, "gann_square", "Gann square", C::Fibonacci, P::Points, 2, LINE | FILL | LEVELS), "Box with diagonals, arcs and angle lines"),
+    hint(t(Kind::GannSquareFixed, "gann_square_fixed", "Gann square fixed", C::Fibonacci, P::Points, 2, LINE | FILL | LEVELS), "A Gann square kept at the price-per-bar of its placing"),
+    hint(t(Kind::GannFan, "gann_fan", "Gann fan", C::Fibonacci, P::Points, 2, LINE), "The pivot, then a point on the 1×1 line"),
+    // Patterns, waves & cycles.
+    hint(t(Kind::Xabcd, "xabcd", "XABCD pattern", C::Patterns, P::Points, 5, LINE | FILL), "Five points X, A, B, C, D; leg ratios shown"),
+    hint(t(Kind::Cypher, "cypher", "Cypher pattern", C::Patterns, P::Points, 5, LINE | FILL), "Five points X, A, B, C, D; C as an extension of XA"),
+    hint(t(Kind::Abcd, "abcd", "ABCD pattern", C::Patterns, P::Points, 4, LINE), "Four points; BC and CD ratios shown"),
+    hint(t(Kind::TrianglePattern, "triangle_pattern", "Triangle pattern", C::Patterns, P::Points, 4, LINE), "Four swings; the sides run on to the apex"),
+    hint(t(Kind::ThreeDrives, "three_drives", "Three drives", C::Patterns, P::Points, 7, LINE), "Seven points: the start, then three drives and their pullbacks"),
+    hint(t(Kind::HeadShoulders, "head_shoulders", "Head and shoulders", C::Patterns, P::Points, 7, LINE | FILL), "Seven points: start, shoulder, neck, head, neck, shoulder, break; with the measured target"),
+    hint(t(Kind::ElliottImpulse, "elliott_impulse", "Elliott impulse wave (1-2-3-4-5)", C::Patterns, P::Points, 6, LINE | DEGREE), "Six points from the start; breaks of the rules are flagged"),
+    hint(t(Kind::ElliottCorrection, "elliott_correction", "Elliott correction wave (A-B-C)", C::Patterns, P::Points, 4, LINE | DEGREE), "Four points from the start"),
+    hint(t(Kind::ElliottTriangle, "elliott_triangle", "Elliott triangle wave (A-B-C-D-E)", C::Patterns, P::Points, 6, LINE | DEGREE), "Six points from the start"),
+    hint(t(Kind::ElliottDoubleCombo, "elliott_double_combo", "Elliott double combo (W-X-Y)", C::Patterns, P::Points, 4, LINE | DEGREE), "Four points from the start"),
+    hint(t(Kind::ElliottTripleCombo, "elliott_triple_combo", "Elliott triple combo (W-X-Y-X-Z)", C::Patterns, P::Points, 6, LINE | DEGREE), "Six points from the start"),
+    hint(t(Kind::CyclicLines, "cyclic_lines", "Cyclic lines", C::Patterns, P::Points, 2, LINE), "Vertical lines repeating every span"),
+    hint(t(Kind::TimeCycles, "time_cycles", "Time cycles", C::Patterns, P::Points, 2, LINE), "Arcs repeating every span"),
+    hint(t(Kind::SineLine, "sine_line", "Sine line", C::Patterns, P::Points, 2, LINE), "A peak, then the next trough (half a period)"),
     // Forecasting & positions.
     fav(hint(clicks(t(Kind::LongPosition, "long_position", "Long position", C::Forecasting, P::Points, 3, RISK | TEXT), 2), "Click the entry, then the target; drag the stop. Risk sizing in its properties")),
     hint(clicks(t(Kind::ShortPosition, "short_position", "Short position", C::Forecasting, P::Points, 3, RISK | TEXT), 2), "Click the entry, then the target; drag the stop. Risk sizing in its properties"),
     hint(t(Kind::ForecastBox, "forecast", "Position forecast", C::Forecasting, P::Points, 2, LINE), "From where you are to where you expect price to be"),
     hint(t(Kind::Path, "path", "Projection path", C::Forecasting, P::Open, 0, LINE), "Click points; double-click or Enter to finish"),
+    hint(t(Kind::AnchoredVwap, "anchored_vwap", "Anchored VWAP", C::Forecasting, P::Points, 1, LINE | DEVIATION), "Volume-weighted average price from the anchor bar to the last"),
+    hint(t(Kind::FixedRangeVolumeProfile, "fixed_range_volume_profile", "Fixed range volume profile", C::Forecasting, P::Points, 2, PROFILE), "Volume by price between two bars: POC, value area high and low"),
+    hint(t(Kind::AnchoredVolumeProfile, "anchored_volume_profile", "Anchored volume profile", C::Forecasting, P::Points, 1, PROFILE), "Volume by price from the anchor bar to the last"),
     // Brushes, arrows & shapes.
     hint(t(Kind::Brush, "brush", "Brush", C::Shapes, P::Freehand, 0, LINE | CAPS), "Press and drag to draw"),
     hint(t(Kind::Highlighter, "highlighter", "Highlighter", C::Shapes, P::Freehand, 0, LINE), "Press and drag to highlight"),
