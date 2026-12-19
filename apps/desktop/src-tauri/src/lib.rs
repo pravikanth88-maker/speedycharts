@@ -4,6 +4,11 @@
 //! - `store_list`: the stored series.
 //! - `store_load`: one series as a binary block (see [`encode_bars`]), so a million
 //!   bars cross into the page without JSON.
+//! - `doc_*`: saved documents (drawings, layouts, watchlists, settings).
+//! - Data sources ([`sources`]): Kite keys, login, search and history; NSE and MCX
+//!   bhavcopy.
+
+mod sources;
 
 use serde::Serialize;
 use speedycharts_store::{
@@ -141,6 +146,7 @@ fn encode_bars(b: &speedycharts_store::bars_model::Bars) -> Vec<u8> {
 pub fn run() {
     tauri::Builder::default()
         .manage(Store(ParquetBarStore::new(default_root())))
+        .manage(sources::Sources::default())
         .invoke_handler(tauri::generate_handler![
             store_list,
             store_load,
@@ -148,7 +154,16 @@ pub fn run() {
             doc_get,
             doc_put,
             doc_list,
-            doc_delete
+            doc_delete,
+            sources::kite_status,
+            sources::kite_save_keys,
+            sources::kite_login,
+            sources::kite_login_cancel,
+            sources::kite_logout,
+            sources::kite_search,
+            sources::kite_fetch,
+            sources::nse_download,
+            sources::bhav_import
         ])
         .setup(|app| {
             let root = default_root();

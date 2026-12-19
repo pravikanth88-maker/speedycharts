@@ -456,6 +456,8 @@ The feed hub:
 | Binance (public) | Live + history | Free, 24/7, high message rate: the main test feed for the streaming path |
 | Zerodha Kite Connect | Live + history | Indian equities, F&O, currency, MCX. User supplies their own API key and logs in daily through the broker's login flow; the app never stores the broker password |
 | NSE / MCX bhavcopy | EOD history | Exchange daily files: per-contract OHLC, OI, settlement, including expired contracts |
+
+*As built in M6* (`speedycharts-adapters`): Kite history (keys and the day's session in the OS keychain; login on Kite's page with the redirect caught on 127.0.0.1), NSE bhavcopy download (equities and futures, both file formats), and MCX bhavcopy file import. Daily bars are stamped 00:00 UTC of the trading date; futures contracts are named as Kite names them (`NIFTY26DECFUT`). Live Kite quotes come later.
 | Others | — | Contributions welcome via the adapter trait (Upstox, Dhan, Alpaca, Polygon, Yahoo-style CSV, …) |
 
 Credentials (API keys, access tokens) are stored in the OS keychain, never in config files or logs.
@@ -465,6 +467,7 @@ Credentials (API keys, access tokens) are stored in the OS keychain, never in co
 Both default engines are embedded libraries (no server, nothing to install), which suits Windows desktops.
 
 - **Bars: Parquet files.** Bars live in Parquet files partitioned by `source/instrument/timeframe/year` (time as a UTC millisecond timestamp, OHLCV as f64, exchange and UTC offset in the file metadata), so DuckDB, pandas or Polars can read them directly. The default `ParquetBarStore` reads and writes them with the pure-Rust `parquet` crate: writes merge by time and replace a year file atomically; reads load a time range. Resampling and gap checks live in `speedycharts-feed` (they follow exchange sessions). Built in M3 without DuckDB on purpose: the DuckDB crate either compiles DuckDB's C++ (a large build on every CI run) or downloads a prebuilt library to ship with the app. A DuckDB `BarStore` can be added behind the same trait when SQL over the files (ad-hoc queries, big resamples) is worth that cost.
+- **Index.** The store root keeps `index.json` (every series' bar count, first and last time, exchange) and each series folder a `summary.json`; writes and deletes append the instrument to `changes.log`, and the next listing rescans only those. Listing 5,000 series reads two files and the folder names (0.18 s) instead of every Parquet footer (5 s on Windows).
 - **App state: SQLite:** instruments, watchlists, layouts, drawings, indicator configs, settings. Small, transactional, single file. Built in M3 as instruments plus JSON documents by kind and key, with a versioned schema migrated on open.
 - Store access sits behind two traits, `BarStore` and `AppStore`, so the backend is swappable.
 

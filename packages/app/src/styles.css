@@ -184,3 +184,26 @@ button.on { border-color: #2962ff; color: #5b8cff; }
 :root[data-theme="light"] .watchlist { background: #fafbfc; border-left-color: #dfe2e7; }
 :root[data-theme="light"] .wl-head { border-bottom-color: #dfe2e7; }
 :root[data-theme="light"] .wl-row:hover { background: #f0f2f5; }
+
+/* Data sources dialog */
+.palette.data-dialog { width: min(640px, 94vw); max-height: 80vh; }
+.data-tabs { display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid #323744; align-items: center; }
+.data-tabs .spacer, .data-form .spacer { flex: 1; }
+.data-tabs button.on { background: #2962ff; border-color: #2962ff; color: #fff; }
+.data-body { padding: 12px 14px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+.data-form { display: flex; flex-direction: column; gap: 10px; }
+.data-form p { margin: 0; line-height: 1.45; color: #b5bac5; }
+.data-form label { display: flex; flex-direction: column; gap: 4px; }
+.data-form .row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.data-form .row label { flex-direction: row; align-items: center; gap: 6px; }
+.data-form input:not([type=file]):not([type=checkbox]) { font: inherit; padding: 5px 8px; background: #11141a; color: inherit; border: 1px solid #323744; border-radius: 4px; }
+.data-hits { max-height: 220px; overflow: auto; border: 1px solid #323744; border-radius: 4px; }
+.data-hits .muted, .data-form .muted { color: #8a91a0; font-size: 12px; }
+.data-busy { color: #b5bac5; }
+.data-note { padding: 8px 10px; border-radius: 4px; background: rgb(38 166 154 / 0.15); }
+.data-note.bad { background: rgb(239 83 80 / 0.15); }
+.file-button { position: relative; display: inline-block; padding: 5px 10px; border: 1px solid #323744; border-radius: 4px; cursor: pointer; }
+.file-button input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+[data-theme=light] .palette.data-dialog { background: #fff; border-color: #d6d9e0; }
+[data-theme=light] .data-form p { color: #4a5060; }
+[data-theme=light] .data-form input:not([type=file]):not([type=checkbox]) { background: #fff; border-color: #c9cdd6; }

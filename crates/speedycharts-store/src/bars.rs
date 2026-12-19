@@ -98,6 +98,65 @@ impl ParquetBarStore {
         &self.root
     }
 
+    /// Note a changed series in the change log, for the next `list` to pick up.
+    fn log_change(&self, key: &SeriesKey) -> Result<()> {
+        use std::io::Write;
+        fs::create_dir_all(&self.root)?;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.root.join(CHANGES))?;
+        f.write_all(format!("{}/{}\n", encode(&key.source), encode(&key.instrument)).as_bytes())?;
+        Ok(())
+    }
+
+    /// Every series of one instrument folder, from their summaries (or their files).
+    fn scan_instrument(&self, s: &Path, i: &Path) -> Result<Vec<SeriesSummary>> {
+        let mut out = Vec::new();
+        for t in subdirs(i)? {
+            let name = |p: &Path| decode(&p.file_name().unwrap_or_default().to_string_lossy());
+            let key = SeriesKey {
+                source: name(s),
+                instrument: name(i),
+                timeframe: name(&t),
+            };
+            let years = self.years(&key)?;
+            let (Some((_, first)), Some((_, last))) = (years.first(), years.last()) else {
+                continue;
+            };
+            // The summary saved by `write`, unless a year file changed since.
+            if let Some((meta, bars, first, last)) = read_summary(&t, &years) {
+                out.push(SeriesSummary {
+                    key,
+                    meta,
+                    bars,
+                    first,
+                    last,
+                });
+                continue;
+            }
+            let mut bars = 0;
+            for (_, p) in &years {
+                bars += row_count(p)?;
+            }
+            let (fb, _) = read_file(first)?;
+            let (lb, meta) = read_file(last)?;
+            let (Some(&f), Some(&l)) = (fb.time.first(), lb.time.last()) else {
+                continue;
+            };
+            // Cache it for next time; a read-only store just lists slower.
+            let _ = write_summary(&t, &meta, bars, f, l);
+            out.push(SeriesSummary {
+                key,
+                meta,
+                bars,
+                first: f,
+                last: l,
+            });
+        }
+        Ok(out)
+    }
+
     fn dir(&self, key: &SeriesKey) -> Result<PathBuf> {
         for part in [&key.source, &key.instrument, &key.timeframe] {
             if part.is_empty() {
@@ -266,13 +325,20 @@ impl BarStore for ParquetBarStore {
         }
         // Keep the metadata of older years in step with the newest write.
         let mut total = 0;
+        let (mut first, mut last) = (None, None);
         for (_, path) in self.years(key)? {
             let (b, m) = read_file(&path)?;
             total += b.len();
+            first = first.or(b.time.first().copied());
+            last = b.time.last().copied().or(last);
             if m != *meta {
                 self.write_year(&path, key, meta, &b)?;
             }
         }
+        if let (Some(first), Some(last)) = (first, last) {
+            write_summary(&dir, meta, total, first, last)?;
+        }
+        self.log_change(key)?;
         Ok(total)
     }
 
@@ -311,40 +377,67 @@ impl BarStore for ParquetBarStore {
     }
 
     fn list(&self) -> Result<Vec<SeriesSummary>> {
-        let mut out = Vec::new();
-        for s in subdirs(&self.root)? {
-            for i in subdirs(&s)? {
-                for t in subdirs(&i)? {
-                    let name =
-                        |p: &Path| decode(&p.file_name().unwrap_or_default().to_string_lossy());
-                    let key = SeriesKey {
-                        source: name(&s),
-                        instrument: name(&i),
-                        timeframe: name(&t),
-                    };
-                    let years = self.years(&key)?;
-                    let (Some((_, first)), Some((_, last))) = (years.first(), years.last()) else {
-                        continue;
-                    };
-                    let mut bars = 0;
-                    for (_, p) in &years {
-                        bars += row_count(p)?;
-                    }
-                    let (fb, _) = read_file(first)?;
-                    let (lb, meta) = read_file(last)?;
-                    let (Some(&f), Some(&l)) = (fb.time.first(), lb.time.last()) else {
-                        continue;
-                    };
-                    out.push(SeriesSummary {
-                        key,
-                        meta,
-                        bars,
-                        first: f,
-                        last: l,
-                    });
+        // Claim the change log first: writes made while listing go to a fresh one.
+        let mut claimed = Vec::new();
+        for e in fs::read_dir(&self.root).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name == CHANGES {
+                let to = self.root.join(format!(
+                    "{CHANGES}.{}.{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos())
+                ));
+                if fs::rename(e.path(), &to).is_ok() {
+                    claimed.push(to);
+                }
+            } else if name.starts_with(&format!("{CHANGES}.")) {
+                // Left by a listing that could not save the index.
+                claimed.push(e.path());
+            }
+        }
+        let mut changed = std::collections::HashSet::new();
+        for p in &claimed {
+            for line in fs::read_to_string(p).unwrap_or_default().lines() {
+                if let Some((s, i)) = line.split_once('/') {
+                    changed.insert((s.to_string(), i.to_string()));
                 }
             }
         }
+        let index = read_index(&self.root.join(INDEX));
+        let had_index = index.is_some();
+        let mut index = index.unwrap_or_default();
+
+        // Instruments present now (two folder listings, no file opened); rescan the new
+        // and the changed ones.
+        let mut present = std::collections::HashSet::new();
+        let mut dirty = !had_index;
+        for s in subdirs(&self.root)? {
+            for i in subdirs(&s)? {
+                let file = |p: &Path| {
+                    p.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                let k = (file(&s), file(&i));
+                if !had_index || changed.contains(&k) || !index.contains_key(&k) {
+                    index.insert(k.clone(), self.scan_instrument(&s, &i)?);
+                    dirty = true;
+                }
+                present.insert(k);
+            }
+        }
+        let before = index.len();
+        index.retain(|k, _| present.contains(k));
+        dirty |= index.len() != before;
+        if !dirty || write_index(&self.root.join(INDEX), &index).is_ok() {
+            for p in claimed {
+                let _ = fs::remove_file(p);
+            }
+        }
+        let mut out: Vec<SeriesSummary> = index.into_values().flatten().collect();
         out.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(out)
     }
@@ -354,8 +447,106 @@ impl BarStore for ParquetBarStore {
         if dir.exists() {
             fs::remove_dir_all(dir)?;
         }
-        Ok(())
+        self.log_change(key)
     }
+}
+
+/// The store's index of every series (`index.json`), so listing reads one file plus
+/// the instrument folders' names. Writes and deletes append the instrument to
+/// `changes.log`; the next listing rescans those and rewrites the index.
+const INDEX: &str = "index.json";
+const CHANGES: &str = "changes.log";
+
+type Index = std::collections::BTreeMap<(String, String), Vec<SeriesSummary>>;
+
+fn read_index(path: &Path) -> Option<Index> {
+    let v: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    if v["version"].as_i64()? != 1 {
+        return None;
+    }
+    let mut out = Index::new();
+    for e in v["series"].as_array()? {
+        let (dir_s, dir_i) = (e["dir_source"].as_str()?, e["dir_instrument"].as_str()?);
+        out.entry((dir_s.to_string(), dir_i.to_string()))
+            .or_default()
+            .push(SeriesSummary {
+                key: SeriesKey::new(
+                    e["source"].as_str()?,
+                    e["instrument"].as_str()?,
+                    e["timeframe"].as_str()?,
+                ),
+                meta: SeriesMeta {
+                    exchange: e["exchange"].as_str()?.to_string(),
+                    utc_offset_secs: e["utc_offset_secs"].as_i64()?,
+                },
+                bars: e["bars"].as_u64()? as usize,
+                first: e["first"].as_i64()?,
+                last: e["last"].as_i64()?,
+            });
+    }
+    Some(out)
+}
+
+fn write_index(path: &Path, index: &Index) -> Result<()> {
+    let series: Vec<serde_json::Value> = index
+        .iter()
+        .flat_map(|((ds, di), list)| {
+            list.iter().map(move |s| {
+                serde_json::json!({
+                    "dir_source": ds, "dir_instrument": di,
+                    "source": s.key.source, "instrument": s.key.instrument, "timeframe": s.key.timeframe,
+                    "exchange": s.meta.exchange, "utc_offset_secs": s.meta.utc_offset_secs,
+                    "bars": s.bars, "first": s.first, "last": s.last,
+                })
+            })
+        })
+        .collect();
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    fs::write(
+        &tmp,
+        serde_json::json!({ "version": 1, "series": series }).to_string(),
+    )?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Each series folder keeps `summary.json` (bar count, first and last time, metadata),
+/// so listing a store of thousands of series reads no Parquet.
+const SUMMARY: &str = "summary.json";
+
+fn write_summary(dir: &Path, meta: &SeriesMeta, bars: usize, first: i64, last: i64) -> Result<()> {
+    let json = serde_json::json!({
+        "bars": bars,
+        "first": first,
+        "last": last,
+        "exchange": meta.exchange,
+        "utc_offset_secs": meta.utc_offset_secs,
+    });
+    let tmp = dir.join(format!("{SUMMARY}.tmp"));
+    fs::write(&tmp, json.to_string())?;
+    fs::rename(&tmp, dir.join(SUMMARY))?;
+    Ok(())
+}
+
+/// The saved summary, if it is at least as new as every year file.
+fn read_summary(dir: &Path, years: &[(i32, PathBuf)]) -> Option<(SeriesMeta, usize, i64, i64)> {
+    let path = dir.join(SUMMARY);
+    let saved = fs::metadata(&path).ok()?.modified().ok()?;
+    for (_, p) in years {
+        if fs::metadata(p).ok()?.modified().ok()? > saved {
+            return None;
+        }
+    }
+    let v: serde_json::Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+    Some((
+        SeriesMeta {
+            exchange: v["exchange"].as_str()?.to_string(),
+            utc_offset_secs: v["utc_offset_secs"].as_i64()?,
+        },
+        v["bars"].as_u64()? as usize,
+        v["first"].as_i64()?,
+        v["last"].as_i64()?,
+    ))
 }
 
 fn subdirs(p: &Path) -> Result<Vec<PathBuf>> {
@@ -625,6 +816,47 @@ mod tests {
             assert_eq!(decode(&e), s);
         }
         assert_eq!(encode("NIFTY 50"), "NIFTY%2050");
+    }
+
+    #[test]
+    fn list_uses_the_index_and_picks_up_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ParquetBarStore::new(dir.path());
+        let meta = SeriesMeta {
+            exchange: "NSE".into(),
+            utc_offset_secs: 19_800,
+        };
+        let bars = |n: i64| {
+            let mut b = Bars::default();
+            for k in 0..n {
+                b.push(1_600_000_000 + k * 86_400, 1.0, 2.0, 0.5, 1.5, 10.0);
+            }
+            b
+        };
+        let a = SeriesKey::new("src", "AAA", "1d");
+        store.write(&a, &meta, &bars(2)).unwrap();
+        assert!(store.dir(&a).unwrap().join(SUMMARY).exists());
+        let l = store.list().unwrap();
+        assert_eq!((l.len(), l[0].bars, l[0].first), (1, 2, 1_600_000_000));
+        assert!(dir.path().join(INDEX).exists());
+        assert!(!dir.path().join(CHANGES).exists());
+        // Changes after the index was written: more bars, a new series, a deleted one.
+        store.write(&a, &meta, &bars(5)).unwrap();
+        let b = SeriesKey::new("src", "B/B", "1h");
+        store.write(&b, &meta, &bars(1)).unwrap();
+        let l = store.list().unwrap();
+        assert_eq!(l.iter().map(|s| s.bars).collect::<Vec<_>>(), vec![5, 1]);
+        assert_eq!(l[1].key, b);
+        store.delete(&a).unwrap();
+        let l = store.list().unwrap();
+        assert_eq!(l.len(), 1);
+        // A folder removed by hand disappears too; an index from an older run is reused.
+        fs::remove_dir_all(dir.path().join(encode("src"))).unwrap();
+        assert!(store.list().unwrap().is_empty());
+        // A broken index is rebuilt.
+        store.write(&a, &meta, &bars(3)).unwrap();
+        fs::write(dir.path().join(INDEX), "junk").unwrap();
+        assert_eq!(store.list().unwrap()[0].bars, 3);
     }
 
     #[test]

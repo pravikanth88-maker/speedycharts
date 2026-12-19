@@ -1,0 +1,600 @@
+//! Zerodha Kite Connect v3 (https://kite.trade/docs/connect/v3/): the user's own API
+//! key and secret, the broker's daily login, the instrument list and historical candles.
+//!
+//! The API key, secret and the day's access token are kept in the OS keychain
+//! ([`crate::secrets`]) and never logged. Requests are spaced to stay under Kite's
+//! limit of 3 a second for historical data.
+
+use crate::{Batch, Error, IST, Result, USER_AGENT, err, secrets};
+use chrono::{DateTime, Duration, FixedOffset, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use speedycharts_model::Bars;
+use speedycharts_store::{BarStore, SeriesKey, SeriesMeta};
+use std::time::{Duration as StdDuration, Instant};
+
+const API: &str = "https://api.kite.trade";
+const MIN_INTERVAL: StdDuration = StdDuration::from_millis(350);
+
+/// The redirect URL most setups register for their Kite app; the user can change it.
+pub const DEFAULT_REDIRECT: &str = "http://127.0.0.1:8765/kite/callback";
+
+/// The Kite login page for `api_key`. `state` comes back on the redirect.
+pub fn login_url(api_key: &str, state: &str) -> String {
+    let rp = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("state", state)
+        .finish();
+    let mut u = url::Url::parse("https://kite.zerodha.com/connect/login").unwrap();
+    u.query_pairs_mut()
+        .append_pair("v", "3")
+        .append_pair("api_key", api_key)
+        .append_pair("redirect_params", &rp);
+    u.to_string()
+}
+
+/// The session saved after a login.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub access_token: String,
+    pub user_id: String,
+    #[serde(default)]
+    pub user_name: String,
+    /// When the login happened (UTC seconds).
+    pub logged_in_at: i64,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("user_id", &self.user_id)
+            .field("logged_in_at", &self.logged_in_at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    /// Kite sessions end at 06:00 IST the next morning.
+    pub fn expired_at(&self, now: i64) -> bool {
+        // The latest 06:00 IST at or before now.
+        let six = 6 * 3600;
+        let local = now + IST;
+        let last_six = local - (local - six).rem_euclid(86_400) - IST;
+        self.logged_in_at < last_six
+    }
+}
+
+/// Where the Kite setup stands, for the app to show.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Status {
+    pub has_keys: bool,
+    pub logged_in: bool,
+    pub user_id: String,
+    pub user_name: String,
+    pub logged_in_at: i64,
+}
+
+pub fn status() -> Result<Status> {
+    let has_keys = secrets::get(secrets::KITE_API_KEY)?.is_some()
+        && secrets::get(secrets::KITE_API_SECRET)?.is_some();
+    let mut s = Status {
+        has_keys,
+        ..Default::default()
+    };
+    if let Some(sess) = saved_session()? {
+        s.logged_in = !sess.expired_at(Utc::now().timestamp());
+        s.user_id = sess.user_id;
+        s.user_name = sess.user_name;
+        s.logged_in_at = sess.logged_in_at;
+    }
+    Ok(s)
+}
+
+pub fn save_keys(api_key: &str, api_secret: &str) -> Result<()> {
+    let (k, s) = (api_key.trim(), api_secret.trim());
+    if k.is_empty()
+        || s.is_empty()
+        || !k
+            .chars()
+            .chain(s.chars())
+            .all(|c| c.is_ascii_alphanumeric())
+    {
+        return err(
+            "the API key and secret are letters and digits, as shown on developers.kite.trade",
+        );
+    }
+    secrets::set(secrets::KITE_API_KEY, k)?;
+    secrets::set(secrets::KITE_API_SECRET, s)?;
+    // A session belongs to the old key.
+    secrets::delete(secrets::KITE_SESSION)
+}
+
+/// Forget the session (and the keys too, when `keys`).
+pub fn logout(keys: bool) -> Result<()> {
+    secrets::delete(secrets::KITE_SESSION)?;
+    if keys {
+        secrets::delete(secrets::KITE_API_KEY)?;
+        secrets::delete(secrets::KITE_API_SECRET)?;
+    }
+    Ok(())
+}
+
+fn saved_session() -> Result<Option<Session>> {
+    Ok(secrets::get(secrets::KITE_SESSION)?.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+/// The full login: open Kite's page in the browser, wait for its redirect to
+/// `redirect_url`, exchange the request token for the day's session and keep it in the
+/// keychain.
+pub fn login(redirect_url: &str, cancelled: &dyn Fn() -> bool) -> Result<Session> {
+    let api_key = secrets::get(secrets::KITE_API_KEY)?
+        .ok_or_else(|| Error("add your Kite API key and secret first".into()))?;
+    let api_secret = secrets::get(secrets::KITE_API_SECRET)?
+        .ok_or_else(|| Error("add your Kite API key and secret first".into()))?;
+    let state = crate::login::random_state();
+    crate::login::open_browser(&login_url(&api_key, &state))?;
+    let r = crate::login::wait_for_redirect(
+        redirect_url,
+        StdDuration::from_secs(15 * 60),
+        cancelled,
+        &|r| {
+            r.get("status") == Some("success")
+                && r.get("request_token").is_some_and(|t| !t.is_empty())
+                && r.get("state").is_none_or(|s| s == state)
+        },
+    )?;
+    let token = r.get("request_token").unwrap_or_default();
+    let sess = create_session(&api_key, &api_secret, token)?;
+    secrets::set(secrets::KITE_SESSION, &serde_json::to_string(&sess)?)?;
+    Ok(sess)
+}
+
+#[derive(Deserialize)]
+struct Envelope<T> {
+    data: Option<T>,
+    message: Option<String>,
+    error_type: Option<String>,
+}
+
+fn http() -> Result<reqwest::blocking::Client> {
+    Ok(reqwest::blocking::Client::builder()
+        .timeout(StdDuration::from_secs(60))
+        .user_agent(USER_AGENT)
+        .build()?)
+}
+
+/// The session ended or was revoked: the user must log in again.
+pub const EXPIRED: &str = "Your Kite session has ended. Log in to Kite again.";
+
+fn check(resp: reqwest::blocking::Response) -> Result<Vec<u8>> {
+    let status = resp.status();
+    let body = resp.bytes()?.to_vec();
+    if status.is_success() {
+        return Ok(body);
+    }
+    let env: Option<Envelope<serde_json::Value>> = serde_json::from_slice(&body).ok();
+    let (kind, msg) = env
+        .map(|e| {
+            (
+                e.error_type.unwrap_or_default(),
+                e.message.unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+    if status.as_u16() == 403 || kind == "TokenException" {
+        let _ = secrets::delete(secrets::KITE_SESSION);
+        return err(EXPIRED);
+    }
+    err(format!("Kite error {status} {kind}: {msg}"))
+}
+
+pub fn checksum(api_key: &str, request_token: &str, api_secret: &str) -> String {
+    hex::encode(Sha256::digest(
+        format!("{api_key}{request_token}{api_secret}").as_bytes(),
+    ))
+}
+
+fn create_session(api_key: &str, api_secret: &str, request_token: &str) -> Result<Session> {
+    let sum = checksum(api_key, request_token, api_secret);
+    let resp = http()?
+        .post(format!("{API}/session/token"))
+        .header("X-Kite-Version", "3")
+        .form(&[
+            ("api_key", api_key),
+            ("request_token", request_token),
+            ("checksum", &sum),
+        ])
+        .send()?;
+    #[derive(Deserialize)]
+    struct S {
+        access_token: String,
+        user_id: String,
+        #[serde(default)]
+        user_name: String,
+    }
+    let env: Envelope<S> = serde_json::from_slice(&check(resp)?)?;
+    let s = env
+        .data
+        .ok_or_else(|| Error("Kite's session reply had no data".into()))?;
+    Ok(Session {
+        access_token: s.access_token,
+        user_id: s.user_id,
+        user_name: s.user_name,
+        logged_in_at: Utc::now().timestamp(),
+    })
+}
+
+/// One row of Kite's instrument list.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Instrument {
+    pub token: u32,
+    pub symbol: String,
+    pub name: String,
+    pub exchange: String,
+    /// EQ, FUT, CE, PE (indices are EQ in the INDICES segment).
+    pub kind: String,
+    pub segment: String,
+    pub expiry: Option<NaiveDate>,
+    pub tick_size: f64,
+    pub lot_size: u32,
+}
+
+/// Parse Kite's instrument CSV.
+pub fn parse_instruments(csv: &[u8]) -> Result<Vec<Instrument>> {
+    let mut rdr = csv::ReaderBuilder::new().flexible(true).from_reader(csv);
+    let h: Vec<String> = rdr.headers()?.iter().map(|s| s.to_string()).collect();
+    let col = |n: &str| {
+        h.iter()
+            .position(|x| x == n)
+            .ok_or_else(|| Error(format!("Kite's instrument list has no {n} column")))
+    };
+    let (tok, sym, name, exch, kind, seg, exp, tick, lot) = (
+        col("instrument_token")?,
+        col("tradingsymbol")?,
+        col("name")?,
+        col("exchange")?,
+        col("instrument_type")?,
+        col("segment")?,
+        col("expiry")?,
+        col("tick_size")?,
+        col("lot_size")?,
+    );
+    let mut out = Vec::new();
+    for rec in rdr.records() {
+        let rec = rec?;
+        let g = |i: usize| rec.get(i).unwrap_or("");
+        let Ok(token) = g(tok).parse() else { continue };
+        out.push(Instrument {
+            token,
+            symbol: g(sym).to_string(),
+            name: g(name).to_string(),
+            exchange: g(exch).to_string(),
+            kind: g(kind).to_string(),
+            segment: g(seg).to_string(),
+            expiry: NaiveDate::parse_from_str(g(exp), "%Y-%m-%d").ok(),
+            tick_size: g(tick).parse().unwrap_or(0.0),
+            lot_size: g(lot).parse().unwrap_or(0),
+        });
+    }
+    Ok(out)
+}
+
+/// Instruments matching a search, best first: exact symbol, then prefix, then the
+/// symbol or name containing it. Options only when the query asks for them (CE/PE).
+pub fn search<'a>(list: &'a [Instrument], query: &str, limit: usize) -> Vec<&'a Instrument> {
+    let q = query.trim().to_ascii_uppercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let (exch, q) = match q.split_once(':') {
+        Some((e, s)) => (Some(e.to_string()), s.to_string()),
+        None => (None, q),
+    };
+    // An option symbol has a strike before CE/PE ("RELIANCE" ends in CE too).
+    let wants_options =
+        (q.ends_with("CE") || q.ends_with("PE")) && q.chars().any(|c| c.is_ascii_digit());
+    let mut hits: Vec<(u8, usize, &Instrument)> = list
+        .iter()
+        .filter(|i| exch.as_deref().is_none_or(|e| i.exchange == e))
+        .filter(|i| wants_options || !matches!(i.kind.as_str(), "CE" | "PE"))
+        .filter_map(|i| {
+            let rank = if i.symbol == q {
+                0
+            } else if i.symbol.starts_with(&q) {
+                1
+            } else if i.name.to_ascii_uppercase().starts_with(&q) {
+                2
+            } else if i.symbol.contains(&q) || i.name.to_ascii_uppercase().contains(&q) {
+                3
+            } else {
+                return None;
+            };
+            Some((rank, i.symbol.len(), i))
+        })
+        .collect();
+    // NSE before BSE, cash before futures, nearer expiry first.
+    let exch_rank = |e: &str| match e {
+        "NSE" => 0,
+        "NFO" => 1,
+        "MCX" => 2,
+        "BSE" => 3,
+        _ => 4,
+    };
+    hits.sort_by(|a, b| {
+        (a.0, exch_rank(&a.2.exchange), a.2.expiry, a.1, &a.2.symbol).cmp(&(
+            b.0,
+            exch_rank(&b.2.exchange),
+            b.2.expiry,
+            b.1,
+            &b.2.symbol,
+        ))
+    });
+    hits.into_iter().take(limit).map(|h| h.2).collect()
+}
+
+/// Kite's candle intervals, our timeframe name, and the most days one request covers.
+pub const INTERVALS: &[(&str, &str, i64)] = &[
+    ("minute", "1m", 60),
+    ("3minute", "3m", 100),
+    ("5minute", "5m", 100),
+    ("10minute", "10m", 100),
+    ("15minute", "15m", 200),
+    ("30minute", "30m", 200),
+    ("60minute", "1h", 400),
+    ("day", "1d", 2000),
+];
+
+pub fn interval(timeframe: &str) -> Option<(&'static str, &'static str, i64)> {
+    INTERVALS
+        .iter()
+        .copied()
+        .find(|(k, tf, _)| *tf == timeframe || *k == timeframe)
+}
+
+/// Kite's candle reply: `[["2026-12-17T09:15:00+0530", o, h, l, c, v], ...]`.
+/// Daily candles are stamped at 00:00 UTC of their date, like the other daily importers.
+pub fn parse_candles(body: &[u8], daily: bool) -> Result<Bars> {
+    #[derive(Deserialize)]
+    struct Data {
+        candles: Vec<Vec<serde_json::Value>>,
+    }
+    let env: Envelope<Data> = serde_json::from_slice(body)?;
+    let mut out = Bars::default();
+    for c in env.data.map(|d| d.candles).unwrap_or_default() {
+        let ts = c.first().and_then(|v| v.as_str()).unwrap_or("");
+        let Ok(t) = DateTime::<FixedOffset>::parse_from_str(ts, "%Y-%m-%dT%H:%M:%S%z") else {
+            return err(format!("bad candle time '{ts}'"));
+        };
+        let n = |i: usize| c.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let time = if daily {
+            crate::day_time(t.date_naive())
+        } else {
+            t.timestamp()
+        };
+        out.push(time, n(1), n(2), n(3), n(4), n(5));
+    }
+    Ok(out)
+}
+
+/// A logged-in client.
+pub struct Client {
+    http: reqwest::blocking::Client,
+    api_key: String,
+    access_token: String,
+    last: Option<Instant>,
+}
+
+impl Client {
+    /// The client for today's session, or an error asking the user to log in.
+    pub fn from_keychain() -> Result<Self> {
+        let api_key = secrets::get(secrets::KITE_API_KEY)?
+            .ok_or_else(|| Error("add your Kite API key and secret first".into()))?;
+        let sess = saved_session()?.ok_or_else(|| Error("Log in to Kite first.".into()))?;
+        if sess.expired_at(Utc::now().timestamp()) {
+            return err(EXPIRED);
+        }
+        Ok(Self {
+            http: http()?,
+            api_key,
+            access_token: sess.access_token,
+            last: None,
+        })
+    }
+
+    fn get(&mut self, path: &str, query: &[(&str, String)]) -> Result<Vec<u8>> {
+        let mut attempt = 0u64;
+        loop {
+            attempt += 1;
+            if let Some(t) = self.last
+                && t.elapsed() < MIN_INTERVAL
+            {
+                std::thread::sleep(MIN_INTERVAL - t.elapsed());
+            }
+            self.last = Some(Instant::now());
+            let r = self
+                .http
+                .get(format!("{API}{path}"))
+                .header("X-Kite-Version", "3")
+                .header(
+                    "Authorization",
+                    format!("token {}:{}", self.api_key, self.access_token),
+                )
+                .query(query)
+                .send();
+            let wait = match r {
+                Ok(resp) if resp.status().as_u16() == 429 => 2 * attempt,
+                Ok(resp) if resp.status().is_server_error() => 3 * attempt,
+                Ok(resp) => return check(resp),
+                Err(_) if attempt < 4 => 3 * attempt,
+                Err(e) => return Err(e.into()),
+            };
+            if attempt >= 5 {
+                return err(format!("Kite {path}: still failing after {attempt} tries"));
+            }
+            std::thread::sleep(StdDuration::from_secs(wait));
+        }
+    }
+
+    /// Today's instrument list (about 100,000 rows, most of them options).
+    pub fn instruments(&mut self) -> Result<Vec<Instrument>> {
+        let body = self.get("/instruments", &[])?;
+        let csv = if body.starts_with(&[0x1f, 0x8b]) {
+            use std::io::Read;
+            let mut out = Vec::new();
+            flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut out)?;
+            out
+        } else {
+            body
+        };
+        parse_instruments(&csv)
+    }
+
+    /// Candles for `from..=to` (IST dates), fetched in windows Kite allows.
+    pub fn history(
+        &mut self,
+        token: u32,
+        timeframe: &str,
+        from: NaiveDate,
+        to: NaiveDate,
+        progress: &mut dyn FnMut(NaiveDate, NaiveDate),
+    ) -> Result<Bars> {
+        let Some((kite_iv, tf, max_days)) = interval(timeframe) else {
+            return err(format!("Kite has no {timeframe} candles"));
+        };
+        let mut all = Bars::default();
+        let mut start = from;
+        while start <= to {
+            let end = (start + Duration::days(max_days - 1)).min(to);
+            progress(start, end);
+            let body = self.get(
+                &format!("/instruments/historical/{token}/{kite_iv}"),
+                &[
+                    ("from", format!("{start} 00:00:00")),
+                    ("to", format!("{end} 23:59:59")),
+                ],
+            )?;
+            let b = parse_candles(&body, tf == "1d")?;
+            for i in 0..b.len() {
+                all.push(
+                    b.time[i],
+                    b.open[i],
+                    b.high[i],
+                    b.low[i],
+                    b.close[i],
+                    b.volume[i],
+                );
+            }
+            start = end + Duration::days(1);
+        }
+        Ok(crate::sorted_unique(all))
+    }
+}
+
+/// Fetch an instrument's candles and merge them into the store as
+/// `kite/<symbol>/<timeframe>`. Returns the series' bar count afterwards.
+pub fn fetch_into(
+    store: &dyn BarStore,
+    client: &mut Client,
+    inst: &Instrument,
+    timeframe: &str,
+    from: NaiveDate,
+    to: NaiveDate,
+    progress: &mut dyn FnMut(NaiveDate, NaiveDate),
+) -> Result<(usize, usize)> {
+    let bars = client.history(inst.token, timeframe, from, to, progress)?;
+    let fetched = bars.len();
+    let tf = interval(timeframe).map_or(timeframe, |i| i.1);
+    let meta = SeriesMeta {
+        exchange: inst.exchange.clone(),
+        utc_offset_secs: IST,
+    };
+    let mut batch = Batch::default();
+    batch.series.insert(inst.symbol.clone(), bars);
+    batch.write(store, "kite", tf, &meta)?;
+    let total = store
+        .read(&SeriesKey::new("kite", &inst.symbol, tf), None, None)?
+        .len();
+    Ok((fetched, total))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_url_carries_state() {
+        let u = login_url("abc", "s1");
+        assert!(u.starts_with(
+            "https://kite.zerodha.com/connect/login?v=3&api_key=abc&redirect_params=state%3Ds1"
+        ));
+    }
+
+    #[test]
+    fn checksum_is_sha256_of_key_token_secret() {
+        // sha256("abc")
+        assert_eq!(
+            checksum("a", "b", "c"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn sessions_end_at_six_ist() {
+        let day = crate::day_time(NaiveDate::from_ymd_opt(2026, 12, 18).unwrap());
+        let at = |h: i64, m: i64| day + h * 3600 + m * 60 - IST; // IST wall clock
+        let s = Session {
+            access_token: String::new(),
+            user_id: String::new(),
+            user_name: String::new(),
+            logged_in_at: at(8, 30),
+        };
+        assert!(!s.expired_at(at(23, 0)));
+        assert!(!s.expired_at(at(24 + 5, 59)));
+        assert!(s.expired_at(at(24 + 6, 0)));
+        // Logged in at 01:00: ends at 06:00 the same day.
+        let early = Session {
+            logged_in_at: at(1, 0),
+            ..s.clone()
+        };
+        assert!(!early.expired_at(at(5, 0)));
+        assert!(early.expired_at(at(7, 0)));
+        assert!(!format!("{s:?}").contains("access_token"));
+    }
+
+    #[test]
+    fn candles() {
+        let body = br#"{"status":"success","data":{"candles":[
+            ["2026-12-17T09:15:00+0530",100,101,99.5,100.5,1200],
+            ["2026-12-17T09:16:00+0530",100.5,102,100,101.5,800]]}}"#;
+        let b = parse_candles(body, false).unwrap();
+        assert_eq!(b.len(), 2);
+        // 09:15 IST = 03:45 UTC.
+        assert_eq!(b.time[0] % 86_400, 3 * 3600 + 45 * 60);
+        let d = br#"{"status":"success","data":{"candles":[["2026-12-17T00:00:00+0530",1,2,0.5,1.5,10]]}}"#;
+        let b = parse_candles(d, true).unwrap();
+        assert_eq!(
+            b.time[0],
+            crate::day_time(NaiveDate::from_ymd_opt(2026, 12, 17).unwrap())
+        );
+    }
+
+    #[test]
+    fn instruments_and_search() {
+        let csv = b"instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n\
+738561,2885,RELIANCE,RELIANCE INDUSTRIES,0,,0,0.1,1,EQ,NSE,NSE\n\
+128083204,500325,RELIANCE,RELIANCE INDUSTRIES,0,,0,0.05,1,EQ,BSE,BSE\n\
+256265,1001,NIFTY 50,NIFTY 50,0,,0,0,0,EQ,INDICES,NSE\n\
+13238786,51714,RELIANCE26DECFUT,RELIANCE,0,2026-12-29,0,0.1,500,FUT,NFO-FUT,NFO\n\
+13240066,51719,RELIANCE26DEC1300CE,RELIANCE,0,2026-12-29,1300,0.05,500,CE,NFO-OPT,NFO\n";
+        let list = parse_instruments(csv).unwrap();
+        assert_eq!(list.len(), 5);
+        assert_eq!(list[3].expiry, NaiveDate::from_ymd_opt(2026, 12, 29));
+        let s: Vec<_> = search(&list, "reliance", 10)
+            .iter()
+            .map(|i| format!("{}:{}", i.exchange, i.symbol))
+            .collect();
+        assert_eq!(s, ["NSE:RELIANCE", "BSE:RELIANCE", "NFO:RELIANCE26DECFUT"]);
+        assert_eq!(search(&list, "nifty", 5)[0].symbol, "NIFTY 50");
+        assert_eq!(search(&list, "BSE:RELIANCE", 5).len(), 1);
+        assert_eq!(search(&list, "RELIANCE26DEC1300CE", 5).len(), 1);
+    }
+}

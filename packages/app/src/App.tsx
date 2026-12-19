@@ -16,7 +16,9 @@ import {
   type VolumeMode,
 } from "@speedycharts/chart";
 import { ChartPanel, type PanelEvents } from "./ChartPanel";
+import { DataSources, type OnImported } from "./DataSources";
 import { DebugOverlay } from "./DebugOverlay";
+import { isTauri } from "@tauri-apps/api/core";
 import { docGet, exportBars, exportJson, listLocalData, timeframesOf, withTimeframe, type DataEntry } from "./data";
 import { DrawingProperties, DrawingToolbar, KIND_NAMES, LayersPanel } from "./Drawings";
 import { IndicatorChips, IndicatorMenu, newIndicator, parseIndicators, type ActiveIndicator } from "./Indicators";
@@ -85,6 +87,8 @@ export function App() {
   const [stats, setStats] = useState<FrameStats | null>(null);
   const [layersOpen, setLayersOpen] = useState(false);
   const [watchOpen, setWatchOpen] = useState(params.get("watchlist") === "1");
+  const [dataOpen, setDataOpen] = useState(false);
+  const desktop = isTauri();
   const [palette, setPalette] = useState<{ kind: "symbol" | "command"; query: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const handles = useRef(new Map<string, ChartHandle>());
@@ -154,6 +158,15 @@ export function App() {
     setPanels((ps) => ps.map((p) => (p.id === id ? { ...p, ...patch } : p)));
 
   /** The active chart shows `symbol`; linked charts follow (the symbol, or its timeframe). */
+  // New data in the store: list it again, and show the series just fetched.
+  const onImported: OnImported = (open) => {
+    void listLocalData().then((list) => {
+      setEntries(list);
+      const e = open && list.find((x) => x.store?.instrument === open.instrument && x.store.source === open.source && x.store.timeframe === open.timeframe);
+      if (e) setSymbol(e.symbol);
+    });
+  };
+
   const setSymbol = (symbol: string) =>
     setPanels((ps) => ps.map((p) => (p.id === active.id || link.symbol ? { ...p, symbol } : p)));
 
@@ -269,6 +282,7 @@ export function App() {
     { id: "symbol", label: "Change symbol…", detail: "type on the chart", group: "Chart", run: () => setPalette({ kind: "symbol", query: "" }) },
     { id: "next", label: "Next chart", detail: "Alt+→", group: "Chart", run: () => activate(1) },
     { id: "prev", label: "Previous chart", detail: "Alt+←", group: "Chart", run: () => activate(-1) },
+    ...(desktop ? [{ id: "data", label: "Data sources: Kite, NSE and MCX bhavcopy", group: "Data", run: () => setDataOpen(true) }] : []),
     { id: "watch", label: watchOpen ? "Hide watchlist" : "Show watchlist", detail: "Alt+W", group: "Chart", run: () => setWatchOpen((o) => !o) },
     ...LAYOUTS.map((l) => ({
       id: `layout-${l.count}`,
@@ -403,6 +417,11 @@ export function App() {
         <button className={watchOpen ? "on" : ""} title="Watchlist (Alt+W)" onClick={() => setWatchOpen((o) => !o)}>
           Watchlist
         </button>
+        {desktop && (
+          <button title="Data sources: Zerodha Kite, NSE and MCX bhavcopy" onClick={() => setDataOpen(true)}>
+            Data…
+          </button>
+        )}
         <button title="Commands (Ctrl+K)" onClick={() => setPalette({ kind: "command", query: "" })}>
           ⌘ Ctrl+K
         </button>
@@ -480,6 +499,7 @@ export function App() {
             />
           ))}
         </div>
+        {dataOpen && <DataSources onClose={() => setDataOpen(false)} onImported={onImported} />}
         {watchOpen && <WatchlistPanel entries={entries} current={active.symbol} onPick={setSymbol} onClose={() => setWatchOpen(false)} />}
         {palette?.kind === "symbol" && (
           <Palette
