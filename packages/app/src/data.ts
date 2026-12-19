@@ -123,3 +123,29 @@ export async function loadLocalBars(entry: DataEntry): Promise<BarData> {
     volume: Float64Array.from(f.volume),
   };
 }
+
+// Drawings are saved per instrument (not per timeframe: a drawing anchored in time
+// and price belongs on every timeframe of it). The desktop app keeps them in its
+// SQLite app store; the browser in localStorage.
+
+/** Where an instrument's drawings are saved. */
+export function drawingKey(entry: DataEntry | undefined, fallback: string): string {
+  if (entry?.store) return `${entry.store.source}/${entry.store.instrument}`;
+  if (entry) return `dev/${entry.symbol}`;
+  return fallback;
+}
+
+const LOCAL = "speedycharts.drawings.";
+
+export async function loadDrawings(key: string): Promise<string | null> {
+  if (isTauri()) return invoke<string | null>("drawings_get", { key });
+  return localStorage.getItem(LOCAL + key);
+}
+
+export async function saveDrawings(key: string, json: string): Promise<void> {
+  if (isTauri()) {
+    await invoke("drawings_put", { key, json });
+    return;
+  }
+  localStorage.setItem(LOCAL + key, json);
+}

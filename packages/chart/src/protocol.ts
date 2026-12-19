@@ -91,6 +91,96 @@ export type FeedSpec =
   /** Synthetic trades at a fixed rate after a synthetic 1-second history (stress tests). */
   | { kind: "replay"; ticksPerSecond: number; historyBars?: number; startPrice?: number; seed?: number };
 
+export type DrawingKind =
+  | "trendline"
+  | "ray"
+  | "extended_line"
+  | "horizontal_line"
+  | "vertical_line"
+  | "rectangle"
+  | "parallel_channel"
+  | "fib_retracement"
+  | "fib_extension"
+  | "text"
+  | "callout"
+  | "arrow_up"
+  | "arrow_down"
+  | "path"
+  | "price_range"
+  | "date_range";
+
+/** A drawing point: UTC seconds and price. Never a bar index, so it holds on every timeframe. */
+export interface DrawingAnchor {
+  time: number;
+  price: number;
+}
+
+export interface Drawing {
+  id: number;
+  kind: DrawingKind;
+  points: DrawingAnchor[];
+  /** `#rrggbb` */
+  color: string;
+  width: number;
+  dashed: boolean;
+  text: string;
+  layer: number;
+}
+
+export interface DrawingLayer {
+  id: number;
+  name: string;
+  visible: boolean;
+  locked: boolean;
+  color: string;
+}
+
+/** All drawings of one instrument. Save it as JSON; load it back with `{ op: "load" }`. */
+export interface DrawingDocument {
+  version: number;
+  layers: DrawingLayer[];
+  drawings: Drawing[];
+}
+
+export type MagnetMode = "off" | "weak" | "strong";
+
+export interface DrawingState {
+  /** The key given with the last load: save `doc` under it. */
+  key: string | null;
+  /** Bumped on every change worth saving. */
+  revision: number;
+  doc: DrawingDocument;
+  selected: Drawing | null;
+  tool: DrawingKind | "cursor";
+  magnet: MagnetMode;
+  keepTool: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  activeLayer: number;
+  /** Bumped when the selected drawing's text should be edited (placed or double-clicked). */
+  textRequest: number;
+}
+
+export type DrawingCommand =
+  | { op: "tool"; tool: DrawingKind | "cursor"; keep?: boolean }
+  | { op: "magnet"; mode: MagnetMode }
+  /**
+   * Replace all drawings (another instrument): a saved document's JSON, or null for none.
+   * `key` says where you save them; `DrawingState.key` echoes it.
+   */
+  | { op: "load"; doc: string | null; key?: string }
+  | { op: "undo" }
+  | { op: "redo" }
+  | { op: "delete" }
+  | { op: "cancel" }
+  | { op: "finish" }
+  | { op: "select"; id: number | null }
+  | { op: "style"; color?: string; width?: number; dashed?: boolean; text?: string; layer?: number }
+  | { op: "addLayer"; name: string; color: string }
+  | { op: "updateLayer"; id: number; name?: string; visible?: boolean; locked?: boolean; color?: string }
+  | { op: "removeLayer"; id: number }
+  | { op: "activeLayer"; id: number };
+
 export type DataCommand =
   | { type: "bars"; data: BarData }
   | { type: "synthetic"; count: number; seed: number; intraday?: boolean };
@@ -113,12 +203,15 @@ export type ToWorker =
   /** Add or replace indicator `id`; `spec` null removes it. */
   | { type: "indicator"; id: number; spec: IndicatorSpec | null }
   | { type: "feed"; spec: FeedSpec | null }
+  | { type: "drawing"; command: DrawingCommand }
   | { type: "dispose" };
 
 export type FromWorker =
   | { type: "ready"; info: RendererInfo; catalog: IndicatorDef[] }
   | { type: "indicatorError"; id: number; message: string }
   | { type: "feedReport"; error?: string; info?: string }
+  | { type: "drawings"; state: DrawingState }
+  | { type: "drawingError"; message: string }
   | { type: "error"; message: string }
   | { type: "stats"; stats: FrameStats }
   | { type: "cursor"; cursor: string };

@@ -293,3 +293,72 @@ fn vs_rect(
 fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     return in.color;
 }
+
+// ---- Drawings: anti-aliased segments and filled triangles, in physical pixels ----
+
+fn px_to_clip(p: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(p.x / v.misc.y * 2.0 - 1.0, 1.0 - p.y / v.misc.z * 2.0, 0.0, 1.0);
+}
+
+struct SegOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    // Position along and across the segment, px from its start.
+    @location(1) local: vec2<f32>,
+    // Half-width, dash length, segment length, unused.
+    @location(2) @interpolate(flat) params: vec4<f32>,
+};
+
+// One instance per segment: a quad around the capsule from a to b, one pixel wider
+// than the stroke for the anti-aliased edge.
+@vertex
+fn vs_seg(
+    @builtin(vertex_index) vi: u32,
+    @location(0) ab: vec4<f32>,
+    @location(1) style: vec4<f32>,
+    @location(2) color: vec4<f32>,
+) -> SegOut {
+    let a = ab.xy;
+    let d = ab.zw - a;
+    let len = length(d);
+    var u = vec2<f32>(1.0, 0.0);
+    if (len > 1e-4) {
+        u = d / len;
+    }
+    let n = vec2<f32>(-u.y, u.x);
+    let hw = style.x * 0.5;
+    let r = hw + 1.0;
+    let k = corner(vi % 6u);
+    let along = -r + (len + 2.0 * r) * k.x;
+    let across = -r + 2.0 * r * k.y;
+    var out: SegOut;
+    out.pos = px_to_clip(a + u * along + n * across);
+    out.color = color;
+    out.local = vec2<f32>(along, across);
+    out.params = vec4<f32>(hw, style.y, len, 0.0);
+    return out;
+}
+
+@fragment
+fn fs_seg(in: SegOut) -> @location(0) vec4<f32> {
+    let hw = in.params.x;
+    let len = in.params.z;
+    let t = clamp(in.local.x, 0.0, len);
+    let dist = length(vec2<f32>(in.local.x - t, in.local.y));
+    var alpha = clamp(hw + 0.5 - dist, 0.0, 1.0);
+    let dash = in.params.y;
+    if (dash > 0.0) {
+        // On for one dash length, off for the next, with soft ends.
+        let ph = in.local.x - floor(in.local.x / (2.0 * dash)) * 2.0 * dash;
+        alpha = alpha * clamp(dash + 0.5 - ph, 0.0, 1.0) * clamp(ph + 0.5, 0.0, 1.0);
+    }
+    return vec4<f32>(in.color.rgb, in.color.a * alpha);
+}
+
+@vertex
+fn vs_tri(@location(0) p: vec4<f32>, @location(1) color: vec4<f32>) -> VOut {
+    var out: VOut;
+    out.pos = px_to_clip(p.xy);
+    out.color = color;
+    return out;
+}

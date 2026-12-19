@@ -22,8 +22,16 @@ import type {
   ChartLook,
   ChartStyle,
   DataCommand,
+  Drawing,
+  DrawingAnchor,
+  DrawingCommand,
+  DrawingDocument,
+  DrawingKind,
+  DrawingLayer,
+  DrawingState,
   FeedSpec,
   FromWorker,
+  MagnetMode,
   IndicatorDef,
   IndicatorSpec,
   RendererInfo,
@@ -40,10 +48,18 @@ export type {
   BarData,
   ChartLook,
   ChartStyle,
+  Drawing,
+  DrawingAnchor,
+  DrawingCommand,
+  DrawingDocument,
+  DrawingKind,
+  DrawingLayer,
+  DrawingState,
   FeedSpec,
   FrameStats,
   IndicatorDef,
   IndicatorSpec,
+  MagnetMode,
   RendererInfo,
   ScaleName,
   ThemeName,
@@ -63,6 +79,10 @@ export interface ChartOptions {
   onIndicatorError?: (id: number, message: string) => void;
   /** A streaming source failed (error) or changed state (info, e.g. reconnecting). */
   onFeedReport?: (r: { error?: string; info?: string }) => void;
+  /** The drawings, selection or drawing tool changed. Save `state.doc` when `revision` changes. */
+  onDrawings?: (state: DrawingState) => void;
+  /** A drawing command was refused. */
+  onDrawingError?: (message: string) => void;
 }
 
 export interface ChartHandle {
@@ -87,6 +107,8 @@ export interface ChartHandle {
   /** Show an indicator under your own `id` (adds it, or replaces what `id` showed). */
   setIndicator(id: number, spec: IndicatorSpec): void;
   removeIndicator(id: number): void;
+  /** Drawing tools: pick a tool, load or edit drawings, undo and redo. */
+  drawing(command: DrawingCommand): void;
   setContinuous(on: boolean): void;
   destroy(): void;
 }
@@ -107,6 +129,8 @@ class InputTracker {
   constructor(
     private readonly el: HTMLElement,
     private readonly publish: (s: InputSnapshot) => void,
+    /** Drawing shortcuts typed on the chart (Escape, Delete, Enter, undo, redo). */
+    private readonly command: (c: DrawingCommand) => void = () => {},
   ) {
     const rect = el.getBoundingClientRect();
     this.snap = { ...this.snap, cssWidth: rect.width || 1, cssHeight: rect.height || 1, dpr: devicePixelRatio || 1 };
@@ -141,6 +165,27 @@ class InputTracker {
       this.dragFrom = null;
     });
     on("keydown", (e) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      const shortcut: DrawingCommand | null =
+        mod && key === "z" && !e.shiftKey
+          ? { op: "undo" }
+          : mod && (key === "y" || (key === "z" && e.shiftKey))
+            ? { op: "redo" }
+            : mod || e.altKey
+              ? null
+              : e.key === "Escape"
+                ? { op: "cancel" }
+                : e.key === "Delete" || e.key === "Backspace"
+                  ? { op: "delete" }
+                  : e.key === "Enter"
+                    ? { op: "finish" }
+                    : null;
+      if (shortcut) {
+        e.preventDefault();
+        this.command(shortcut);
+        return;
+      }
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       const s = this.snap;
       let patch: Partial<InputSnapshot> | null = null;
@@ -286,7 +331,7 @@ function workerHost(
     }
   };
 
-  const tracker = new InputTracker(canvas, publish);
+  const tracker = new InputTracker(canvas, publish, (command) => send({ type: "drawing", command }));
   const initial = tracker.current();
   writer?.write(initial);
 
@@ -305,6 +350,8 @@ function workerHost(
       else if (m.type === "error") reject(new Error(m.message));
       else if (m.type === "stats") opts.onStats?.(m.stats);
       else if (m.type === "cursor") canvas.style.cursor = m.cursor;
+      else if (m.type === "drawings") opts.onDrawings?.(m.state);
+      else if (m.type === "drawingError") opts.onDrawingError?.(m.message);
     };
     worker.onerror = (e) => reject(new Error(e.message || "worker failed to start"));
   });
@@ -326,6 +373,7 @@ function workerHost(
     indicatorCatalog,
     setIndicator: (id, spec) => send({ type: "indicator", id, spec }),
     removeIndicator: (id) => send({ type: "indicator", id, spec: null }),
+    drawing: (command) => send({ type: "drawing", command }),
     setContinuous: (on) => send({ type: "continuous", on }),
     destroy: () => {
       send({ type: "dispose" });
@@ -350,14 +398,27 @@ function mainThreadHost(
   const writer = control ? new ControlBlockWriter(control) : null;
   const reader = control ? new ControlBlockReader(control) : null;
   let latest: InputSnapshot = emptySnapshot();
-  const tracker = new InputTracker(canvas, (s) => {
-    latest = s;
-    writer?.write(s);
-  });
+  let loop: LoopHandle | null = null;
+  const pendingDrawing: DrawingCommand[] = [];
+  const drawing = (command: DrawingCommand) => {
+    if (!loop) {
+      pendingDrawing.push(command);
+      return;
+    }
+    const err = loop.drawing(command);
+    if (err) opts.onDrawingError?.(err);
+  };
+  const tracker = new InputTracker(
+    canvas,
+    (s) => {
+      latest = s;
+      writer?.write(s);
+    },
+    drawing,
+  );
   latest = tracker.current();
   writer?.write(latest);
 
-  let loop: LoopHandle | null = null;
   let continuous = opts.continuous ?? false;
   let pendingData: DataCommand | null = null;
   let pendingFeed: FeedSpec | null = null;
@@ -395,8 +456,10 @@ function mainThreadHost(
       (s) => opts.onStats?.(s),
       (c) => (canvas.style.cursor = c),
       (r) => opts.onFeedReport?.(r),
+      (st) => opts.onDrawings?.(st),
     );
     loop.setContinuous(continuous);
+    for (const c of pendingDrawing.splice(0)) drawing(c);
     if (pendingFeed) loop.feed(pendingFeed);
     pendingFeed = null;
     return engine.info() as RendererInfo;
@@ -434,6 +497,7 @@ function mainThreadHost(
       indicators.delete(id);
       indicator(id, null);
     },
+    drawing,
     setContinuous: (on) => {
       continuous = on;
       loop?.setContinuous(on);

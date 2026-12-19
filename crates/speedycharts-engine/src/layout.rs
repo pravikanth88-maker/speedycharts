@@ -417,7 +417,7 @@ impl Engine {
                         };
                         self.back.push(hline(ly, 0.0, pw, with_alpha(c, 0.35)));
                         self.labels.push(Label {
-                            background: Some(css),
+                            background: Some(css.into()),
                             bold: true,
                             ..label(
                                 pw + 4.0,
@@ -428,6 +428,7 @@ impl Engine {
                             )
                         });
                     }
+                    self.drawings.scale = Some(ps);
                     scales.push(Some(PaneScale::Price(ps)));
                 }
                 PaneKind::Volume => {
@@ -594,6 +595,7 @@ impl Engine {
                 d
             }
         };
+        self.drawings.decimals = price_decimals;
         if in_plot {
             let snap_x = hover.map(|i| self.time.x_of(i as f64)).unwrap_or(mx);
             self.front.push(vline(snap_x, 0.0, ph, t.crosshair));
@@ -611,13 +613,13 @@ impl Engine {
             };
             if let Some(text) = tag {
                 self.labels.push(Label {
-                    background: Some(t.tag_bg),
+                    background: Some(t.tag_bg.into()),
                     ..label(pw + 4.0, my, text, Align::Left, t.tag_text)
                 });
             }
             if let Some(i) = hover {
                 self.labels.push(Label {
-                    background: Some(t.tag_bg),
+                    background: Some(t.tag_bg.into()),
                     ..label(
                         snap_x,
                         ph + AXIS_H * 0.5,

@@ -1,0 +1,14 @@
+[package]
+name = "speedycharts-draw"
+description = "SpeedyCharts drawing tools: model, time axis, geometry, hit-testing, editing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rstar = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

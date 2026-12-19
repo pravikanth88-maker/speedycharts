@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   createChart,
   sharedMemoryAvailable,
   type Backend,
   type ChartHandle,
   type ChartStyle,
+  type DrawingCommand,
+  type DrawingState,
   type FeedSpec,
   type FrameStats,
   type HostKind,
@@ -15,7 +17,8 @@ import {
   type VolumeMode,
 } from "@speedycharts/chart";
 import { DebugOverlay } from "./DebugOverlay";
-import { listLocalData, loadLocalBars, type DataEntry } from "./data";
+import { drawingKey, listLocalData, loadDrawings, loadLocalBars, saveDrawings, type DataEntry } from "./data";
+import { DrawingProperties, DrawingToolbar, LayersPanel } from "./Drawings";
 import { IndicatorChips, IndicatorMenu, parseIndicators, type ActiveIndicator } from "./Indicators";
 
 const DEMO = "__demo__";
@@ -78,6 +81,11 @@ export function App() {
   // What the current chart shows, by id (as JSON), to send only changes.
   const applied = useRef(new Map<number, string>());
 
+  const [drawState, setDrawState] = useState<DrawingState | null>(null);
+  const [layersOpen, setLayersOpen] = useState(false);
+  // A save waiting for the user to pause: where, and what.
+  const pendingSave = useRef<{ key: string; json: string; timer: number } | null>(null);
+
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ChartHandle | null>(null);
 
@@ -111,6 +119,8 @@ export function App() {
       look: { style, scale, volume, theme, lastBarForming: forming },
       onStats: (s) => live && setStats(s),
       onFeedReport: (r) => live && setLoadError(r.error ?? r.info ?? null),
+      onDrawings: (st) => live && setDrawState(st),
+      onDrawingError: (m) => live && setLoadError(`Drawing: ${m}`),
     });
     chartRef.current = chart;
     applied.current = new Map();
@@ -155,6 +165,54 @@ export function App() {
     }
     applied.current = next;
   }, [indicators, chartVersion]);
+
+  // Drawings belong to the instrument, on every timeframe of it.
+  const drawKey = useMemo(() => {
+    const feed = FEEDS[symbol];
+    if (feed) return feed.spec.kind === "binance" ? `binance/${feed.spec.symbol}` : "replay";
+    return drawingKey(
+      entries.find((e) => e.symbol === symbol),
+      `demo/${symbol}`,
+    );
+  }, [symbol, entries]);
+
+  const flushSave = () => {
+    const p = pendingSave.current;
+    if (!p) return;
+    clearTimeout(p.timer);
+    pendingSave.current = null;
+    saveDrawings(p.key, p.json).catch((e: unknown) => setLoadError(`Could not save drawings: ${String(e)}`));
+  };
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !symbol) return;
+    flushSave();
+    let cancelled = false;
+    loadDrawings(drawKey).then(
+      (doc) => !cancelled && chartRef.current === chart && chart.drawing({ op: "load", doc, key: drawKey }),
+      (e: unknown) => !cancelled && setLoadError(`Could not load drawings: ${String(e)}`),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [drawKey, chartVersion]);
+
+  // Save after each change, once the user pauses; the state names its own key.
+  useEffect(() => {
+    const st = drawState;
+    if (!st?.key || st.revision === 0) return;
+    if (pendingSave.current && pendingSave.current.key !== st.key) flushSave();
+    if (pendingSave.current) clearTimeout(pendingSave.current.timer);
+    pendingSave.current = { key: st.key, json: JSON.stringify(st.doc), timer: window.setTimeout(flushSave, 400) };
+  }, [drawState?.key, drawState?.revision]);
+
+  useEffect(() => {
+    window.addEventListener("beforeunload", flushSave);
+    return () => window.removeEventListener("beforeunload", flushSave);
+  }, []);
+
+  const sendDrawing = (c: DrawingCommand) => chartRef.current?.drawing(c);
 
   // Load the selected symbol into the current chart.
   useEffect(() => {
@@ -293,7 +351,10 @@ export function App() {
       </header>
       <IndicatorChips catalog={catalog} items={indicators ?? []} onChange={setIndicators} />
       <main className="stage">
+        <DrawingToolbar state={drawState} send={sendDrawing} layersOpen={layersOpen} onLayers={() => setLayersOpen((o) => !o)} />
         <div className="chart" ref={hostRef} />
+        <DrawingProperties state={drawState} send={sendDrawing} />
+        {layersOpen && <LayersPanel state={drawState} send={sendDrawing} onClose={() => setLayersOpen(false)} />}
         {debug && (
           <DebugOverlay
             host={host}

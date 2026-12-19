@@ -3,7 +3,15 @@
 // timing. The engine does no GPU work when idle.
 import { absNow, type InputSnapshot } from "./control-block";
 import { startFeed, type FeedHandle, type FeedReport } from "./feed";
-import type { ChartLook, DataCommand, FeedSpec, IndicatorDef, IndicatorSpec } from "./protocol";
+import type {
+  ChartLook,
+  DataCommand,
+  DrawingCommand,
+  DrawingState,
+  FeedSpec,
+  IndicatorDef,
+  IndicatorSpec,
+} from "./protocol";
 import { StatsCollector, type FrameStats } from "./stats";
 import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
 
@@ -17,6 +25,8 @@ export interface LoopHandle {
   options(o: ChartLook): void;
   /** Start a streaming source (replacing any other), or stop it with null. */
   feed(spec: FeedSpec | null): void;
+  /** Apply a drawing command. Returns an error message, if any. */
+  drawing(command: DrawingCommand): string | null;
   stop(): void;
 }
 
@@ -86,7 +96,9 @@ export function runLoop(
   report: (s: FrameStats) => void,
   onCursor: (cursor: string) => void = () => {},
   onFeed: FeedReport = () => {},
+  onDrawings: (s: DrawingState) => void = () => {},
 ): LoopHandle {
+  let drawingVersion = -1;
   let feed: FeedHandle | null = null;
   let ticksSeen = 0;
   let ticksAt = performance.now();
@@ -153,6 +165,12 @@ export function runLoop(
       console.warn("SpeedyCharts frame failed:", e);
     }
     const cpu = performance.now() - t0;
+    // Drawing state for the host's UI, only when it changed.
+    const dv = engine.drawingVersion();
+    if (dv !== drawingVersion) {
+      drawingVersion = dv;
+      onDrawings(JSON.parse(engine.drawingState()) as DrawingState);
+    }
 
     let latency: number | null = null;
     if (rendered && pendingEventTime !== null) {
@@ -187,6 +205,14 @@ export function runLoop(
       ticksSeen = 0;
     },
     options: (o) => applyLook(engine, o),
+    drawing: (command) => {
+      try {
+        engine.drawingCommand(JSON.stringify(command));
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    },
     stop: () => {
       feed?.stop();
       feed = null;

@@ -6,11 +6,31 @@
 //!   bars cross into the page without JSON.
 
 use serde::Serialize;
-use speedycharts_store::{BarStore, ParquetBarStore, SeriesKey, default_root};
+use speedycharts_store::{
+    AppStore, BarStore, ParquetBarStore, SeriesKey, SqliteAppStore, default_root,
+};
+use std::sync::Mutex;
 use tauri::Manager;
 use tauri::ipc::Response;
 
 struct Store(ParquetBarStore);
+
+/// Instruments, drawings, layouts and settings (SQLite), next to the bar files.
+struct App(Mutex<SqliteAppStore>);
+
+/// Saved drawings of an instrument (JSON), if any.
+#[tauri::command]
+fn drawings_get(app: tauri::State<'_, App>, key: String) -> Result<Option<String>, String> {
+    let db = app.0.lock().map_err(|e| e.to_string())?;
+    db.get("drawings", &key).map_err(|e| e.to_string())
+}
+
+/// Save an instrument's drawings (JSON).
+#[tauri::command]
+fn drawings_put(app: tauri::State<'_, App>, key: String, json: String) -> Result<(), String> {
+    let db = app.0.lock().map_err(|e| e.to_string())?;
+    db.put("drawings", &key, &json).map_err(|e| e.to_string())
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,8 +92,17 @@ fn encode_bars(b: &speedycharts_store::bars_model::Bars) -> Vec<u8> {
 pub fn run() {
     tauri::Builder::default()
         .manage(Store(ParquetBarStore::new(default_root())))
-        .invoke_handler(tauri::generate_handler![store_list, store_load])
+        .invoke_handler(tauri::generate_handler![
+            store_list,
+            store_load,
+            drawings_get,
+            drawings_put
+        ])
         .setup(|app| {
+            let root = default_root();
+            std::fs::create_dir_all(&root)?;
+            let db = SqliteAppStore::open(&root.join("app.sqlite"))?;
+            app.manage(App(Mutex::new(db)));
             // SPEEDYCHARTS_BENCH=1 opens the frame-pacing bench (the window has no address bar).
             if std::env::var("SPEEDYCHARTS_BENCH").is_ok_and(|v| v == "1")
                 && let Some(window) = app.get_webview_window("main")

@@ -61,6 +61,38 @@ pub struct Rect {
     pub color: [f32; 4],
 }
 
+/// An anti-aliased line segment for drawings, in physical pixels. Ends are round, so
+/// a zero-length segment is a dot.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Segment {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    /// Full stroke width, px.
+    pub width: f32,
+    /// Dash length, px (0 = solid).
+    pub dash: f32,
+    pub _pad: [f32; 2],
+    pub color: [f32; 4],
+}
+
+/// A vertex of a filled triangle for drawings, in physical pixels.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ShapeVertex {
+    pub pos: [f32; 2],
+    pub _pad: [f32; 2],
+    pub color: [f32; 4],
+}
+
+/// Drawings: fills, then segments, clipped to one rectangle (physical px).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Shapes<'a> {
+    pub tris: &'a [ShapeVertex],
+    pub segs: &'a [Segment],
+    pub clip: [u32; 4],
+}
+
 /// Camera and style for the bar pipelines. Coordinates are clip space of the plot viewport.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -186,6 +218,8 @@ pub struct ChartFrame<'a> {
     pub back: &'a [Rect],
     /// Drawn after the bars (crosshair, separators).
     pub front: &'a [Rect],
+    /// Drawings, between the draws and `front`.
+    pub shapes: Shapes<'a>,
 }
 
 #[derive(Debug)]
@@ -221,6 +255,10 @@ pub struct Renderer {
     series_pipeline: wgpu::RenderPipeline,
     histogram_pipeline: wgpu::RenderPipeline,
     rect_pipeline: wgpu::RenderPipeline,
+    seg_pipeline: wgpu::RenderPipeline,
+    tri_pipeline: wgpu::RenderPipeline,
+    shape_buffer: wgpu::Buffer,
+    shape_capacity: u64,
     uniform: wgpu::Buffer,
     /// Uniform slots: slot 0 is the canvas camera, slot i + 1 is draw i.
     uniform_slots: u64,
@@ -419,6 +457,30 @@ impl Renderer {
             &[Some(value_layout(&value_a))],
         );
         let rect_pipeline = make("rects", "vs_rect", "fs_main", &[Some(rect_layout)]);
+        let seg_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        let seg_pipeline = make(
+            "segments",
+            "vs_seg",
+            "fs_seg",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Segment>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &seg_attrs,
+            })],
+        );
+        let tri_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+        let tri_pipeline = make(
+            "triangles",
+            "vs_tri",
+            "fs_main",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<ShapeVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &tri_attrs,
+            })],
+        );
+        let shape_capacity = 64 * 1024u64;
+        let shape_buffer = Self::shape_buffer(&device, shape_capacity);
         let rect_capacity = 256u64;
         let rect_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rects"),
@@ -449,6 +511,10 @@ impl Renderer {
             series_pipeline,
             histogram_pipeline,
             rect_pipeline,
+            seg_pipeline,
+            tri_pipeline,
+            shape_buffer,
+            shape_capacity,
             uniform,
             uniform_slots,
             uniform_stride,
@@ -460,6 +526,15 @@ impl Renderer {
             rect_capacity,
             info,
             lost,
+        })
+    }
+
+    fn shape_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shapes"),
+            size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         })
     }
 
@@ -570,6 +645,27 @@ impl Renderer {
             );
         }
 
+        // Fills first, segments after them in the same buffer.
+        let shapes = &frame.shapes;
+        let tri_bytes = std::mem::size_of_val(shapes.tris) as u64;
+        let seg_bytes = std::mem::size_of_val(shapes.segs) as u64;
+        let seg_offset = tri_bytes.div_ceil(256) * 256;
+        if seg_offset + seg_bytes > self.shape_capacity {
+            self.shape_capacity = (seg_offset + seg_bytes).next_power_of_two();
+            self.shape_buffer = Self::shape_buffer(&self.device, self.shape_capacity);
+        }
+        if tri_bytes > 0 {
+            self.queue
+                .write_buffer(&self.shape_buffer, 0, bytemuck::cast_slice(shapes.tris));
+        }
+        if seg_bytes > 0 {
+            self.queue.write_buffer(
+                &self.shape_buffer,
+                seg_offset,
+                bytemuck::cast_slice(shapes.segs),
+            );
+        }
+
         let target = self.acquire()?;
         let view = target
             .texture
@@ -674,6 +770,26 @@ impl Renderer {
             if viewport.is_some() {
                 pass.set_bind_group(0, &self.bind_group, &[0]);
                 pass.set_viewport(0.0, 0.0, cw as f32, ch as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, cw, ch);
+            }
+
+            let [sx, sy, sw, sh] = shapes.clip;
+            let (sw, sh) = (sw.min(cw.saturating_sub(sx)), sh.min(ch.saturating_sub(sy)));
+            if (tri_bytes > 0 || seg_bytes > 0) && sw > 0 && sh > 0 {
+                pass.set_scissor_rect(sx, sy, sw, sh);
+                if tri_bytes > 0 {
+                    pass.set_pipeline(&self.tri_pipeline);
+                    pass.set_vertex_buffer(0, self.shape_buffer.slice(..tri_bytes));
+                    pass.draw(0..shapes.tris.len() as u32, 0..1);
+                }
+                if seg_bytes > 0 {
+                    pass.set_pipeline(&self.seg_pipeline);
+                    pass.set_vertex_buffer(
+                        0,
+                        self.shape_buffer.slice(seg_offset..seg_offset + seg_bytes),
+                    );
+                    pass.draw(0..6, 0..shapes.segs.len() as u32);
+                }
                 pass.set_scissor_rect(0, 0, cw, ch);
             }
 

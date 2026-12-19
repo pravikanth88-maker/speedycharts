@@ -16,6 +16,7 @@ speedycharts-ta = { path = "crates/speedycharts-ta" }
 speedycharts-render = { path = "crates/speedycharts-render" }
 speedycharts-engine = { path = "crates/speedycharts-engine" }
 speedycharts-feed = { path = "crates/speedycharts-feed" }
+speedycharts-draw = { path = "crates/speedycharts-draw" }
 speedycharts-store = { path = "crates/speedycharts-store" }
 wgpu = { version = "31", features = ["webgl"] }
 bytemuck = { version = "1", features = ["derive"] }

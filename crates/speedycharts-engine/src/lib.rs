@@ -20,16 +20,18 @@
 //! says whether the data is live, delayed, a replay, stale or disconnected.
 
 mod data;
+mod drawings;
 mod layout;
 mod studies;
 mod theme;
 
 use data::{Chunk, LOD_MIN_GROUPS, Series, free_levels};
+use drawings::{ChartView, DrawState};
 use speedycharts_feed::{BarBuilder, FeedStatus};
 pub use speedycharts_feed::{DataState, FeedKind, Interval, Session, Tick};
 pub use speedycharts_model::ScaleMode;
 use speedycharts_model::{Bars, TimeScale, scale};
-use speedycharts_render::{BarStyle, ChartFrame, ChunkKind, Draw, Rect};
+use speedycharts_render::{BarStyle, ChartFrame, ChunkKind, Draw, Rect, Shapes};
 pub use speedycharts_render::{RenderError, Renderer, RendererInfo};
 use std::borrow::Cow;
 use studies::Study;
@@ -115,7 +117,7 @@ pub struct Label {
     pub align: Align,
     pub color: Cow<'static, str>,
     /// Background box colour, if any.
-    pub background: Option<&'static str>,
+    pub background: Option<Cow<'static, str>>,
     pub bold: bool,
 }
 
@@ -200,6 +202,8 @@ enum Press {
     Axis(usize),
     /// The separator below a pane.
     Separator(usize),
+    /// On a drawing, or placing one: the drawing editor has the pointer.
+    Drawing,
 }
 
 /// Momentum after a drag is released.
@@ -262,6 +266,7 @@ pub struct Engine {
     feed: Option<Feed>,
     /// Time of the frame being drawn (host clock, ms).
     now_ms: f64,
+    drawings: DrawState,
 }
 
 /// A live or replayed stream feeding the chart.
@@ -326,6 +331,7 @@ impl Engine {
             forming: false,
             feed: None,
             now_ms: 0.0,
+            drawings: DrawState::default(),
         }
     }
 
@@ -378,6 +384,8 @@ impl Engine {
     }
 
     pub fn set_scale_mode(&mut self, m: ScaleMode) {
+        // Hit-testing works in scale units (log prices on a log scale).
+        self.drawings.editor.invalidate();
         self.scale_mode = m;
         self.dirty = true;
     }
@@ -572,7 +580,111 @@ impl Engine {
         if following && self.has_view {
             self.time.right += n as f64 - old_n as f64;
         }
+        self.drawings
+            .sync_axis(&self.source.bars.time, self.info.utc_offset_secs);
         self.dirty = true;
+    }
+
+    /// Apply a drawing command (JSON, see `drawings::Command`).
+    pub fn drawing_command(&mut self, json: &str) -> Result<(), String> {
+        let c: drawings::Command = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        if matches!(c, drawings::Command::Finish) {
+            self.with_editor(|e, v| e.finish(v));
+        } else {
+            self.drawings.command(c)?;
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Changes whenever the drawing state the host shows changes.
+    pub fn drawing_version(&mut self) -> u64 {
+        self.drawings.version()
+    }
+
+    /// Drawings, selection, tool and history flags as JSON, for the host's UI and
+    /// for saving.
+    pub fn drawing_state(&self) -> String {
+        self.drawings.state_json()
+    }
+
+    /// The main price pane: top and height (CSS px).
+    fn main_pane(&self) -> Option<(f64, f64)> {
+        let i = self.panes.iter().position(|p| p.kind == PaneKind::Price)?;
+        let (top, h) = self.pane_rects()[i];
+        (h > 0.0).then_some((top, h))
+    }
+
+    /// Run `f` with the drawing editor and the main pane's view, if there is one.
+    fn with_editor<R>(
+        &mut self,
+        f: impl FnOnce(&mut speedycharts_draw::Editor, &ChartView<'_>) -> R,
+    ) -> Option<R> {
+        let (top, h) = self.main_pane()?;
+        let price = self.drawings.scale?;
+        if self.source.bars.is_empty() {
+            return None;
+        }
+        let (pw, _) = self.plot_size();
+        let drawn = self.derived.as_ref().unwrap_or(&self.source);
+        let view = ChartView {
+            times: &self.source.bars.time,
+            bars: &drawn.bars,
+            axis: &self.drawings.axis,
+            time: self.time,
+            price,
+            top,
+            w: pw,
+            h,
+            decimals: self.drawings.decimals,
+        };
+        Some(f(&mut self.drawings.editor, &view))
+    }
+
+    fn build_drawings(&mut self) {
+        let dpr = self.input.dpr() as f64;
+        let bg = self.theme.bg.map(|c| c as f32);
+        let main = self.main_pane().filter(|_| !self.source.bars.is_empty());
+        let (pw, _) = self.plot_size();
+        // The view borrows the axis while the drawing state is built: lend it out.
+        let axis = std::mem::take(&mut self.drawings.axis);
+        let drawn = self.derived.as_ref().unwrap_or(&self.source);
+        let view = match (main, self.drawings.scale) {
+            (Some((top, h)), Some(price)) => Some(ChartView {
+                times: &self.source.bars.time,
+                bars: &drawn.bars,
+                axis: &axis,
+                time: self.time,
+                price,
+                top,
+                w: pw,
+                h,
+                decimals: self.drawings.decimals,
+            }),
+            _ => None,
+        };
+        let labels = &mut self.labels;
+        self.drawings.build(
+            view.as_ref(),
+            dpr,
+            bg,
+            |x, y, text, align, color, background| {
+                labels.push(Label {
+                    x: x as f32,
+                    y: y as f32,
+                    text,
+                    align: match align {
+                        speedycharts_draw::Align::Left => Align::Left,
+                        speedycharts_draw::Align::Center => Align::Center,
+                        speedycharts_draw::Align::Right => Align::Right,
+                    },
+                    color: Cow::Owned(color),
+                    background: background.map(Cow::Owned),
+                    bold: false,
+                })
+            },
+        );
+        self.drawings.axis = axis;
     }
 
     /// Start a live or replayed stream. With an `interval`, trades sent with
@@ -734,6 +846,8 @@ impl Engine {
             self.compute_study(i);
         }
         self.info = info;
+        self.drawings
+            .sync_axis(&self.source.bars.time, self.info.utc_offset_secs);
         self.dirty = true;
         if !reset_view {
             return;
@@ -877,10 +991,63 @@ impl Engine {
             };
             self.kinetic.active = false;
         }
+
+        // Drawings: the editor sees presses, moves and releases on the main pane.
+        let main = self.main_pane();
+        let local = |y: f64| main.map_or(y, |(top, _)| y - top);
+        let in_main =
+            |x: f64, y: f64| main.is_some_and(|(top, h)| x < pw && y >= top && y < top + h);
+        let rev = self.drawings.editor.revision;
+        let count = self.drawings.editor.doc.drawings.len();
+        if inp.presses != prev.presses && self.press == Press::Plot {
+            let (sx, sy) = (inp.press_x as f64, inp.press_y as f64);
+            if in_main(sx, sy)
+                && self.with_editor(|e, v| e.pointer_down(v, Some(v), [sx, local(sy)]))
+                    == Some(true)
+            {
+                self.press = Press::Drawing;
+            } else if self.drawings.editor.busy() {
+                // A press off the main pane ends a drawing being placed.
+                self.drawings.editor.cancel();
+            }
+        }
+        let moved = inp.pointer_x != prev.pointer_x || inp.pointer_y != prev.pointer_y;
+        let panning = pressed
+            && matches!(
+                self.press,
+                Press::Plot | Press::Axis(_) | Press::Separator(_)
+            );
+        if moved && !panning {
+            if in_main(px, py) || self.press == Press::Drawing || self.drawings.editor.busy() {
+                self.with_editor(|e, v| e.pointer_move(v, Some(v), [px, local(py)]));
+            } else {
+                self.drawings.editor.hover = None;
+            }
+        }
+        // The press stays Drawing until the pan step below has seen it, so a quick
+        // drag (pressed and released within one frame) never pans the chart.
+        if self.press == Press::Drawing && !pressed {
+            self.with_editor(|e, v| e.pointer_up(v, Some(v), [px, local(py)]));
+        }
+        // A text drawing just placed: ask the host for its text.
+        let e = &self.drawings.editor;
+        if e.revision != rev
+            && e.doc.drawings.len() > count
+            && e.selected
+                .and_then(|id| e.doc.drawing(id))
+                .is_some_and(|d| d.kind.has_text())
+        {
+            self.drawings.text_request += 1;
+        }
+        let editor_cursor = self.drawings.editor.cursor();
+
         self.cursor = match self.press {
             Press::Axis(_) if pressed => "ns-resize",
             Press::Separator(_) if pressed => "row-resize",
             Press::Plot if pressed => "grabbing",
+            _ if editor_cursor.is_some() && (in_main(px, py) || self.press == Press::Drawing) => {
+                editor_cursor.unwrap_or("default")
+            }
             _ if !inside => "default",
             _ if self.separator_at(px, py).is_some() => "row-resize",
             _ if on_axis => "ns-resize",
@@ -922,6 +1089,11 @@ impl Engine {
         let dx = inp.drag_total_x - prev.drag_total_x;
         let dy = inp.drag_total_y - prev.drag_total_y;
         let plot_drag = matches!(self.press, Press::Plot | Press::None);
+        let (dx, dy) = if self.press == Press::Drawing {
+            (0.0, 0.0)
+        } else {
+            (dx, dy)
+        };
         match self.press {
             Press::Axis(p) => {
                 if dy != 0.0
@@ -936,6 +1108,7 @@ impl Engine {
                     self.drag_separator(i, dy);
                 }
             }
+            Press::Drawing => {}
             Press::Plot | Press::None => {
                 if dx != 0.0 {
                     self.time.pan(dx);
@@ -966,11 +1139,28 @@ impl Engine {
                 self.kinetic.active = false;
             }
         }
-        if !pressed && !was_pressed && dx == 0.0 && dy == 0.0 {
+        if (!pressed && !was_pressed && dx == 0.0 && dy == 0.0)
+            || (self.press == Press::Drawing && !pressed)
+        {
             self.press = Press::None;
         }
 
-        if inp.double_clicks != prev.double_clicks {
+        let mut double = inp.double_clicks != prev.double_clicks;
+        if double && in_main(px, py) {
+            // Finishes a path, or opens a text drawing's text; either way the view stays.
+            if self.drawings.editor.busy() {
+                self.with_editor(|e, v| e.finish(v));
+                double = false;
+            } else if let Some(hit) = self.with_editor(|e, v| e.hit(v, [px, local(py)])).flatten() {
+                let e = &mut self.drawings.editor;
+                e.selected = Some(hit.id);
+                if e.doc.drawing(hit.id).is_some_and(|d| d.kind.has_text()) {
+                    self.drawings.text_request += 1;
+                }
+                double = false;
+            }
+        }
+        if double {
             if on_axis {
                 let p = self.pane_at(py);
                 self.panes[p].zoom = 1.0;
@@ -1014,12 +1204,18 @@ impl Engine {
         let (w, h) = self.input.physical_size();
         self.renderer.resize(w, h);
         let canvas = self.layout();
+        self.build_drawings();
         let frame = ChartFrame {
             clear: self.theme.bg,
             canvas,
             draws: &self.draws,
             back: &self.back,
             front: &self.front,
+            shapes: Shapes {
+                tris: &self.drawings.tris,
+                segs: &self.drawings.segs,
+                clip: self.drawings.clip,
+            },
         };
         self.renderer.render(&frame)?;
         self.dirty = false;

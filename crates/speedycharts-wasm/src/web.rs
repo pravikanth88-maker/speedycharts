@@ -459,10 +459,36 @@ impl ChartEngine {
                 Align::After => "after",
             }));
             out.push(&JsValue::from_str(&l.color));
-            out.push(&l.background.map(JsValue::from_str).unwrap_or(JsValue::NULL));
+            out.push(
+                &l.background
+                    .as_deref()
+                    .map(JsValue::from_str)
+                    .unwrap_or(JsValue::NULL),
+            );
             out.push(&JsValue::from_bool(l.bold));
         }
         out
+    }
+
+    /// A drawing command as JSON, e.g. `{"op":"tool","tool":"trendline"}` (see
+    /// `DrawingCommand` in the TypeScript package).
+    #[wasm_bindgen(js_name = drawingCommand)]
+    pub fn drawing_command(&mut self, json: &str) -> Result<(), JsValue> {
+        self.engine
+            .drawing_command(json)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Changes whenever the drawing state changes (poll it each frame).
+    #[wasm_bindgen(js_name = drawingVersion)]
+    pub fn drawing_version(&mut self) -> f64 {
+        self.engine.drawing_version() as f64
+    }
+
+    /// Drawings, selection, tool and history as JSON (see `DrawingState`).
+    #[wasm_bindgen(js_name = drawingState)]
+    pub fn drawing_state(&self) -> String {
+        self.engine.drawing_state()
     }
 
     #[wasm_bindgen(js_name = setContinuous)]

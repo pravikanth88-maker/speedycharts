@@ -13,5 +13,8 @@ speedycharts-model.workspace = true
 speedycharts-render.workspace = true
 speedycharts-ta.workspace = true
 speedycharts-feed.workspace = true
+speedycharts-draw.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 bytemuck.workspace = true
 log.workspace = true

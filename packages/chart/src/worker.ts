@@ -2,7 +2,16 @@
 // WorkerHost: the engine and its frame loop live here, away from the page's main thread.
 import { ControlBlockReader, type InputSnapshot } from "./control-block";
 import { applyIndicator, catalogOf, runLoop, type InputSource, type LoopHandle } from "./loop";
-import type { ChartLook, DataCommand, FeedSpec, FromWorker, IndicatorSpec, RendererInfo, ToWorker } from "./protocol";
+import type {
+  ChartLook,
+  DataCommand,
+  DrawingCommand,
+  FeedSpec,
+  FromWorker,
+  IndicatorSpec,
+  RendererInfo,
+  ToWorker,
+} from "./protocol";
 import init, { createEngineOffscreen, type ChartEngine } from "./wasm/speedycharts_wasm.js";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -17,6 +26,13 @@ let pendingFeed: FeedSpec | null = null;
 let look: ChartLook = {};
 let engineRef: ChartEngine | null = null;
 const indicators = new Map<number, IndicatorSpec>();
+// Drawing commands sent before the engine was ready, in order.
+const pendingDrawing: DrawingCommand[] = [];
+
+function drawing(command: DrawingCommand) {
+  const err = loop?.drawing(command);
+  if (err) post({ type: "drawingError", message: err });
+}
 
 function indicator(id: number, spec: IndicatorSpec | null) {
   if (!engineRef) return;
@@ -43,6 +59,7 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
           (stats) => post({ type: "stats", stats }),
           (cursor) => post({ type: "cursor", cursor }),
           (r) => post({ type: "feedReport", ...r }),
+          (state) => post({ type: "drawings", state }),
         );
         loop.setContinuous(continuous);
         loop.options(look);
@@ -52,6 +69,7 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
         if (pendingFeed) loop.feed(pendingFeed);
         pendingFeed = null;
         for (const [id, spec] of indicators) indicator(id, spec);
+        for (const c of pendingDrawing.splice(0)) drawing(c);
         post({ type: "ready", info: engine.info() as RendererInfo, catalog: catalogOf(engine) });
       } catch (e) {
         post({ type: "error", message: String(e) });
@@ -85,6 +103,10 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
       if (msg.spec) indicators.set(msg.id, msg.spec);
       else indicators.delete(msg.id);
       indicator(msg.id, msg.spec);
+      break;
+    case "drawing":
+      if (loop) drawing(msg.command);
+      else pendingDrawing.push(msg.command);
       break;
     case "dispose":
       loop?.stop();

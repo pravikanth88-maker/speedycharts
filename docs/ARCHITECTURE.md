@@ -106,10 +106,11 @@ speedycharts/
     speedycharts-ta/       technical indicators: batch + incremental, same code             (no GPU, no I/O)
     speedycharts-options/  option pricing (Black-76, BSM), implied vol, Greeks, strategy plans  (no GPU, no I/O)
     speedycharts-render/   wgpu pipelines, WGSL shaders, text layer, frame graph
+    speedycharts-draw/     drawing tools: anchors, time axis, tool geometry, R-tree hit-test, editor  (no GPU, no I/O)
     speedycharts-engine/   panes, layouts, input, camera, crosshair, drawings, hit-test, replay, sync
     speedycharts-wasm/     wasm-bindgen API for the worker; message protocol
     speedycharts-feed/     source adapter trait, normaliser, bar aggregation, subscriptions (native)
-    speedycharts-store/    DuckDB bar store (Parquet files), SQLite app store (native)
+    speedycharts-store/    Parquet bar store, SQLite app store, CSV/Parquet import (native)
     speedycharts-adapters/ one module per source: csv, parquet, binance, kite, nse-bhavcopy, mcx-bhavcopy, …
   apps/
     desktop/            Tauri 2 app (Rust side wires feed + store; web side is packages/app)
@@ -296,10 +297,10 @@ Analysts treat their drawings as **work products**, not decoration: an Elliott w
 
 Drawings are stored as anchors of **(UTC timestamp, price, price basis)**. The bar index is computed at render time for whatever timeframe is on screen.
 
-- **Any timeframe.** A count drawn on daily shows correctly on weekly or 15-minute. A timestamp inside a higher-timeframe bar snaps to the bar containing it.
-- **Into the future.** Projections, target boxes and time cycles extend beyond the last bar. The time axis projects future bars from the exchange calendar (sessions, weekends, holidays), so a target drawn "3 weeks out" stays at the same date as new bars arrive.
+- **Any timeframe.** A count drawn on daily shows correctly on weekly or 15-minute. Between two bars the index is interpolated linearly, so a timestamp inside a higher-timeframe bar lands inside the bar containing it (a Wednesday sits 2/7 into its weekly bar), and the mapping round-trips exactly.
+- **Into the future.** Projections, target boxes and time cycles extend beyond the last bar. The time axis projects future bars from the exchange calendar, so a target drawn "3 weeks out" stays at the same date as new bars arrive. Built in M5 by inferring the calendar from the bars themselves (bar spacing, trading weekdays, intraday hours), which works for any source; exchange holiday lists can refine it later.
 - **Data backfills and gaps** never move drawings, because nothing is tied to a bar's position.
-- **Price basis.** Each drawing records whether its prices are raw or corporate-action adjusted (and as of which adjustment). When a split or bonus happens, a 2019 wave count is rescaled with the chart instead of floating off it. On continuous futures, drawings record the roll-adjustment method and shift with the series when a roll changes back-adjusted prices.
+- **Price basis** (with the adjusted series, M5 P1; drawings store raw prices until then). Each drawing records whether its prices are raw or corporate-action adjusted (and as of which adjustment). When a split or bonus happens, a 2019 wave count is rescaled with the chart instead of floating off it. On continuous futures, drawings record the roll-adjustment method and shift with the series when a roll changes back-adjusted prices.
 
 ### 9.2 Analysis = layers + drawings + notes, versioned
 
