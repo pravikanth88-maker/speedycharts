@@ -31,6 +31,19 @@ export interface PanelEvents {
   onView: (left: number, right: number) => void;
   /** Show or hide the data-health overlay (app-wide look). */
   onToggleDataHealth: () => void;
+  /** The bars now shown (null while loading, or for feeds and demos). */
+  onData?: (d: ShownData | null) => void;
+}
+
+/** What a panel shows, for tools that address it by time (the MCP bridge). */
+export interface ShownData {
+  symbol: string;
+  timeframe: string;
+  utcOffsetSecs: number;
+  bars: number;
+  first: number;
+  last: number;
+  intraday: boolean;
 }
 
 interface Props {
@@ -217,6 +230,7 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     const chart = chartRef.current;
     if (!chart || !symbol) return;
     ev.current.onMessage(null);
+    ev.current.onData?.(null);
     const feed = FEEDS[symbol];
     if (feed) {
       chart.setFeed(feed.spec.kind === "binance" && timeframe ? { ...feed.spec, interval: timeframe } : feed.spec);
@@ -236,7 +250,23 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     loadLocalBars(entry).then(
       (data) => {
         if (cancelled || chartRef.current !== chart) return;
-        chart.setBars(plan.resample ? resampleBars(data, plan.resample, entry.store?.exchange ?? "") : data);
+        const shown = plan.resample ? resampleBars(data, plan.resample, entry.store?.exchange ?? "") : data;
+        // Read before setBars: it hands the arrays to the worker.
+        const t = shown.time;
+        const n = t.length;
+        const info: ShownData | null = n
+          ? {
+              symbol,
+              timeframe: timeframe || entry.store?.timeframe || "",
+              utcOffsetSecs: shown.utcOffsetSecs ?? 0,
+              bars: n,
+              first: t[0]!,
+              last: t[n - 1]!,
+              intraday: n > 1 && t[n - 1]! - t[n - 2]! < 86_400,
+            }
+          : null;
+        chart.setBars(shown);
+        ev.current.onData?.(info);
       },
       (e: unknown) => !cancelled && ev.current.onMessage(String(e)),
     );

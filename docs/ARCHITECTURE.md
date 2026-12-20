@@ -574,7 +574,7 @@ Baselines: the same scenarios run with lightweight-charts (Canvas 2D) and ChartG
 - **Native host mode:** `speedycharts-render` drawing into a native window via wgpu.
 - **Plugin indicators:** WASM components (wasmtime/jco) with the same `Indicator` interface, sandboxed.
 - **Python bindings** for `speedycharts-ta` via PyO3.
-- **MCP server** (`apps/mcp`): lets an AI assistant drive the chart app through the Model Context Protocol. Tools such as `open_chart(symbol, interval)`, `add_indicator`, `draw_level` / `draw_trendline`, `set_visible_range`, `get_visible_bars` (downsampled summary), `snapshot` (PNG), `list_drawings`. Local stdio transport only, view-only (SpeedyCharts has no trading). Useful for "show me RELIANCE daily with 50/200 EMA and mark last year's high", and for automated visual testing of the engine.
+- **MCP server** (built: `crates/speedycharts-mcp`, see [MCP.md](MCP.md)): lets an AI assistant work with the charts through the Model Context Protocol over stdio. Offline tools read the store with `speedycharts-store`, compute indicators with `speedycharts-ta` and render PNG snapshots on the CPU (`tiny-skia` and a built-in bitmap font, so no GPU or window is needed). Live tools (`open_chart`, `add_indicator`, `draw_level`, `draw_trendline`, `draw`, `list_drawings`, `clear_drawings`, `set_visible_range`) reach an open app through a bridge on 127.0.0.1. The app opts in and long-polls the bridge, and the bridge refuses other web origins. Drawings arrive as the editor's `paste` command, so each is one undo step. View-only: SpeedyCharts has no trading.
 
 ## 15. Testing strategy
 

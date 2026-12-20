@@ -44,6 +44,7 @@ These are goals, not measurements. Benchmarks will be published in `bench/RESULT
 - [Architecture](docs/ARCHITECTURE.md): how it works and why.
 - [Roadmap](docs/ROADMAP.md): milestones with acceptance criteria.
 - [Research](docs/RESEARCH.md): user problems, similar projects, and what we learned from them.
+- [AI assistants (MCP)](docs/MCP.md): let Claude or another MCP client read your data, render charts and drive the app.
 - [Contributing](CONTRIBUTING.md)
 
 ## Run it locally
@@ -97,6 +98,18 @@ cargo run -p speedycharts-store --release -- list --store data/store
 CSV files may use any common delimiter and column names (`date`/`time`/`timestamp`, `open`, `high`, `low`, `close`, `volume`), with ISO, `DD-MM-YYYY` or epoch times. Times without a zone are taken as exchange time at `--utc-offset`. The timeframe is detected from the bar spacing. `info <source> <instrument> <timeframe>` lists missing bars (exchange holidays show up as gaps).
 
 Release builds keep the store in the user's data folder, so give release builds of the tool `--store data/store` to share the development store.
+
+### AI assistants (MCP)
+
+`speedycharts-mcp` lets an AI assistant work with your charts through the Model Context Protocol. It can list your stored series, read bars, compute indicators and render chart snapshots, with no app running. With the app linked (`?mcp=1`, or **AI assistant bridge (MCP)** in the command palette), it can also open charts, add indicators and draw levels and trendlines in your window. It is view-only. See [docs/MCP.md](docs/MCP.md) for how to set it up.
+
+```powershell
+cargo build -p speedycharts-mcp --release
+```
+
+```powershell
+claude mcp add speedycharts -- C:\path\to\speedycharts\target\release\speedycharts-mcp.exe --store C:\path\to\speedycharts\data\store
+```
 
 ### Frame-pacing bench
 

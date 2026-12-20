@@ -16,7 +16,8 @@ import {
   type ThemeName,
   type VolumeMode,
 } from "@speedycharts/chart";
-import { ChartPanel, type PanelEvents } from "./ChartPanel";
+import { ChartPanel, type PanelEvents, type ShownData } from "./ChartPanel";
+import { bridgePort, fmtBridgeTime, parseBridgeTime, rememberBridge, startBridge, type BridgeHandler, type BridgeStatus } from "./mcpBridge";
 import { DataSources, type OnImported } from "./DataSources";
 import { DebugOverlay } from "./DebugOverlay";
 import { OptionsModal } from "./OptionsModal";
@@ -100,6 +101,11 @@ export function App() {
   const [palette, setPalette] = useState<{ kind: "symbol" | "command"; query: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const handles = useRef(new Map<string, ChartHandle>());
+  // Per panel, for the MCP bridge: the bars shown and the visible time range.
+  const shown = useRef(new Map<string, ShownData | null>());
+  const views = useRef(new Map<string, [number, number]>());
+  const [mcpPort, setMcpPort] = useState<number | null>(bridgePort);
+  const [mcpStatus, setMcpStatus] = useState<BridgeStatus>("off");
 
   useMainThreadJank(jank, 200);
 
@@ -219,7 +225,9 @@ export function App() {
         if (!linkRef.current.crosshair) return;
         for (const [other, h] of handles.current) if (other !== id) h.setLinkedTime(t);
       },
+      onData: (d) => shown.current.set(id, d),
       onView: (l, r) => {
+        views.current.set(id, [l, r]);
         if (!linkRef.current.time) return;
         for (const [other, h] of handles.current) if (other !== id) h.setViewTimes(l, r);
       },
@@ -342,12 +350,155 @@ export function App() {
       group: "Drawings",
       run: () => sendDrawing({ op: "tool", tool: t.id }),
     })),
+    {
+      id: "mcp",
+      label: mcpPort ? "AI assistant bridge (MCP): turn off" : "AI assistant bridge (MCP): turn on",
+      detail: mcpPort ? mcpStatus : "lets the speedycharts-mcp server drive this window",
+      group: "Tools",
+      run: () => {
+        rememberBridge(!mcpPort);
+        setMcpPort(mcpPort ? null : bridgePort() ?? 8779);
+      },
+    },
     { id: "undo", label: "Undo drawing", detail: "Ctrl+Z", group: "Drawings", run: () => sendDrawing({ op: "undo" }) },
     { id: "redo", label: "Redo drawing", detail: "Ctrl+Y", group: "Drawings", run: () => sendDrawing({ op: "redo" }) },
     ...exports.filter((e) => !e.disabled).map((e) => ({ id: `export-${e.label}`, label: `Export: ${e.label}`, group: "Export", run: e.run })),
   ];
 
   // Ctrl+K: commands. Typing a letter or digit outside a text field: symbol search.
+  // ---- MCP bridge: commands from an AI assistant, run on the active chart (view-only) ----
+  const latest = useRef({ active, entries, catalog, drawState: drawStates[active.id] ?? null, stats, setSymbol, setTimeframe, setIndicators });
+  latest.current = { active, entries, catalog, drawState: drawStates[active.id] ?? null, stats, setSymbol, setTimeframe, setIndicators };
+  const mcpRun = useRef<BridgeHandler>(async () => null);
+  mcpRun.current = async (cmd, args) => {
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async <T,>(f: () => T | null | undefined | false, ms: number): Promise<T | null> => {
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+        const v = f();
+        if (v) return v;
+      }
+      return null;
+    };
+    const L = () => latest.current;
+    const id = L().active.id;
+    const data = () => shown.current.get(L().active.id) ?? null;
+    const fmt = (t: number) => fmtBridgeTime(t, data()?.utcOffsetSecs ?? 0, data()?.intraday ?? false);
+    const state = () => {
+      const { active: a, entries: es, drawState, stats: st } = L();
+      const d = data();
+      const v = views.current.get(a.id);
+      return {
+        symbol: a.symbol,
+        timeframe: d?.timeframe || a.timeframe || nativeTimeframe(es, a.symbol) || "",
+        timeframes: timeframeChoices(es, a.symbol),
+        indicators: a.indicators.map((i) => ({ id: i.spec.kind, params: i.spec.params })),
+        drawings: drawState?.doc.drawings.length ?? 0,
+        last: st?.last ?? null,
+        bars: d ? { count: d.bars, first: fmt(d.first), last: fmt(d.last) } : null,
+        view: v ? { from: fmt(v[0]), to: fmt(v[1]) } : null,
+        charts: panels.length,
+        symbols: es.map((e) => e.symbol).slice(0, 300),
+      };
+    };
+    const str = (k: string) => (typeof args[k] === "string" && (args[k] as string).trim()) || null;
+    switch (cmd) {
+      case "state":
+        return state();
+      case "open": {
+        const want = (str("symbol") ?? "").toUpperCase();
+        const es = L().entries;
+        const e = es.find((x) => x.symbol.toUpperCase() === want) ?? es.find((x) => x.store?.instrument.toUpperCase() === want);
+        if (!e) {
+          const near = es.filter((x) => x.symbol.toUpperCase().includes(want)).slice(0, 8).map((x) => x.symbol);
+          throw new Error(`the app has no symbol '${want}'${near.length ? `; similar: ${near.join(", ")}` : ""}`);
+        }
+        const tfArg = str("timeframe");
+        const tf = tfArg ? normTf(tfArg) : null;
+        if (tf && !timeframeChoices(es, e.symbol).includes(tf)) throw new Error(`${e.symbol} can be shown at ${timeframeChoices(es, e.symbol).join(", ")}, not ${tf}`);
+        shown.current.set(id, null);
+        L().setSymbol(e.symbol);
+        if (tf) L().setTimeframe(tf === nativeTimeframe(es, e.symbol) ? "" : tf);
+        const ok = await waitFor(() => data()?.symbol === e.symbol, 10_000);
+        return { message: ok ? `Opened ${e.symbol}.` : `Opening ${e.symbol} (still loading).`, state: state() };
+      }
+      case "add_indicator": {
+        const def = L().catalog.find((d) => d.id === str("id"));
+        if (!def) throw new Error(`unknown indicator '${str("id")}'`);
+        const params = Array.isArray(args.params) ? (args.params as unknown[]).filter((v): v is number => typeof v === "number") : [];
+        const before = L().active.indicators;
+        L().setIndicators([...before, newIndicator(def, before, params.length ? params : undefined)]);
+        await waitFor(() => L().active.indicators.length > before.length, 2000);
+        return { message: `Added ${def.name}${params.length ? ` (${params.join(", ")})` : ""}.`, state: state() };
+      }
+      case "remove_indicators": {
+        const which = str("id");
+        const before = L().active.indicators;
+        const keep = which ? before.filter((i) => i.spec.kind !== which) : [];
+        if (keep.length === before.length) throw new Error(which ? `no ${which} on the active chart` : "the active chart has no indicators");
+        L().setIndicators(keep);
+        await waitFor(() => L().active.indicators.length === keep.length, 2000);
+        return { message: `Removed ${before.length - keep.length} indicator(s).`, state: state() };
+      }
+      case "draw": {
+        const d = data();
+        if (!d) throw new Error("the active chart has no stored bars loaded (live feeds and demos cannot be drawn on from here)");
+        const pts = (Array.isArray(args.points) ? args.points : []) as Array<{ time?: unknown; price?: unknown }>;
+        const kind = str("kind") ?? "";
+        const drawing = {
+          id: 0,
+          kind,
+          points: pts.map((p) => ({ time: parseBridgeTime(p.time, d.utcOffsetSecs) ?? d.last, price: Number(p.price) })),
+          color: str("color") ?? (kind === "horizontal_line" ? "#f7a600" : "#2962ff"),
+          width: 1.5,
+          dashed: false,
+          text: str("text") ?? "",
+          layer: 0,
+        };
+        const n0 = L().drawState?.doc.drawings.length ?? 0;
+        handles.current.get(id)?.drawing({ op: "paste", drawing: JSON.stringify(drawing) });
+        const ok = await waitFor(() => (L().drawState?.doc.drawings.length ?? 0) > n0, 4000);
+        // Pasting selects the drawing; leave the chart unobstructed (no properties popup).
+        handles.current.get(id)?.drawing({ op: "select", id: null });
+        return { message: ok ? `Drew ${kind.replaceAll("_", " ")}.` : "Sent; the chart shows it when it next draws.", state: state() };
+      }
+      case "list_drawings": {
+        const doc = L().drawState?.doc;
+        return {
+          symbol: L().active.symbol,
+          drawings: (doc?.drawings ?? []).map((x) => ({
+            id: x.id,
+            kind: x.kind,
+            points: x.points.map((p) => ({ time: fmt(p.time), price: p.price })),
+            text: x.text,
+            color: x.color,
+            layer: doc?.layers.find((l) => l.id === x.layer)?.name ?? x.layer,
+          })),
+        };
+      }
+      case "clear_drawings": {
+        const n = L().drawState?.doc.drawings.length ?? 0;
+        handles.current.get(id)?.drawing({ op: "clear" });
+        await waitFor(() => (L().drawState?.doc.drawings.length ?? 0) === 0, 3000);
+        return { message: `Cleared ${n} drawing(s); Ctrl+Z in the app brings them back.`, state: state() };
+      }
+      case "set_range": {
+        const off = data()?.utcOffsetSecs ?? 0;
+        const from = parseBridgeTime(args.from, off);
+        const to = parseBridgeTime(args.to, off, true);
+        if (from === null || to === null || to <= from) throw new Error("from and to must be times with from before to");
+        handles.current.get(id)?.setViewTimes(from, to);
+        await sleep(200);
+        return { message: `Showing ${fmt(from)} to ${fmt(to)}.`, state: state() };
+      }
+      default:
+        throw new Error(`unknown command '${cmd}' (update the app)`);
+    }
+  };
+  useEffect(() => {
+    if (!mcpPort) return;
+    return startBridge(mcpPort, (c, a) => mcpRun.current(c, a), setMcpStatus);
+  }, [mcpPort]);
+
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyRef.current = (e: KeyboardEvent) => {
     if (palette) return;
@@ -440,6 +591,14 @@ export function App() {
         {count > 1 && <LinkMenu link={link} onChange={setLink} />}
         <LayoutsMenu current={workspace} onLoad={applyWorkspace} onMessage={setNotice} />
         <ExportMenu actions={exports} />
+        {mcpPort && (
+          <span
+            className={`mcp-badge ${mcpStatus}`}
+            title={mcpStatus === "connected" ? "An AI assistant can drive this window through speedycharts-mcp (view-only)" : `Waiting for speedycharts-mcp on 127.0.0.1:${mcpPort}`}
+          >
+            AI {mcpStatus === "connected" ? "linked" : "waiting"}
+          </span>
+        )}
         <button className={watchOpen ? "on" : ""} title="Watchlist (Alt+W)" onClick={() => setWatchOpen((o) => !o)}>
           Watchlist
         </button>

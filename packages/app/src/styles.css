@@ -326,3 +326,17 @@ button.on { border-color: #2962ff; color: #5b8cff; }
 :root[data-theme="light"] .draw-drag b { color: #1f232b; }
 .brand { display: inline-flex; align-items: center; gap: 6px; letter-spacing: -0.01em; }
 .brand img { border-radius: 5px; display: block; }
+
+/* MCP bridge status (AI assistant linked or waiting). */
+.mcp-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  border: 1px solid #323744;
+  color: #8a91a0;
+  white-space: nowrap;
+}
+.mcp-badge.connected {
+  color: #26a69a;
+  border-color: #26a69a;
+}

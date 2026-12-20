@@ -267,7 +267,7 @@ Design: [ARCHITECTURE.md sections 18.3–18.4](ARCHITECTURE.md#183-order-flow-wh
 - Alerts (price and indicator) evaluated in the feed hub (drawing alerts arrive in M8).
 - Plugin indicators as sandboxed WASM components.
 - Python bindings for `speedycharts-ta` (PyO3).
-- MCP server so AI assistants can open charts, add indicators, draw levels and take snapshots (view-only).
+- ~~MCP server so AI assistants can open charts, add indicators, draw levels and take snapshots (view-only).~~ Done 2026-12-20: `crates/speedycharts-mcp` ([MCP.md](MCP.md)). It has offline tools (series, bars, indicators, PNG snapshots) and live tools over a localhost bridge the app opts into (open chart, indicators, drawings, visible range). Next: a snapshot of the live window from the GPU renderer, and multi-chart targeting.
 - More adapters: Upstox, Dhan, Angel One, Alpaca, Polygon, Interactive Brokers.
 - Native host mode (wgpu window, no WebView) for a maximum-performance viewer.
 - Multi-monitor workspaces: tear-off chart windows with linked symbol, crosshair and time.

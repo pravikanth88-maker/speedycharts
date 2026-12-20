@@ -1,0 +1,87 @@
+# SpeedyCharts for AI assistants (MCP)
+
+`speedycharts-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server. It lets an AI assistant such as Claude Desktop, Claude Code or any other MCP client work with your charts:
+
+- **Offline tools** read the local store directly. They need no app running and no GPU: list series, read bars, compute indicators, and render chart snapshots as PNG images.
+- **Live tools** drive an open SpeedyCharts window: open a chart, add indicators, draw levels, trendlines and other shapes, list or clear drawings, and set the visible range.
+
+It is view-only. SpeedyCharts has no trading, and nothing here can place or change an order anywhere.
+
+## Build
+
+```powershell
+cargo build -p speedycharts-mcp --release
+```
+
+The binary is `target/release/speedycharts-mcp` (`.exe` on Windows). It talks over stdin/stdout, so the assistant starts it for you. You don't run it yourself.
+
+### Which store it reads
+
+| Build | Store |
+|---|---|
+| Any, with `--store DIR` | `DIR` |
+| Any, with `SPEEDYCHARTS_STORE` set | that folder |
+| Release | the desktop app's store in your user data folder |
+| Debug | `data/store/` in the repository |
+
+To give a release build the development store, pass `--store <repo>/data/store`.
+
+## Connect an assistant
+
+**Claude Code** (replace the paths with yours):
+
+```powershell
+claude mcp add speedycharts -- C:\path\to\speedycharts\target\release\speedycharts-mcp.exe --store C:\path\to\speedycharts\data\store
+```
+
+**Claude Desktop**: add this to `claude_desktop_config.json` (Settings → Developer → Edit config), then restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "speedycharts": {
+      "command": "C:\\path\\to\\speedycharts\\target\\release\\speedycharts-mcp.exe",
+      "args": ["--store", "C:\\path\\to\\speedycharts\\data\\store"]
+    }
+  }
+}
+```
+
+Other clients: run the binary as a stdio server. It speaks the MCP protocol versions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05.
+
+## Link the open app (live tools)
+
+The live tools need the app to opt in:
+
+- **Web app:** open it with `?mcp=1`, for example http://localhost:5173/?mcp=1.
+- **Either app:** in the command palette (Ctrl+K), choose **AI assistant bridge (MCP): turn on**. The app remembers this setting.
+
+A badge in the toolbar shows **AI waiting** until the server is running and **AI linked** once it is. The assistant's `app_status` tool says whether a window is linked.
+
+How it works: the server listens on `127.0.0.1:8779`. The app long-polls it for a command, runs the command on the active chart, and posts the result back. Commands only flow from the server to the app. The server binds to localhost only and refuses requests from any web origin other than the app's (the dev server, `vite preview` and the desktop webview), so a web page cannot pose as the app. The desktop app's content security policy allows only that one local address. To use another port, start the server with `--bridge-port N` and open the web app with `?mcp=N`; the desktop app is fixed to 8779. `--no-bridge` turns the live tools off.
+
+## Tools
+
+| Tool | Needs the app | What it does |
+|---|---|---|
+| `list_series` | no | Every stored series: symbol, source, exchange, timeframe, bars, date range |
+| `get_bars` | no | OHLCV bars and a summary (last close, change, range high and low, average volume) |
+| `list_indicators` | no | Built-in indicators with their parameters and outputs |
+| `indicator` | no | An indicator's latest values, computed by the same Rust code the chart uses |
+| `snapshot` | no | A candlestick chart as a PNG image, with volume, indicators (overlays and panes) and price levels |
+| `list_drawing_tools` | no | Drawing tools `draw` accepts, and how many points each needs |
+| `app_status` | yes | Whether a window is linked; its symbol, timeframe, indicators, drawings and visible range |
+| `open_chart` | yes | Show a symbol, optionally at a timeframe |
+| `add_indicator`, `remove_indicators` | yes | Change the active chart's indicators |
+| `draw_level`, `draw_trendline`, `draw` | yes | Place drawings; `draw` takes any fixed-point tool (rectangle, Fibonacci retracement, channel, text, arrows, positions and more) |
+| `list_drawings`, `clear_drawings` | yes | Read or remove the active chart's drawings; Ctrl+Z in the app undoes a clear |
+| `set_visible_range` | yes | Scroll and zoom to a date range |
+
+**Times** are `YYYY-MM-DD` or `"YYYY-MM-DD HH:MM"` in the exchange's time, or Unix seconds. **Timeframes** are `1m`, `5m`, `15m`, `1h`, `1d`, `1w` and `1M`. A longer timeframe is built from shorter stored bars when needed (for example, 1-hour bars from 1-minute bars in NSE session hours).
+
+## Things to ask
+
+- "What's in my SpeedyCharts store?"
+- "Show me RELIANCE daily for the last 6 months with EMA 20, SMA 50 and RSI, and mark 1,300."
+- "Compute the 14-day ATR for NIFTY BANK and tell me how it compares with a month ago."
+- "Open NIFTY 50 at 15 minutes in my app, add VWAP, and draw yesterday's high and low."
