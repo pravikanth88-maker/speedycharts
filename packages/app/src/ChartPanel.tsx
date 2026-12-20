@@ -57,6 +57,8 @@ export function drawKeyOf(symbol: string, entries: DataEntry[]): string {
   );
 }
 
+const DRAWING_CLIP_KEY = "speedycharts.clipboard.drawing";
+
 export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend, continuous, indicators, active, onActivate, events }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ChartHandle | null>(null);
@@ -257,6 +259,53 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     setCtxMenu(null);
   };
 
+  const hasCopiedDrawing = (() => {
+    try {
+      return Boolean(localStorage.getItem(DRAWING_CLIP_KEY));
+    } catch {
+      return false;
+    }
+  })();
+
+  const copyDrawing = () => {
+    if (!sel) return;
+    try {
+      localStorage.setItem(DRAWING_CLIP_KEY, JSON.stringify(sel));
+      void navigator.clipboard?.writeText(JSON.stringify(sel, null, 2));
+      ev.current.onMessage(`Copied ${sel.kind}`);
+    } catch {
+      ev.current.onMessage("Could not copy drawing");
+    }
+    setCtxMenu(null);
+  };
+
+  const pasteDrawing = () => {
+    const chart = chartRef.current;
+    if (!chart || !ds) {
+      setCtxMenu(null);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(DRAWING_CLIP_KEY);
+      if (!raw) {
+        setCtxMenu(null);
+        return;
+      }
+      const clip = JSON.parse(raw) as (typeof ds.doc.drawings)[number];
+      const nextId = ds.doc.drawings.reduce((m, d) => Math.max(m, d.id), 0) + 1;
+      const pts = clip.points.map((pt) => ({ ...pt, price: pt.price * 1.002 }));
+      const pasted = { ...clip, id: nextId, points: pts };
+      const nextDoc = { ...ds.doc, drawings: [...ds.doc.drawings, pasted] };
+      const key = loadedKey.current ?? drawKey;
+      chart.drawing({ op: "load", doc: JSON.stringify(nextDoc), key });
+      chart.drawing({ op: "select", id: nextId });
+      ev.current.onMessage(`Pasted ${clip.kind}`);
+    } catch {
+      ev.current.onMessage("Could not paste drawing");
+    }
+    setCtxMenu(null);
+  };
+
   return (
     <div
       className={active ? "panel active" : "panel"}
@@ -279,6 +328,7 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
           {sel && (
             <>
               <div className="ctx-title">Selected drawing</div>
+              <button onClick={copyDrawing}>Copy drawing</button>
               <button onClick={() => runDrawing({ op: "style", dashed: !sel.dashed })}>
                 {sel.dashed ? "Solid line" : "Dashed line"}
               </button>
@@ -309,6 +359,9 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
             </>
           )}
           <button onClick={() => runDrawing({ op: "tool", tool: "cursor" })}>Cursor mode</button>
+          <button disabled={!hasCopiedDrawing} onClick={pasteDrawing}>
+            Paste drawing
+          </button>
           <button disabled={!ds?.canUndo} onClick={() => runDrawing({ op: "undo" })}>
             Undo
           </button>

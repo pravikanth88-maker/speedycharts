@@ -1,0 +1,12 @@
+[package]
+name = "speedycharts-options"
+description = "Option pricing (Black-76, Black-Scholes-Merton), IV solver, analytic Greeks and multi-leg strategy valuation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
