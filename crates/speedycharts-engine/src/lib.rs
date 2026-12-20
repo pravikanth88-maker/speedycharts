@@ -386,6 +386,11 @@ impl Engine {
         self.source.bars.len()
     }
 
+    /// Close of the last bar (the latest price on a live feed).
+    pub fn last_close(&self) -> Option<f64> {
+        self.source.bars.close.last().copied()
+    }
+
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
         self.dirty = true;

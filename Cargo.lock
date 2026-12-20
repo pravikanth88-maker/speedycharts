@@ -4211,7 +4211,9 @@ version = "0.0.1"
 name = "speedycharts-options"
 version = "0.0.1"
 dependencies = [
+ "libm",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

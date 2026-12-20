@@ -128,6 +128,11 @@ pub enum Command {
         doc: Option<String>,
         key: Option<String>,
     },
+    /// Add a drawing (JSON of one, from the clipboard) as one undoable step
+    /// and select it. Its id and layer are replaced.
+    Paste {
+        drawing: String,
+    },
     Undo,
     Redo,
     /// Delete the selected drawing.
@@ -329,6 +334,11 @@ impl DrawState {
                 e.load(doc);
                 self.key = key;
                 self.loads += 1;
+            }
+            Command::Paste { drawing } => {
+                let d: Drawing =
+                    serde_json::from_str(&drawing).map_err(|err| format!("bad drawing: {err}"))?;
+                e.paste(d);
             }
             Command::Undo => e.undo(),
             Command::Redo => e.redo(),
@@ -638,12 +648,45 @@ mod tests {
         assert_eq!(state["magnet"], "strong");
         assert_eq!(state["canUndo"], true);
         assert_eq!(state["doc"]["layers"][1]["locked"], true);
+        // Paste: a new id on the active layer, undoable on its own.
+        let undo_before = ds.editor.can_undo();
+        let clip = serde_json::to_string(ds.editor.doc.drawing(4).unwrap()).unwrap();
+        run(
+            &mut ds,
+            &serde_json::json!({"op":"paste","drawing":clip}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(ds.editor.doc.drawings.len(), 2);
+        assert!(ds.editor.selected.is_some_and(|id| id != 4));
+        run(&mut ds, r#"{"op":"undo"}"#).unwrap();
+        assert_eq!(ds.editor.doc.drawings.len(), 1);
+        assert_eq!(ds.editor.can_undo(), undo_before);
+        assert!(run(&mut ds, r#"{"op":"paste","drawing":"{"}"#).is_err());
         run(&mut ds, r#"{"op":"undo"}"#).unwrap();
         run(&mut ds, r#"{"op":"removeLayer","id":1}"#).unwrap();
         assert_eq!(ds.editor.doc.layers.len(), 1);
         run(&mut ds, r#"{"op":"load","doc":null}"#).unwrap();
         assert!(ds.editor.doc.drawings.is_empty());
         assert!(!ds.editor.can_undo());
+    }
+
+    #[test]
+    fn pastes_the_json_the_app_copies() {
+        // As the app's clipboard holds it: no params, fractional times.
+        let clip = r##"{"id":1,"kind":"supply_zone","points":[{"time":1766420010.687023,"price":1593.6},{"time":1767823735.8778625,"price":1534.9}],"color":"#2962ff","width":1.5,"dashed":false,"text":"","layer":0}"##;
+        let mut ds = DrawState::default();
+        let c: Command = serde_json::from_str(&serde_json::json!({"op":"load","doc":format!(r##"{{"layers":[{{"id":0,"name":"Drawings","color":"#2962ff"}}],"drawings":[{clip}]}}"##),"key":"k"}).to_string()).unwrap();
+        ds.command(c).unwrap();
+        let v0 = ds.version();
+        let c: Command =
+            serde_json::from_str(&serde_json::json!({"op":"paste","drawing":clip}).to_string())
+                .unwrap();
+        ds.command(c).unwrap();
+        assert_eq!(ds.editor.doc.drawings.len(), 2);
+        assert!(ds.version() > v0);
+        let state: serde_json::Value = serde_json::from_str(&ds.state_json()).unwrap();
+        assert_eq!(state["doc"]["drawings"].as_array().unwrap().len(), 2);
+        assert_eq!(state["selected"]["id"], 2);
     }
 
     #[test]

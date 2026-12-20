@@ -214,6 +214,7 @@ export function App() {
       onStats: (s) => id === activeRef.current && setStats(s),
       onMessage: (msg) => setMessages((m) => (m[id] === msg ? m : { ...m, [id]: msg })),
       onDrawings: (st) => setDrawStates((m) => ({ ...m, [id]: st })),
+      onToggleDataHealth: () => setDataHealth((h) => !h),
       onHover: (t) => {
         if (!linkRef.current.crosshair) return;
         for (const [other, h] of handles.current) if (other !== id) h.setLinkedTime(t);
@@ -527,7 +528,7 @@ export function App() {
           ))}
         </div>
         {dataOpen && <DataSources onClose={() => setDataOpen(false)} onImported={onImported} />}
-        {optionsOpen && <OptionsModal onClose={() => setOptionsOpen(false)} />}
+        {optionsOpen && <OptionsModal onClose={() => setOptionsOpen(false)} symbol={active.symbol} price={stats?.last} />}
         {watchOpen && <WatchlistPanel entries={entries} current={active.symbol} onPick={setSymbol} onClose={() => setWatchOpen(false)} />}
         {palette?.kind === "symbol" && (
           <Palette

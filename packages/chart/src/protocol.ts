@@ -342,6 +342,8 @@ export type DrawingCommand =
    * `key` says where you save them; `DrawingState.key` echoes it.
    */
   | { op: "load"; doc: string | null; key?: string }
+  /** Add a drawing (JSON of one) as one undoable step, with a new id, on the active layer. */
+  | { op: "paste"; drawing: string }
   | { op: "undo" }
   | { op: "redo" }
   | { op: "delete" }

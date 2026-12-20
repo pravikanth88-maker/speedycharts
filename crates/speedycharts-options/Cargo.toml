@@ -10,3 +10,8 @@ publish = false
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+# Exact erf/erfc (pure Rust, same results native and in WASM).
+libm = "0.2"
+
+[dev-dependencies]
+serde_json = "1"

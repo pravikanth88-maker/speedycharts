@@ -4,6 +4,7 @@ import {
   useEffect,
   useImperativeHandle,
   useRef,
+  useState,
   type CSSProperties,
 } from "react";
 import {
@@ -75,26 +76,35 @@ export const SpeedyChart = forwardRef<ChartHandle | null, SpeedyChartProps>(
   ) {
     const containerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<ChartHandle | null>(null);
+    // The chart is created in an effect, after the ref is first attached: keep
+    // it in state so the forwarded ref is set again once it exists.
+    const [chart, setChart] = useState<ChartHandle | null>(null);
     const cbRef = useRef({ onReady, onError, onStats, onHover, onView, onDrawings });
     cbRef.current = { onReady, onError, onStats, onHover, onView, onDrawings };
+    // Latest data and look, for a chart rebuilt when host or backend change.
+    const latest = useRef({ bars, look, continuous });
+    latest.current = { bars, look, continuous };
 
-    useImperativeHandle(ref, () => chartRef.current as ChartHandle, []);
+    useImperativeHandle(ref, () => chart as ChartHandle, [chart]);
 
     useEffect(() => {
       const el = containerRef.current;
       if (!el) return;
       let alive = true;
+      const { bars: b, look: l, continuous: cont } = latest.current;
       const chart = createChart(el, {
         host,
         backend,
-        continuous,
-        look,
+        continuous: cont,
+        look: l,
         onStats: (s) => alive && cbRef.current.onStats?.(s),
         onHover: (t) => alive && cbRef.current.onHover?.(t),
         onView: (l, r) => alive && cbRef.current.onView?.(l, r),
         onDrawings: (d) => alive && cbRef.current.onDrawings?.(d),
       });
       chartRef.current = chart;
+      if (b) chart.setBars(b);
+      setChart(chart);
       chart.ready.then(
         (info) => alive && cbRef.current.onReady?.(info),
         (err: unknown) => alive && cbRef.current.onError?.(String(err)),
@@ -103,6 +113,7 @@ export const SpeedyChart = forwardRef<ChartHandle | null, SpeedyChartProps>(
         alive = false;
         chart.destroy();
         chartRef.current = null;
+        setChart(null);
       };
       // Live updates (bars, look, continuous) are pushed below without rebuilding.
     }, [host, backend]);

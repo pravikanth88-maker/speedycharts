@@ -15,6 +15,7 @@ import {
 } from "@speedycharts/chart";
 import { drawingKey, loadDrawings, loadLocalBars, onDrawingsSaved, planTimeframe, saveDrawings, type DataEntry } from "./data";
 import { resampleBars } from "./timeframe";
+import { askNotifyPermission, loadAlerts, makeAlert, notify, saveAlerts, triggered, type PriceAlert } from "./alerts";
 import { FEEDS, DEMO, DEMO_1M, DEMO_INTRADAY } from "./sources";
 import type { ActiveIndicator } from "./Indicators";
 
@@ -28,6 +29,8 @@ export interface PanelEvents {
   onDrawings: (st: DrawingState) => void;
   onHover: (time: number | null) => void;
   onView: (left: number, right: number) => void;
+  /** Show or hide the data-health overlay (app-wide look). */
+  onToggleDataHealth: () => void;
 }
 
 interface Props {
@@ -74,6 +77,13 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
   const drawKey = useMemo(() => drawKeyOf(symbol, entries), [symbol, entries]);
   const lastDrawState = useRef<DrawingState | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  // Price alerts of this instrument, and the chart's last price they are checked against.
+  const [alerts, setAlerts] = useState<PriceAlert[]>(() => loadAlerts(drawKey));
+  const alertsRef = useRef(alerts);
+  alertsRef.current = alerts;
+  const lastPrice = useRef<number | null>(null);
+  const drawKeyRef = useRef(drawKey);
+  drawKeyRef.current = drawKey;
   // Bumped when the chart is rebuilt, so effects that feed it run again.
   const [chartVersion, setChartVersion] = useStateCounter();
 
@@ -87,7 +97,11 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
       backend,
       continuous,
       look: lookRef.current,
-      onStats: (s) => live && ev.current.onStats(s),
+      onStats: (s) => {
+        if (!live) return;
+        ev.current.onStats(s);
+        if (s.last !== undefined) checkAlerts(s.last);
+      },
       onFeedReport: (r) => live && ev.current.onMessage(r.error ?? r.info ?? null),
       onDrawings: (st) => {
         if (!live) return;
@@ -259,6 +273,45 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     setCtxMenu(null);
   };
 
+  // Alerts follow the instrument shown.
+  useEffect(() => {
+    setAlerts(loadAlerts(drawKey));
+    lastPrice.current = null;
+  }, [drawKey]);
+
+  function updateAlerts(next: PriceAlert[]) {
+    alertsRef.current = next;
+    setAlerts(next);
+    saveAlerts(drawKeyRef.current, next);
+  }
+
+  function checkAlerts(last: number) {
+    lastPrice.current = last;
+    const hits = triggered(alertsRef.current, last);
+    if (!hits.length) return;
+    const now = Date.now();
+    const ids = new Set(hits.map((a) => a.id));
+    updateAlerts(alertsRef.current.map((a) => (ids.has(a.id) ? { ...a, fired: now } : a)));
+    for (const a of hits) {
+      const text = `${symbol}: price ${a.above ? "rose to" : "fell to"} ${a.price.toFixed(2)} (${a.from}), last ${last.toFixed(2)}`;
+      ev.current.onMessage(`Alert: ${text}`);
+      notify("SpeedyCharts alert", text);
+    }
+  }
+
+  const addAlert = () => {
+    const anchor = sel?.points[0];
+    const last = lastPrice.current;
+    if (anchor && last !== null) {
+      askNotifyPermission();
+      updateAlerts([...alertsRef.current, makeAlert(anchor.price, last, sel.kind)]);
+      ev.current.onMessage(`Alert set: ${anchor.price >= last ? "rises to" : "falls to"} ${anchor.price.toFixed(2)} (last ${last.toFixed(2)})`);
+    } else if (anchor) {
+      ev.current.onMessage("No price yet to set an alert against");
+    }
+    setCtxMenu(null);
+  };
+
   const hasCopiedDrawing = (() => {
     try {
       return Boolean(localStorage.getItem(DRAWING_CLIP_KEY));
@@ -292,13 +345,10 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
         return;
       }
       const clip = JSON.parse(raw) as (typeof ds.doc.drawings)[number];
-      const nextId = ds.doc.drawings.reduce((m, d) => Math.max(m, d.id), 0) + 1;
+      // Nudged up 0.2% so the copy is visible beside the original. One undo step
+      // on the active layer: the engine gives it a new id and selects it.
       const pts = clip.points.map((pt) => ({ ...pt, price: pt.price * 1.002 }));
-      const pasted = { ...clip, id: nextId, points: pts };
-      const nextDoc = { ...ds.doc, drawings: [...ds.doc.drawings, pasted] };
-      const key = loadedKey.current ?? drawKey;
-      chart.drawing({ op: "load", doc: JSON.stringify(nextDoc), key });
-      chart.drawing({ op: "select", id: nextId });
+      chart.drawing({ op: "paste", drawing: JSON.stringify({ ...clip, points: pts }) });
       ev.current.onMessage(`Pasted ${clip.kind}`);
     } catch {
       ev.current.onMessage("Could not paste drawing");
@@ -315,7 +365,10 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
         e.preventDefault();
         onActivate();
         const rect = e.currentTarget.getBoundingClientRect();
-        setCtxMenu({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+        // Keep the menu inside the panel (about 230 x 420 px at most).
+        const x = Math.min(e.clientX - rect.left, rect.width - 236);
+        const y = Math.min(e.clientY - rect.top, rect.height - 430);
+        setCtxMenu({ x: Math.max(4, x), y: Math.max(4, y) });
       }}
     >
       <div className="panel-chart" ref={hostRef} />
@@ -340,29 +393,18 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
             <>
               <div className="ctx-title">Selected drawing</div>
               <button onClick={copyDrawing}>Copy drawing</button>
-              <button onClick={() => runDrawing({ op: "style", dashed: !sel.dashed })}>
-                {sel.dashed ? "Solid line" : "Dashed line"}
-              </button>
+              {(() => {
+                // The effective style, as the properties bar shows it.
+                const line = sel.params?.line && sel.params.line !== "solid" ? sel.params.line : sel.dashed ? "dashed" : "solid";
+                const next = line === "solid" ? "dashed" : "solid";
+                return (
+                  <button onClick={() => runDrawing({ op: "style", dashed: false, params: { ...sel.params, line: next } })}>
+                    {next === "solid" ? "Solid line" : "Dashed line"}
+                  </button>
+                );
+              })()}
               <button onClick={() => copyJson(sel, "drawing")}>Copy drawing JSON</button>
-              <button
-                onClick={() => {
-                  const anchor = sel.points[0];
-                  if (anchor) {
-                    const key = `speedycharts.alerts.${drawKey}`;
-                    try {
-                      const prev = JSON.parse(localStorage.getItem(key) ?? "[]") as unknown[];
-                      prev.push({ id: sel.id, kind: sel.kind, price: anchor.price, time: anchor.time, created: Date.now() });
-                      localStorage.setItem(key, JSON.stringify(prev));
-                      ev.current.onMessage(`Alert saved at ${anchor.price.toFixed(2)}`);
-                    } catch {
-                      ev.current.onMessage("Could not save alert");
-                    }
-                  }
-                  setCtxMenu(null);
-                }}
-              >
-                Add alert at anchor price
-              </button>
+              <button onClick={addAlert}>Add alert at anchor price</button>
               <button className="danger" onClick={() => runDrawing({ op: "delete" })}>
                 Delete drawing
               </button>
@@ -379,6 +421,17 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
           <button disabled={!ds?.canRedo} onClick={() => runDrawing({ op: "redo" })}>
             Redo
           </button>
+          {alerts.length > 0 && (
+            <button
+              onClick={() => {
+                updateAlerts([]);
+                ev.current.onMessage("Alerts cleared");
+                setCtxMenu(null);
+              }}
+            >
+              Clear alerts ({alerts.filter((a) => !a.fired).length} armed, {alerts.filter((a) => a.fired).length} fired)
+            </button>
+          )}
           <div className="ctx-sep" />
           <button onClick={() => copyJson(ds?.doc ?? { version: 1, layers: [], drawings: [] }, "drawings")}>
             Copy all drawings JSON
@@ -387,7 +440,7 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
           <button onClick={() => runDrawing({ op: "tool", tool: "trendline" })}>Add trendline</button>
           <button
             onClick={() => {
-              chartRef.current?.setLook({ ...lookRef.current, dataHealth: !lookRef.current.dataHealth });
+              ev.current.onToggleDataHealth();
               setCtxMenu(null);
             }}
           >

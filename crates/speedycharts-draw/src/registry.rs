@@ -236,8 +236,8 @@ pub const TOOLS: &[ToolInfo] = &[
     hint(t(Kind::ShortCall, "short_call", "Short call", C::Options, P::Points, 1, TEXT), "Bearish short call marker at the strike price"),
     hint(t(Kind::Straddle, "straddle", "Straddle overlay", C::Options, P::Points, 1, TEXT), "ATM straddle marker with stylized payoff curve"),
     hint(t(Kind::Strangle, "strangle", "Strangle overlay", C::Options, P::Points, 2, FILL | TEXT), "Two strikes: shaded profit corridor between legs"),
-    hint(t(Kind::IronCondor, "iron_condor", "Iron condor overlay", C::Options, P::Points, 2, FILL | TEXT), "Short inner corridor with symmetric protective wings"),
-    hint(t(Kind::VerticalSpread, "vertical_spread", "Vertical spread", C::Options, P::Points, 2, FILL | TEXT), "Two strikes defining capped risk/reward corridor"),
+    hint(t(Kind::IronCondor, "iron_condor", "Iron condor overlay", C::Options, P::Points, 3, FILL | TEXT), "Click the two short strikes, then one long strike: its distance sets both wings"),
+    hint(t(Kind::VerticalSpread, "vertical_spread", "Vertical spread", C::Options, P::Points, 2, FILL | TEXT), "Click the bought strike, then the sold strike (above: bull, below: bear)"),
     // Brushes, arrows & shapes.
     hint(t(Kind::Brush, "brush", "Brush", C::Shapes, P::Freehand, 0, LINE | CAPS), "Press and drag to draw"),
     hint(t(Kind::Highlighter, "highlighter", "Highlighter", C::Shapes, P::Freehand, 0, LINE), "Press and drag to highlight"),

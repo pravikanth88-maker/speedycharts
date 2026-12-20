@@ -227,6 +227,8 @@ export function runLoop(
       ticksSeen = ticks;
       ticksAt = t;
       s.bars = engine.barCount();
+      const last = engine.lastClose();
+      if (Number.isFinite(last)) s.last = last;
       report(s);
     }
     id = raf(tick);

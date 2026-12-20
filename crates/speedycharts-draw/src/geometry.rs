@@ -1217,7 +1217,7 @@ pub fn prims(d: &Drawing, v: &dyn View, out: &mut Vec<Prim>) {
                 x += cw;
             }
         }
-        // Drawn by `channels` (returned above).
+        // Drawn by `channels`, `fibgann`, `patterns` (returned above).
         Kind::RegressionTrend
         | Kind::FlatChannel
         | Kind::DisjointChannel
@@ -1254,7 +1254,22 @@ pub fn prims(d: &Drawing, v: &dyn View, out: &mut Vec<Prim>) {
         | Kind::ElliottTripleCombo
         | Kind::CyclicLines
         | Kind::TimeCycles
-        | Kind::SineLine => {}
+        | Kind::SineLine
+        // Drawn by `extras` (returned above).
+        | Kind::Sector
+        | Kind::BarsPattern
+        | Kind::GhostFeed
+        | Kind::SupplyZone
+        | Kind::DemandZone
+        | Kind::IdeaBookmark
+        | Kind::LongCall
+        | Kind::ShortPut
+        | Kind::LongPut
+        | Kind::ShortCall
+        | Kind::Straddle
+        | Kind::Strangle
+        | Kind::IronCondor
+        | Kind::VerticalSpread => {}
         Kind::PriceRange | Kind::DateRange | Kind::DatePriceRange => {
             let (a, b) = (p[0], p[1]);
             c.fill(out, rect(a, b), 0.15);
@@ -1295,8 +1310,6 @@ pub fn prims(d: &Drawing, v: &dyn View, out: &mut Vec<Prim>) {
             let below = [(a[0] + b[0]) / 2.0, a[1].max(b[1]) + 14.0];
             c.label(out, below, text, Align::Center, Some(Ink::Drawing));
         }
-        // Handled above by channels/fibgann/patterns/extras.
-        _ => {}
     }
 }
 

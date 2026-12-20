@@ -234,6 +234,23 @@ impl Editor {
         });
     }
 
+    /// Add a copy of `d` (from the clipboard) as one undoable step, on the
+    /// active layer with a fresh id, and select it. Returns the new id.
+    pub fn paste(&mut self, mut d: Drawing) -> u32 {
+        let id = self
+            .doc
+            .drawings
+            .iter()
+            .map(|d| d.id + 1)
+            .max()
+            .unwrap_or(1);
+        d.id = id;
+        d.layer = self.layer;
+        self.edit(|doc| doc.drawings.push(d));
+        self.selected = Some(id);
+        id
+    }
+
     pub fn delete_selected(&mut self) {
         if let Some(id) = self.selected.take() {
             self.edit(|doc| doc.drawings.retain(|d| d.id != id));
@@ -902,6 +919,39 @@ mod tests {
         e.remove_layer(id);
         assert_eq!(e.doc.drawings.len(), 1);
         assert_eq!(e.layer, first);
+    }
+
+    #[test]
+    fn paste_is_one_undo_step_and_keeps_history() {
+        let mut e = Editor::new(Document::default());
+        e.set_tool(Tool::Draw(Kind::Trendline));
+        click(&mut e, [100.0, 100.0]);
+        click(&mut e, [300.0, 100.0]);
+        let mut copy = e.doc.drawings[0].clone();
+        copy.layer = 99; // a layer this document does not have
+        let id = e.paste(copy);
+        assert_eq!(e.doc.drawings.len(), 2);
+        assert_ne!(id, e.doc.drawings[0].id);
+        assert_eq!(e.doc.drawings[1].layer, e.layer);
+        assert_eq!(e.selected, Some(id));
+        e.undo();
+        assert_eq!(e.doc.drawings.len(), 1);
+        // The trendline's own creation is still undoable.
+        assert!(e.can_undo());
+    }
+
+    #[test]
+    fn extended_overlays_select_far_from_their_anchors() {
+        // Zones and option corridors run to the right edge: a click there,
+        // hundreds of px past the anchors, selects them.
+        for kind in [Kind::SupplyZone, Kind::Strangle, Kind::VerticalSpread] {
+            let mut e = Editor::new(Document::default());
+            e.set_tool(Tool::Draw(kind));
+            click(&mut e, [50.0, 100.0]);
+            click(&mut e, [80.0, 140.0]);
+            e.selected = None;
+            assert!(e.hit(&Flat, [700.0, 120.0]).is_some(), "{kind:?}");
+        }
     }
 
     #[test]

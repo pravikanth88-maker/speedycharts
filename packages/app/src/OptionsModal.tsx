@@ -1,76 +1,9 @@
-// M10: Interactive Options Strategy Payoff & Greeks calculator (Black-76).
-import { useMemo, useState } from "react";
+// M10: options strategy payoff, Greeks and price × days grid. All numbers come
+// from `speedycharts-options` (Rust, through WASM): this file only lays them out.
+import { useEffect, useMemo, useState, type ChangeEvent } from "react";
+import { loadOptions, type OptionsAnalysis, type OptionsApi, type OptionStrategy } from "@speedycharts/chart";
 
-type OptKind = "call" | "put";
-interface Leg {
-  kind: OptKind;
-  strike: number;
-  qty: number;
-  entryPrice: number;
-  iv: number;
-}
-interface Greeks {
-  price: number;
-  delta: number;
-  gamma: number;
-  vega: number;
-  theta: number;
-  rho: number;
-}
-
-const SQRT2 = Math.SQRT2;
-const SQRT2PI = Math.sqrt(2 * Math.PI);
-
-function erf(x: number): number {
-  const s = x < 0 ? -1 : 1;
-  const z = Math.abs(x);
-  const t = 1 / (1 + 0.3275911 * z);
-  const y = 1 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t) * Math.exp(-z * z);
-  return s * y;
-}
-const normCdf = (x: number) => 0.5 * (1 + erf(x / SQRT2));
-const normPdf = (x: number) => Math.exp(-0.5 * x * x) / SQRT2PI;
-const intrinsic = (k: OptKind, f: number, s: number) => (k === "call" ? Math.max(f - s, 0) : Math.max(s - f, 0));
-
-function black76(kind: OptKind, f: number, k: number, t: number, r: number, sig: number): Greeks {
-  if (t <= 0 || sig <= 0 || f <= 0 || k <= 0) {
-    const df = Math.exp(-r * Math.max(t, 0));
-    return {
-      price: df * intrinsic(kind, f, k),
-      delta: kind === "call" ? (f > k ? df : 0) : f < k ? -df : 0,
-      gamma: 0,
-      vega: 0,
-      theta: 0,
-      rho: 0,
-    };
-  }
-  const sqT = Math.sqrt(t);
-  const v = sig * sqT;
-  const d1 = (Math.log(f / k) + 0.5 * v * v) / v;
-  const d2 = d1 - v;
-  const df = Math.exp(-r * t);
-  const pdf = normPdf(d1);
-  const price = kind === "call" ? df * (f * normCdf(d1) - k * normCdf(d2)) : df * (k * normCdf(-d2) - f * normCdf(-d1));
-  const delta = kind === "call" ? df * normCdf(d1) : -df * normCdf(-d1);
-  const gamma = (df * pdf) / (f * v);
-  const vega = df * f * pdf * sqT;
-  const theta = (-df * f * pdf * sig) / (2 * sqT) + r * price;
-  const rho = -t * price;
-  return { price, delta, gamma, vega, theta, rho };
-}
-
-type StrategyId =
-  | "iron_condor"
-  | "iron_fly"
-  | "short_straddle"
-  | "long_straddle"
-  | "short_strangle"
-  | "long_strangle"
-  | "bull_call_spread"
-  | "bear_put_spread"
-  | "long_butterfly";
-
-const STRATEGIES: { id: StrategyId; label: string }[] = [
+const STRATEGIES: { id: OptionStrategy; label: string }[] = [
   { id: "iron_condor", label: "Iron Condor" },
   { id: "iron_fly", label: "Iron Fly" },
   { id: "short_straddle", label: "Short Straddle" },
@@ -82,148 +15,99 @@ const STRATEGIES: { id: StrategyId; label: string }[] = [
   { id: "long_butterfly", label: "Long Call Butterfly" },
 ];
 
-function buildLegs(id: StrategyId, f: number, t: number, r: number, iv: number, lot: number, wing: number): Leg[] {
-  const mk = (kind: OptKind, strike: number, lots: number): Leg => ({
-    kind,
-    strike,
-    qty: lots * lot,
-    entryPrice: black76(kind, f, strike, t, r, iv).price,
-    iv,
-  });
-  const atm = Math.round(f / 50) * 50;
-  switch (id) {
-    case "iron_condor":
-      return [mk("put", atm - wing * 2, 1), mk("put", atm - wing, -1), mk("call", atm + wing, -1), mk("call", atm + wing * 2, 1)];
-    case "iron_fly":
-      return [mk("put", atm - wing, 1), mk("put", atm, -1), mk("call", atm, -1), mk("call", atm + wing, 1)];
-    case "short_straddle":
-      return [mk("call", atm, -1), mk("put", atm, -1)];
-    case "long_straddle":
-      return [mk("call", atm, 1), mk("put", atm, 1)];
-    case "short_strangle":
-      return [mk("put", atm - wing, -1), mk("call", atm + wing, -1)];
-    case "long_strangle":
-      return [mk("put", atm - wing, 1), mk("call", atm + wing, 1)];
-    case "bull_call_spread":
-      return [mk("call", atm, 1), mk("call", atm + wing, -1)];
-    case "bear_put_spread":
-      return [mk("put", atm, 1), mk("put", atm - wing, -1)];
-    case "long_butterfly":
-      return [mk("call", atm - wing, 1), mk("call", atm, -2), mk("call", atm + wing, 1)];
-  }
+interface Props {
+  onClose: () => void;
+  /** The active chart's symbol and last price: the forward starts there. */
+  symbol?: string;
+  price?: number;
 }
 
-export function OptionsModal({ onClose }: { onClose: () => void }) {
-  const [strategy, setStrategy] = useState<StrategyId>("iron_condor");
-  const [forward, setForward] = useState(24000);
+export function OptionsModal({ onClose, symbol, price }: Props) {
+  const [api, setApi] = useState<OptionsApi | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  useEffect(() => {
+    loadOptions().then(setApi, (e: unknown) => setLoadError(String(e)));
+  }, []);
+
+  const [strategy, setStrategy] = useState<OptionStrategy>("iron_condor");
+  const [forward, setForward] = useState(() => (price && price > 0 ? Number(price.toFixed(2)) : 24000));
   const [dte, setDte] = useState(30);
   const [ivPct, setIvPct] = useState(15);
   const [ivShiftPct, setIvShiftPct] = useState(0);
   const [ratePct, setRatePct] = useState(6.5);
-  const [lot, setLot] = useState(25);
-  const [wing, setWing] = useState(500);
+  // Units per lot: exchange lot sizes change, so P&L is per unit until one is entered.
+  const [lot, setLot] = useState(1);
+  const [width, setWidth] = useState<number | null>(null);
+  const [step, setStep] = useState<number | null>(null);
 
-  const model = useMemo(() => {
-    const t = Math.max(dte, 0.5) / 365;
-    const r = ratePct / 100;
-    const iv = ivPct / 100;
-    const ivSh = ivShiftPct / 100;
-    const legs = buildLegs(strategy, forward, t, r, iv, lot, wing);
-    const lo = forward - Math.max(wing * 3, forward * 0.08);
-    const hi = forward + Math.max(wing * 3, forward * 0.08);
-    const n = 140;
-    const xs: number[] = [];
-    const expY: number[] = [];
-    const nowY: number[] = [];
-    let minY = Infinity;
-    let maxY = -Infinity;
-    const bes: number[] = [];
+  // Strike interval and leg width follow the forward until edited.
+  const strikeStep = step ?? (api ? api.strikeStep(forward) : 0);
+  const legWidth = width ?? (api ? api.defaultWidth(forward) : 0);
 
-    const expAt = (x: number) => legs.reduce((s, l) => s + l.qty * (intrinsic(l.kind, x, l.strike) - l.entryPrice), 0);
-    const nowAt = (x: number) =>
-      legs.reduce((s, l) => s + l.qty * (black76(l.kind, x, l.strike, t, r, Math.max(l.iv + ivSh, 0.01)).price - l.entryPrice), 0);
-
-    for (let i = 0; i <= n; i++) {
-      const x = lo + ((hi - lo) * i) / n;
-      const e = expAt(x);
-      const v = nowAt(x);
-      xs.push(x);
-      expY.push(e);
-      nowY.push(v);
-      minY = Math.min(minY, e, v);
-      maxY = Math.max(maxY, e, v);
-      if (i > 0) {
-        const pe = expY[i - 1]!;
-        if (pe * e < 0) bes.push(xs[i - 1]! + (-pe / (e - pe)) * (x - xs[i - 1]!));
-      }
+  const result = useMemo((): { a: OptionsAnalysis | null; error: string | null } => {
+    if (!api || !(legWidth > 0)) return { a: null, error: null };
+    try {
+      return {
+        a: api.analyze({ strategy, forward, dte, ivPct, ivShiftPct, ratePct, lot, width: legWidth, strikeStep }),
+        error: null,
+      };
+    } catch (e) {
+      return { a: null, error: e instanceof Error ? e.message : String(e) };
     }
-    const netCash = legs.reduce((s, l) => s - l.qty * l.entryPrice, 0);
-    const greeks = legs.reduce<Greeks>(
-      (acc, l) => {
-        const g = black76(l.kind, forward, l.strike, t, r, Math.max(l.iv + ivSh, 0.01));
-        return {
-          price: acc.price + l.qty * (g.price - l.entryPrice),
-          delta: acc.delta + l.qty * g.delta,
-          gamma: acc.gamma + l.qty * g.gamma,
-          vega: acc.vega + l.qty * g.vega,
-          theta: acc.theta + l.qty * g.theta,
-          rho: acc.rho + l.qty * g.rho,
-        };
-      },
-      { price: 0, delta: 0, gamma: 0, vega: 0, theta: 0, rho: 0 },
-    );
-    return { legs, lo, hi, xs, expY, nowY, minY: Math.min(minY, -1), maxY: Math.max(maxY, 1), netCash, bes, greeks };
-  }, [strategy, forward, dte, ivPct, ivShiftPct, ratePct, lot, wing]);
+  }, [api, strategy, forward, dte, ivPct, ivShiftPct, ratePct, lot, legWidth, strikeStep]);
 
-  const heatmap = useMemo(() => {
-    const r = ratePct / 100;
-    const ivSh = ivShiftPct / 100;
-    const dteCols = [dte, Math.round(dte * 0.66), Math.round(dte * 0.33), 0].filter((v, i, a) => v >= 0 && a.indexOf(v) === i);
-    const priceRows = Array.from({ length: 7 }, (_, i) => model.hi - ((model.hi - model.lo) * i) / 6);
-    const cells: number[][] = [];
-    let maxAbs = 1;
-    for (const px of priceRows) {
-      const row: number[] = [];
-      for (const d of dteCols) {
-        const t = d / 365;
-        const val = model.legs.reduce(
-          (s, l) =>
-            s +
-            l.qty *
-              (d <= 0
-                ? intrinsic(l.kind, px, l.strike) - l.entryPrice
-                : black76(l.kind, px, l.strike, t, r, Math.max(l.iv + ivSh, 0.01)).price - l.entryPrice),
-          0,
-        );
-        maxAbs = Math.max(maxAbs, Math.abs(val));
-        row.push(val);
-      }
-      cells.push(row);
-    }
-    return { dteCols, priceRows, cells, maxAbs };
-  }, [model.legs, model.lo, model.hi, dte, ratePct, ivShiftPct]);
-
+  const a = result.a;
   const W = 620;
   const H = 220;
   const pad = 28;
-  const sx = (x: number) => pad + ((x - model.lo) / (model.hi - model.lo)) * (W - pad * 2);
-  const sy = (y: number) => H - pad - ((y - model.minY) / (model.maxY - model.minY)) * (H - pad * 2);
-  const pathOf = (ys: number[]) => ys.map((y, i) => `${i === 0 ? "M" : "L"}${sx(model.xs[i]!).toFixed(1)},${sy(y).toFixed(1)}`).join(" ");
-  const zeroY = sy(0);
-  const fwdX = sx(forward);
   const fmt = (v: number) => v.toLocaleString("en-IN", { maximumFractionDigits: 1 });
+  const num = (set: (v: number) => void, min = 0) => (e: ChangeEvent<HTMLInputElement>) => {
+    const v = Number(e.target.value);
+    if (e.target.value !== "" && Number.isFinite(v) && v >= min) set(v);
+  };
+
+  let chart = null;
+  if (a) {
+    const ys = [...a.expiryPnl, ...a.nowPnl];
+    const minY = Math.min(-1, ...ys);
+    const maxY = Math.max(1, ...ys);
+    const sx = (x: number) => pad + ((x - a.lo) / (a.hi - a.lo)) * (W - pad * 2);
+    const sy = (y: number) => H - pad - ((y - minY) / (maxY - minY)) * (H - pad * 2);
+    const pathOf = (v: number[]) => v.map((y, i) => `${i === 0 ? "M" : "L"}${sx(a.xs[i]!).toFixed(1)},${sy(y).toFixed(1)}`).join(" ");
+    chart = (
+      <svg className="opt-svg" viewBox={`0 0 ${W} ${H}`}>
+        <line x1={pad} x2={W - pad} y1={sy(0)} y2={sy(0)} stroke="#64748b" strokeDasharray="4 3" />
+        <line x1={sx(forward)} x2={sx(forward)} y1={pad} y2={H - pad} stroke="#94a3b8" strokeDasharray="2 3" />
+        {a.legs.map((l, i) => (
+          <line key={i} x1={sx(l.strike)} x2={sx(l.strike)} y1={H - pad} y2={H - pad + 5} stroke={l.qty > 0 ? "#26a69a" : "#ef5350"} strokeWidth="2" />
+        ))}
+        <path d={pathOf(a.expiryPnl)} fill="none" stroke="#26a69a" strokeWidth="2.2" />
+        <path d={pathOf(a.nowPnl)} fill="none" stroke="#2962ff" strokeWidth="1.6" strokeDasharray="5 3" />
+        <text x={sx(forward) + 4} y={pad + 10} fill="#94a3b8" fontSize="10">
+          F {fmt(forward)}
+        </text>
+        <text x={pad} y={H - 8} fill="#94a3b8" fontSize="10">
+          {fmt(a.lo)}
+        </text>
+        <text x={W - pad} y={H - 8} fill="#94a3b8" fontSize="10" textAnchor="end">
+          {fmt(a.hi)}
+        </text>
+      </svg>
+    );
+  }
+  const heatMax = a ? Math.max(1, ...a.heat.flat().map(Math.abs)) : 1;
 
   return (
     <div className="modal-backdrop" onPointerDown={onClose}>
-      <div className="options-modal" onPointerDown={(e) => e.stopPropagation()}>
+      <div className="options-modal" role="dialog" aria-label="Options payoff" onPointerDown={(e) => e.stopPropagation()}>
         <div className="opt-head">
-          <strong>Options Strategy Payoff &amp; Greeks (Black-76)</strong>
+          <strong>Options payoff &amp; Greeks (Black-76){symbol ? ` · ${symbol}` : ""}</strong>
           <button onClick={onClose}>Close</button>
         </div>
         <div className="opt-controls">
           <label>
             Strategy
-            <select value={strategy} onChange={(e) => setStrategy(e.target.value as StrategyId)}>
+            <select value={strategy} onChange={(e) => setStrategy(e.target.value as OptionStrategy)}>
               {STRATEGIES.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.label}
@@ -232,91 +116,122 @@ export function OptionsModal({ onClose }: { onClose: () => void }) {
             </select>
           </label>
           <label>
-            Forward <input type="number" step={50} value={forward} onChange={(e) => setForward(Number(e.target.value) || 100)} />
+            Forward <input type="number" step={strikeStep || 1} value={forward} onChange={num(setForward, 0.01)} />
+          </label>
+          {price !== undefined && price > 0 && Math.abs(price - forward) > 1e-9 && (
+            <button type="button" title="Set the forward to the chart's last price" onClick={() => setForward(Number(price.toFixed(2)))}>
+              Chart {fmt(price)}
+            </button>
+          )}
+          <label>
+            DTE <input type="number" min={0} max={730} value={dte} onChange={num(setDte)} />
           </label>
           <label>
-            DTE <input type="number" min={1} max={365} value={dte} onChange={(e) => setDte(Number(e.target.value) || 1)} />
+            IV % <input type="number" min={0.5} max={300} step={0.5} value={ivPct} onChange={num(setIvPct, 0.5)} />
           </label>
           <label>
-            IV % <input type="number" min={1} max={200} step={0.5} value={ivPct} onChange={(e) => setIvPct(Number(e.target.value) || 1)} />
-          </label>
-          <label>
-            IV Shift % <input type="range" min={-15} max={15} step={0.5} value={ivShiftPct} onChange={(e) => setIvShiftPct(Number(e.target.value))} />
+            IV shift <input type="range" min={-15} max={15} step={0.5} value={ivShiftPct} onChange={(e) => setIvShiftPct(Number(e.target.value))} />
             <span>{ivShiftPct >= 0 ? `+${ivShiftPct}` : ivShiftPct}%</span>
           </label>
-          <label>
-            Wing <input type="number" min={50} step={50} value={wing} onChange={(e) => setWing(Number(e.target.value) || 50)} />
+          <label title="Distance between the legs' strikes">
+            Width <input type="number" min={0} step={strikeStep || 1} value={legWidth || ""} onChange={num((v) => setWidth(v), 0.01)} />
           </label>
-          <label>
-            Lot <input type="number" min={1} value={lot} onChange={(e) => setLot(Number(e.target.value) || 1)} />
+          <label title="Strike interval the at-the-money strike is rounded to">
+            Strike step <input type="number" min={0} step="any" value={strikeStep || ""} onChange={num((v) => setStep(v))} />
+          </label>
+          <label title="Units per lot (1 = P&L per unit)">
+            Lot <input type="number" min={1} value={lot} onChange={num(setLot, 1)} />
           </label>
           <label>
             Rate % <input type="number" step={0.25} value={ratePct} onChange={(e) => setRatePct(Number(e.target.value) || 0)} />
           </label>
         </div>
 
-        <svg className="opt-svg" viewBox={`0 0 ${W} ${H}`}>
-          <line x1={pad} x2={W - pad} y1={zeroY} y2={zeroY} stroke="#64748b" strokeDasharray="4 3" />
-          <line x1={fwdX} x2={fwdX} y1={pad} y2={H - pad} stroke="#94a3b8" strokeDasharray="2 3" />
-          <path d={pathOf(model.expY)} fill="none" stroke="#26a69a" strokeWidth="2.2" />
-          <path d={pathOf(model.nowY)} fill="none" stroke="#2962ff" strokeWidth="1.6" strokeDasharray="5 3" />
-          <text x={fwdX + 4} y={pad + 10} fill="#94a3b8" fontSize="10">
-            F {forward}
-          </text>
-          <text x={pad} y={H - 8} fill="#94a3b8" fontSize="10">
-            {Math.round(model.lo)}
-          </text>
-          <text x={W - pad} y={H - 8} fill="#94a3b8" fontSize="10" textAnchor="end">
-            {Math.round(model.hi)}
-          </text>
-        </svg>
-        <div className="opt-legend">
-          <span>
-            <i style={{ background: "#26a69a" }} /> Expiry P&amp;L
-          </span>
-          <span>
-            <i style={{ background: "#2962ff" }} /> T+0 (Black-76)
-          </span>
-        </div>
+        {loadError && <div className="opt-error">Could not load the option maths: {loadError}</div>}
+        {result.error && <div className="opt-error">{result.error}</div>}
+        {!a && !loadError && !result.error && <div className="opt-note">Loading…</div>}
 
-        <div className="opt-kpis">
-          <div><span>Net Credit/Debit</span><b>{fmt(model.netCash)}</b></div>
-          <div><span>Sample Max Profit</span><b>{fmt(Math.max(...model.expY))}</b></div>
-          <div><span>Sample Max Loss</span><b>{fmt(Math.min(...model.expY))}</b></div>
-          <div><span>Breakevens</span><b>{model.bes.length ? model.bes.map((b) => Math.round(b)).join(" / ") : "—"}</b></div>
-          <div><span>Δ Delta</span><b>{model.greeks.delta.toFixed(2)}</b></div>
-          <div><span>Γ Gamma</span><b>{model.greeks.gamma.toFixed(5)}</b></div>
-          <div><span>ν Vega (1%)</span><b>{(model.greeks.vega / 100).toFixed(2)}</b></div>
-          <div><span>Θ Theta / day</span><b>{(model.greeks.theta / 365).toFixed(2)}</b></div>
-        </div>
+        {a && (
+          <>
+            {chart}
+            <div className="opt-legend">
+              <span>
+                <i style={{ background: "#26a69a" }} /> Expiry P&amp;L
+              </span>
+              <span>
+                <i style={{ background: "#2962ff" }} /> Now (T+0)
+              </span>
+              <span>
+                Legs: {a.legs.map((l) => `${l.qty > 0 ? "+" : ""}${l.qty / lot} ${l.kind === "call" ? "C" : "P"} ${fmt(l.strike)}`).join(", ")}
+              </span>
+            </div>
 
-        <table className="opt-heat">
-          <thead>
-            <tr>
-              <th>Price \ DTE</th>
-              {heatmap.dteCols.map((d) => (
-                <th key={d}>{d === 0 ? "Exp" : `${d}d`}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {heatmap.priceRows.map((px, ri) => (
-              <tr key={ri}>
-                <td className="px">{Math.round(px)}</td>
-                {heatmap.cells[ri]!.map((val, ci) => {
-                  const alpha = (Math.min(Math.abs(val) / heatmap.maxAbs, 1) * 0.45).toFixed(2);
-                  const bg = val >= 0 ? `rgba(38, 166, 154, ${alpha})` : `rgba(239, 83, 80, ${alpha})`;
-                  return (
-                    <td key={ci} style={{ background: bg }}>
-                      {val >= 0 ? "+" : ""}
-                      {Math.round(val)}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+            <div className="opt-kpis">
+              <div>
+                <span>{a.expiry.netEntryCashflow >= 0 ? "Net credit" : "Net debit"}</span>
+                <b>{fmt(Math.abs(a.expiry.netEntryCashflow))}</b>
+              </div>
+              <div>
+                <span>Max profit</span>
+                <b>{a.expiry.maxProfit === null ? "Unlimited" : fmt(a.expiry.maxProfit)}</b>
+              </div>
+              <div>
+                <span>Max loss</span>
+                <b>{a.expiry.maxLoss === null ? "Unlimited" : fmt(a.expiry.maxLoss)}</b>
+              </div>
+              <div>
+                <span>Breakevens</span>
+                <b>{a.expiry.breakevens.length ? a.expiry.breakevens.map(fmt).join(" / ") : "—"}</b>
+              </div>
+              <div>
+                <span>Δ Delta</span>
+                <b>{a.greeks.delta.toFixed(2)}</b>
+              </div>
+              <div>
+                <span>Γ Gamma</span>
+                <b>{a.greeks.gamma.toFixed(5)}</b>
+              </div>
+              <div>
+                <span>ν Vega (1 vol pt)</span>
+                <b>{(a.greeks.vega / 100).toFixed(2)}</b>
+              </div>
+              <div>
+                <span>Θ Theta / day</span>
+                <b>{(a.greeks.theta / 365).toFixed(2)}</b>
+              </div>
+            </div>
+
+            <div className="opt-heat-wrap">
+              <table className="opt-heat">
+                <thead>
+                  <tr>
+                    <th>Price \ DTE</th>
+                    {a.heatDays.map((d) => (
+                      <th key={d}>{d === 0 ? "Exp" : `${d}d`}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {a.heatPrices.map((px, ri) => (
+                    <tr key={ri}>
+                      <td className="px">{fmt(px)}</td>
+                      {a.heat[ri]!.map((val, ci) => {
+                        const alpha = (Math.min(Math.abs(val) / heatMax, 1) * 0.45).toFixed(2);
+                        const bg = val >= 0 ? `rgba(38, 166, 154, ${alpha})` : `rgba(239, 83, 80, ${alpha})`;
+                        return (
+                          <td key={ci} style={{ background: bg }}>
+                            {val >= 0 ? "+" : ""}
+                            {fmt(val)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

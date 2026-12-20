@@ -7,8 +7,10 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use serde::{Deserialize, Serialize};
 
+pub mod analysis;
 pub mod templates;
-pub use templates::{Market, PayoffStats};
+pub use analysis::{Analysis, Request, analyze};
+pub use templates::{Market, PayoffStats, Strategy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,28 +38,10 @@ pub fn norm_pdf(x: f64) -> f64 {
     (-0.5 * x * x).exp() / (2.0 * PI).sqrt()
 }
 
-/// Standard normal CDF (Abramowitz & Stegun 7.1.26, max error < 1.5e-7; erfc refinement for tails).
+/// Standard normal CDF, via `erfc` (full double precision, accurate in the tails).
 #[inline]
 pub fn norm_cdf(x: f64) -> f64 {
-    0.5 * erfc(-x * FRAC_1_SQRT_2)
-}
-
-/// Complementary error function (Numerical Recipes `erfcc`, accuracy ~1.2e-7).
-fn erfc(x: f64) -> f64 {
-    let z = x.abs();
-    let t = 1.0 / (1.0 + 0.5 * z);
-    let r = t
-        * (-z * z - 1.26551223
-            + t * (1.00002368
-                + t * (0.37409196
-                    + t * (0.09678418
-                        + t * (-0.18628806
-                            + t * (0.27886807
-                                + t * (-1.13520398
-                                    + t * (1.48851587
-                                        + t * (-0.82215223 + t * 0.17087277)))))))))
-            .exp();
-    if x >= 0.0 { r } else { 2.0 - r }
+    0.5 * libm::erfc(-x * FRAC_1_SQRT_2)
 }
 
 /// Intrinsic payoff of a single option at expiry.
@@ -82,7 +66,14 @@ pub fn black76(kind: OptionType, forward: f64, strike: f64, t: f64, r: f64, sigm
             OptionType::Put if forward < strike => -df,
             _ => 0.0,
         };
-        return Greeks { price, delta, gamma: 0.0, vega: 0.0, theta: 0.0, rho: 0.0 };
+        return Greeks {
+            price,
+            delta,
+            gamma: 0.0,
+            vega: 0.0,
+            theta: 0.0,
+            rho: 0.0,
+        };
     }
     let sqrt_t = t.sqrt();
     let v = sigma * sqrt_t;
@@ -103,7 +94,14 @@ pub fn black76(kind: OptionType, forward: f64, strike: f64, t: f64, r: f64, sigm
     let vega = df * forward * pdf * sqrt_t;
     let theta = -df * forward * pdf * sigma / (2.0 * sqrt_t) + r * price;
     let rho = -t * price;
-    Greeks { price, delta, gamma, vega, theta, rho }
+    Greeks {
+        price,
+        delta,
+        gamma,
+        vega,
+        theta,
+        rho,
+    }
 }
 
 /// Black-Scholes-Merton spot option pricing and analytic Greeks (with continuous yield `q`).
@@ -115,7 +113,14 @@ pub fn bsm(kind: OptionType, spot: f64, strike: f64, t: f64, r: f64, q: f64, sig
             OptionType::Put if spot < strike => -1.0,
             _ => 0.0,
         };
-        return Greeks { price, delta, gamma: 0.0, vega: 0.0, theta: 0.0, rho: 0.0 };
+        return Greeks {
+            price,
+            delta,
+            gamma: 0.0,
+            vega: 0.0,
+            theta: 0.0,
+            rho: 0.0,
+        };
     }
     let sqrt_t = t.sqrt();
     let v = sigma * sqrt_t;
@@ -139,13 +144,21 @@ pub fn bsm(kind: OptionType, spot: f64, strike: f64, t: f64, r: f64, q: f64, sig
         OptionType::Put => (
             strike * er * nmd2 - spot * eq * nmd1,
             -eq * nmd1,
-            -spot * eq * pdf * sigma / (2.0 * sqrt_t) + r * strike * er * nmd2 - q * spot * eq * nmd1,
+            -spot * eq * pdf * sigma / (2.0 * sqrt_t) + r * strike * er * nmd2
+                - q * spot * eq * nmd1,
             -strike * t * er * nmd2,
         ),
     };
     let gamma = eq * pdf / (spot * v);
     let vega = spot * eq * pdf * sqrt_t;
-    Greeks { price, delta, gamma, vega, theta, rho }
+    Greeks {
+        price,
+        delta,
+        gamma,
+        vega,
+        theta,
+        rho,
+    }
 }
 
 /// Implied volatility solver for Black-76 using Newton-Raphson with bisection fallback.
@@ -230,7 +243,14 @@ impl Plan {
 
     /// Net Greeks and mark-to-market P&L under Black-76 with optional uniform `iv_shift`.
     pub fn value_black76(&self, forward: f64, t: f64, r: f64, iv_shift: f64) -> Greeks {
-        let mut net = Greeks { price: 0.0, delta: 0.0, gamma: 0.0, vega: 0.0, theta: 0.0, rho: 0.0 };
+        let mut net = Greeks {
+            price: 0.0,
+            delta: 0.0,
+            gamma: 0.0,
+            vega: 0.0,
+            theta: 0.0,
+            rho: 0.0,
+        };
         for l in &self.legs {
             let g = black76(l.kind, forward, l.strike, t, r, (l.iv + iv_shift).max(1e-5));
             net.price += l.qty * (g.price - l.entry_price);
@@ -243,29 +263,97 @@ impl Plan {
         net
     }
 
-    /// Approximate expiry breakeven prices over `[lo, hi]` sampled across `steps` points.
-    pub fn breakevens(&self, lo: f64, hi: f64, steps: usize) -> Vec<f64> {
-        if steps < 2 || hi <= lo {
+    /// Expiry breakeven prices in `[lo, hi]`. The expiry P&L is linear between
+    /// strikes, so roots are found exactly between the strikes (and the bounds);
+    /// `steps` is unused and kept for compatibility.
+    pub fn breakevens(&self, lo: f64, hi: f64, _steps: usize) -> Vec<f64> {
+        if hi <= lo {
             return Vec::new();
         }
-        let mut out = Vec::new();
-        let dx = (hi - lo) / steps as f64;
-        let mut prev_x = lo;
-        let mut prev_y = self.payoff_at_expiry(lo);
-        for i in 1..=steps {
-            let x = lo + i as f64 * dx;
-            let y = self.payoff_at_expiry(x);
-            if prev_y == 0.0 {
-                out.push(prev_x);
-            } else if prev_y * y < 0.0 {
-                let frac = -prev_y / (y - prev_y);
-                out.push(prev_x + frac * dx);
-            }
-            prev_x = x;
-            prev_y = y;
-        }
-        out
+        let mut knots: Vec<f64> = self
+            .legs
+            .iter()
+            .map(|l| l.strike)
+            .filter(|&k| k > lo && k < hi)
+            .collect();
+        knots.push(lo);
+        knots.push(hi);
+        knots.sort_by(f64::total_cmp);
+        knots.dedup();
+        roots(&knots, |x| self.payoff_at_expiry(x))
     }
+
+    /// Exact expiry figures: entry cash flow, maximum profit and loss (`None`
+    /// when unlimited) and every breakeven, for an underlying from 0 upwards.
+    pub fn expiry(&self) -> Expiry {
+        let net_entry_cashflow = self.legs.iter().map(|l| -l.qty * l.entry_price).sum();
+        let mut knots: Vec<f64> = self
+            .legs
+            .iter()
+            .map(|l| l.strike)
+            .filter(|&k| k > 0.0)
+            .collect();
+        knots.push(0.0);
+        knots.sort_by(f64::total_cmp);
+        knots.dedup();
+        let top = *knots.last().unwrap_or(&0.0);
+        // Past the highest strike only calls move: slope = net call quantity.
+        let slope: f64 = self
+            .legs
+            .iter()
+            .filter(|l| l.kind == OptionType::Call)
+            .map(|l| l.qty)
+            .sum();
+        let ys: Vec<f64> = knots.iter().map(|&x| self.payoff_at_expiry(x)).collect();
+        let fin_max = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let fin_min = ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let flat = slope.abs() < 1e-12;
+        let mut breakevens = roots(&knots, |x| self.payoff_at_expiry(x));
+        // A root on the final ray, past the highest strike.
+        let y_top = self.payoff_at_expiry(top);
+        if !flat && y_top != 0.0 && y_top.signum() != slope.signum() {
+            breakevens.push(top - y_top / slope);
+        }
+        Expiry {
+            net_entry_cashflow,
+            max_profit: if slope > 1e-12 { None } else { Some(fin_max) },
+            max_loss: if slope < -1e-12 { None } else { Some(fin_min) },
+            breakevens,
+        }
+    }
+}
+
+/// Exact expiry figures of a plan.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Expiry {
+    /// Negative = debit paid, positive = credit received.
+    pub net_entry_cashflow: f64,
+    /// `None`: unlimited.
+    pub max_profit: Option<f64>,
+    /// `None`: unlimited.
+    pub max_loss: Option<f64>,
+    pub breakevens: Vec<f64>,
+}
+
+/// Roots of a function that is linear between consecutive `knots`. A stretch
+/// lying on zero counts once, at its start.
+fn roots(knots: &[f64], f: impl Fn(f64) -> f64) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    let ys: Vec<f64> = knots.iter().map(|&x| f(x)).collect();
+    let eps = 1e-9 * ys.iter().fold(1.0_f64, |m, y| m.max(y.abs()));
+    for i in 0..knots.len() {
+        let (x, y) = (knots[i], ys[i]);
+        if y.abs() <= eps {
+            if i == 0 || ys[i - 1].abs() > eps {
+                out.push(x);
+            }
+        } else if i > 0 && ys[i - 1].abs() > eps && ys[i - 1].signum() != y.signum() {
+            let (x0, y0) = (knots[i - 1], ys[i - 1]);
+            out.push(x0 + (x - x0) * (-y0 / (y - y0)));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -295,8 +383,18 @@ mod tests {
         let dn = bsm(OptionType::Call, s - ds, k, t, r, q, sig).price;
         let fd_delta = (up - dn) / (2.0 * ds);
         let fd_gamma = (up - 2.0 * g.price + dn) / (ds * ds);
-        assert!((g.delta - fd_delta).abs() < 1e-4, "delta {} vs fd {}", g.delta, fd_delta);
-        assert!((g.gamma - fd_gamma).abs() < 1e-3, "gamma {} vs fd {}", g.gamma, fd_gamma);
+        assert!(
+            (g.delta - fd_delta).abs() < 1e-4,
+            "delta {} vs fd {}",
+            g.delta,
+            fd_delta
+        );
+        assert!(
+            (g.gamma - fd_gamma).abs() < 1e-3,
+            "gamma {} vs fd {}",
+            g.gamma,
+            fd_gamma
+        );
 
         let dv = 1e-3;
         let v_up = bsm(OptionType::Call, s, k, t, r, q, sig + dv).price;
@@ -308,10 +406,34 @@ mod tests {
     fn iron_condor_payoff_and_breakevens() {
         let plan = Plan {
             legs: vec![
-                Leg { kind: OptionType::Put, strike: 90.0, qty: 1.0, entry_price: 1.0, iv: 0.2 },
-                Leg { kind: OptionType::Put, strike: 95.0, qty: -1.0, entry_price: 3.0, iv: 0.2 },
-                Leg { kind: OptionType::Call, strike: 105.0, qty: -1.0, entry_price: 3.0, iv: 0.2 },
-                Leg { kind: OptionType::Call, strike: 110.0, qty: 1.0, entry_price: 1.0, iv: 0.2 },
+                Leg {
+                    kind: OptionType::Put,
+                    strike: 90.0,
+                    qty: 1.0,
+                    entry_price: 1.0,
+                    iv: 0.2,
+                },
+                Leg {
+                    kind: OptionType::Put,
+                    strike: 95.0,
+                    qty: -1.0,
+                    entry_price: 3.0,
+                    iv: 0.2,
+                },
+                Leg {
+                    kind: OptionType::Call,
+                    strike: 105.0,
+                    qty: -1.0,
+                    entry_price: 3.0,
+                    iv: 0.2,
+                },
+                Leg {
+                    kind: OptionType::Call,
+                    strike: 110.0,
+                    qty: 1.0,
+                    entry_price: 1.0,
+                    iv: 0.2,
+                },
             ],
         };
         // Net credit = 4.0, wing width = 5.0 -> max loss = -1.0, breakevens at 91 and 109.
@@ -320,7 +442,68 @@ mod tests {
         assert!((plan.payoff_at_expiry(115.0) - (-1.0)).abs() < 1e-9);
         let be = plan.breakevens(80.0, 120.0, 400);
         assert_eq!(be.len(), 2);
-        assert!((be[0] - 91.0).abs() < 0.05);
-        assert!((be[1] - 109.0).abs() < 0.05);
+        assert!((be[0] - 91.0).abs() < 1e-9);
+        assert!((be[1] - 109.0).abs() < 1e-9);
+        let e = plan.expiry();
+        assert_eq!(e.breakevens.len(), 2);
+        assert!((e.max_profit.unwrap() - 4.0).abs() < 1e-9);
+        assert!((e.max_loss.unwrap() + 1.0).abs() < 1e-9);
+        assert!((e.net_entry_cashflow - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn expiry_reports_unlimited_sides_and_exact_roots() {
+        let leg = |kind, strike, qty, entry_price| Leg {
+            kind,
+            strike,
+            qty,
+            entry_price,
+            iv: 0.2,
+        };
+        // Short straddle at 100 for 6: profit capped at 6, loss unlimited
+        // upwards, breakevens 94 and 106, including the one past the strike.
+        let short = Plan {
+            legs: vec![
+                leg(OptionType::Call, 100.0, -1.0, 3.0),
+                leg(OptionType::Put, 100.0, -1.0, 3.0),
+            ],
+        };
+        let e = short.expiry();
+        assert_eq!(e.max_loss, None);
+        assert!((e.max_profit.unwrap() - 6.0).abs() < 1e-12);
+        assert_eq!(e.breakevens, vec![94.0, 106.0]);
+        // Long call: unlimited profit, loss the premium, one breakeven.
+        let long = Plan {
+            legs: vec![leg(OptionType::Call, 100.0, 1.0, 5.0)],
+        };
+        let e = long.expiry();
+        assert_eq!(e.max_profit, None);
+        assert_eq!(e.max_loss, Some(-5.0));
+        assert_eq!(e.breakevens, vec![105.0]);
+        // A breakeven exactly on a strike is found once.
+        let at = Plan {
+            legs: vec![
+                leg(OptionType::Call, 100.0, 1.0, 0.0),
+                leg(OptionType::Put, 100.0, 1.0, 0.0),
+            ],
+        };
+        assert_eq!(at.expiry().breakevens, vec![100.0]);
+    }
+
+    #[test]
+    fn norm_cdf_is_accurate() {
+        // Reference values of the standard normal CDF.
+        for (x, want) in [
+            (0.0, 0.5),
+            (1.0, 0.841_344_746_068_542_9),
+            (-1.96, 0.024_997_895_148_220_435),
+            (-6.0, 9.865_876_450_376_946e-10),
+        ] {
+            let got = norm_cdf(x);
+            assert!(
+                ((got - want) / want).abs() < 1e-12,
+                "N({x}) = {got}, want {want}"
+            );
+        }
     }
 }

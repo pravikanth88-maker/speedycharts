@@ -64,6 +64,17 @@ fn unbounded(d: &Drawing) -> bool {
             | Kind::SineLine
             | Kind::HeadShoulders
             | Kind::TrianglePattern
+            // extras: zones and option corridors run to the right edge, the
+            // bars pattern is projected past its anchors, a sector's arc
+            // leaves the anchors' box.
+            | Kind::Sector
+            | Kind::BarsPattern
+            | Kind::SupplyZone
+            | Kind::DemandZone
+            | Kind::Straddle
+            | Kind::Strangle
+            | Kind::IronCondor
+            | Kind::VerticalSpread
     ) || d.params.extend_left
         || d.params.extend_right
 }

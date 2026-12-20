@@ -22,6 +22,8 @@ export interface FrameStats {
   ticksPerSec?: number;
   /** Bars in the chart. */
   bars?: number;
+  /** Close of the last bar (the latest price on a live feed). */
+  last?: number;
 }
 
 function percentile(sorted: number[], p: number): number {

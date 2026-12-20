@@ -7,11 +7,16 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
 pub fn start() {
-    #[cfg(debug_assertions)]
-    {
-        console_error_panic_hook::set_once();
-        let _ = console_log::init_with_level(log::Level::Info);
-    }
+    // Kept in release builds: without the hook a panic is an opaque
+    // "unreachable" trap, and warnings (GPU fallbacks, device loss) are how a
+    // user's bug report says what happened. Release logs warnings and errors only.
+    console_error_panic_hook::set_once();
+    let level = if cfg!(debug_assertions) {
+        log::Level::Info
+    } else {
+        log::Level::Warn
+    };
+    let _ = console_log::init_with_level(level);
 }
 
 /// Which GPU API to use. `auto` tries WebGPU and falls back to WebGL2.
@@ -425,6 +430,12 @@ impl ChartEngine {
     #[wasm_bindgen(js_name = barCount)]
     pub fn bar_count(&self) -> f64 {
         self.engine.bar_count() as f64
+    }
+
+    /// Close of the last bar, NaN without bars.
+    #[wasm_bindgen(js_name = lastClose)]
+    pub fn last_close(&self) -> f64 {
+        self.engine.last_close().unwrap_or(f64::NAN)
     }
 
     /// Load a reproducible synthetic series (for demos and benchmarks): daily bars,
