@@ -4208,6 +4208,13 @@ name = "speedycharts-model"
 version = "0.0.1"
 
 [[package]]
+name = "speedycharts-options"
+version = "0.0.1"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "speedycharts-render"
 version = "0.0.1"
 dependencies = [
@@ -4247,8 +4254,10 @@ dependencies = [
  "console_log",
  "js-sys",
  "log",
+ "serde_json",
  "speedycharts-engine",
  "speedycharts-model",
+ "speedycharts-options",
  "speedycharts-render",
  "speedycharts-ta",
  "wasm-bindgen",

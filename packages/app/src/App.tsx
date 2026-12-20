@@ -19,6 +19,7 @@ import {
 import { ChartPanel, type PanelEvents } from "./ChartPanel";
 import { DataSources, type OnImported } from "./DataSources";
 import { DebugOverlay } from "./DebugOverlay";
+import { OptionsModal } from "./OptionsModal";
 import { isTauri } from "@tauri-apps/api/core";
 import { docGet, exportBars, exportJson, listLocalData, nativeTimeframe, timeframeChoices, type DataEntry } from "./data";
 import { normTf, TIMEFRAMES } from "./timeframe";
@@ -94,6 +95,7 @@ export function App() {
   const [layersOpen, setLayersOpen] = useState(false);
   const [watchOpen, setWatchOpen] = useState(params.get("watchlist") === "1");
   const [dataOpen, setDataOpen] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const desktop = isTauri();
   const [palette, setPalette] = useState<{ kind: "symbol" | "command"; query: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -462,6 +464,7 @@ export function App() {
           </span>
         )}
         <span className="spacer" />
+        <button onClick={() => setOptionsOpen(true)}>Options</button>
         <label>
           <input type="checkbox" checked={debug} onChange={(e) => setDebug(e.target.checked)} />
           Debug
@@ -521,6 +524,7 @@ export function App() {
           ))}
         </div>
         {dataOpen && <DataSources onClose={() => setDataOpen(false)} onImported={onImported} />}
+        {optionsOpen && <OptionsModal onClose={() => setOptionsOpen(false)} />}
         {watchOpen && <WatchlistPanel entries={entries} current={active.symbol} onPick={setSymbol} onClose={() => setWatchOpen(false)} />}
         {palette?.kind === "symbol" && (
           <Palette

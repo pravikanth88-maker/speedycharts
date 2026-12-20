@@ -222,7 +222,7 @@ Design: [ARCHITECTURE.md section 17](ARCHITECTURE.md#17-option-strategy-valuatio
 
 **Done when:** a 4-leg plan recomputes payoff, Greeks and the price × date grid within one frame while dragging a strike or the IV slider, and the pricing tests agree with reference values to 1e-8.
 
-**Status (2026-12-20):** created `crates/speedycharts-options` (pure Rust, zero GPU/I/O) with Black-76 and Black-Scholes-Merton pricing, analytic Greeks (delta, gamma, vega, theta, rho), Newton-Raphson + bisection IV solver, multi-leg `Plan` payoff/valuation/breakeven/`stats` helpers, and Black-76-priced strategy templates (`templates.rs`: straddle, strangle, bull call spread, bear put spread, iron fly, iron condor, butterfly). Unit tests pass. Next: XY payoff pane, strategy plan editor UI, and option-chain provider integration.
+**Status (2026-12-20):** created `crates/speedycharts-options` (pure Rust, zero GPU/I/O) with Black-76 and Black-Scholes-Merton pricing, analytic Greeks (delta, gamma, vega, theta, rho), Newton-Raphson + bisection IV solver, multi-leg `Plan` payoff/valuation/breakeven/`stats` helpers, and Black-76-priced strategy templates (`templates.rs`: straddle, strangle, bull call spread, bear put spread, iron fly, iron condor, butterfly). Wired `optionsBlack76`, `optionsImpliedVol`, and `optionsPlanValue` exports into `speedycharts-wasm` (`src/options.rs`). Added interactive **Options Strategy Payoff & Greeks** modal in `packages/app` (`OptionsModal.tsx`: expiry + T+0 Black-76 SVG curves, IV shift slider, live KPIs & net Greeks, dark/light themes). Unit tests and `pnpm typecheck` pass. Remaining: option-chain provider integration, price × date heatmap grid, and plan-on-chart overlay sync.
 
 ## M11: Profiles (release 0.5)
 

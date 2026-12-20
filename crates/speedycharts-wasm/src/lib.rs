@@ -11,3 +11,4 @@
 mod web;
 
 pub mod catalog;
+pub mod options;
