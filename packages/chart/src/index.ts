@@ -134,6 +134,10 @@ export interface ChartHandle {
   setLinkedTime(time: number | null): void;
   /** Linked charts: show the time range [left, right] (UTC seconds). */
   setViewTimes(left: number, right: number): void;
+  /** Zoom the time axis by `steps` (>0 zooms in, <0 zooms out). */
+  zoom(steps: number): void;
+  /** Reset the view to fit / latest bar. */
+  resetView(): void;
   setContinuous(on: boolean): void;
   destroy(): void;
 }
@@ -266,6 +270,15 @@ class InputTracker {
 
   current(): InputSnapshot {
     return this.snap;
+  }
+
+  zoom(steps: number) {
+    if (!steps) return;
+    this.set({ keyZoom: this.snap.keyZoom + steps, eventTime: performance.timeOrigin + performance.now() });
+  }
+
+  resetView() {
+    this.set({ doubleClicks: this.snap.doubleClicks + 1, eventTime: performance.timeOrigin + performance.now() });
   }
 
   private pointer(e: PointerEvent, inside: boolean) {
@@ -407,6 +420,8 @@ function workerHost(
     drawing: (command) => send({ type: "drawing", command }),
     setLinkedTime: (time) => send({ type: "link", time }),
     setViewTimes: (left, right) => send({ type: "view", left, right }),
+    zoom: (steps) => tracker.zoom(steps),
+    resetView: () => tracker.resetView(),
     setContinuous: (on) => send({ type: "continuous", on }),
     destroy: () => {
       send({ type: "dispose" });
@@ -549,6 +564,8 @@ function mainThreadHost(
       if (loop) loop.view(left, right);
       else pendingView = [left, right];
     },
+    zoom: (steps) => tracker.zoom(steps),
+    resetView: () => tracker.resetView(),
     setContinuous: (on) => {
       continuous = on;
       loop?.setContinuous(on);

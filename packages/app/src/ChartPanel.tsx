@@ -319,6 +319,17 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
       }}
     >
       <div className="panel-chart" ref={hostRef} />
+      <div className="zoom-controls" aria-label="Chart zoom controls" onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}>
+        <button type="button" title="Zoom out (−)" onClick={() => chartRef.current?.zoom(-2)}>
+          −
+        </button>
+        <button type="button" title="Zoom in (+)" onClick={() => chartRef.current?.zoom(2)}>
+          +
+        </button>
+        <button type="button" title="Reset view" onClick={() => chartRef.current?.resetView()}>
+          ⟲
+        </button>
+      </div>
       {ctxMenu && (
         <div
           className="ctx-menu"
