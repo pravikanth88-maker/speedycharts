@@ -296,3 +296,7 @@ button.on { border-color: #2962ff; color: #5b8cff; }
 :root[data-theme="light"] .opt-controls select { background: #f8f9fb; border-color: #cdd2da; }
 :root[data-theme="light"] .opt-svg { background: #fafbfc; border-color: #dfe2e7; }
 :root[data-theme="light"] .opt-kpis div { background: #f4f6f9; border-color: #e3e6ec; }
+.opt-heat { width: 100%; border-collapse: collapse; font-size: 11px; font-variant-numeric: tabular-nums; }
+.opt-heat th, .opt-heat td { border: 1px solid #262a33; padding: 3px 6px; text-align: right; }
+.opt-heat th:first-child, .opt-heat td.px { text-align: left; color: #8a91a0; }
+:root[data-theme="light"] .opt-heat th, :root[data-theme="light"] .opt-heat td { border-color: #e3e6ec; }

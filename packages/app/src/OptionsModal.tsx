@@ -175,6 +175,34 @@ export function OptionsModal({ onClose }: { onClose: () => void }) {
     return { legs, lo, hi, xs, expY, nowY, minY: Math.min(minY, -1), maxY: Math.max(maxY, 1), netCash, bes, greeks };
   }, [strategy, forward, dte, ivPct, ivShiftPct, ratePct, lot, wing]);
 
+  const heatmap = useMemo(() => {
+    const r = ratePct / 100;
+    const ivSh = ivShiftPct / 100;
+    const dteCols = [dte, Math.round(dte * 0.66), Math.round(dte * 0.33), 0].filter((v, i, a) => v >= 0 && a.indexOf(v) === i);
+    const priceRows = Array.from({ length: 7 }, (_, i) => model.hi - ((model.hi - model.lo) * i) / 6);
+    const cells: number[][] = [];
+    let maxAbs = 1;
+    for (const px of priceRows) {
+      const row: number[] = [];
+      for (const d of dteCols) {
+        const t = d / 365;
+        const val = model.legs.reduce(
+          (s, l) =>
+            s +
+            l.qty *
+              (d <= 0
+                ? intrinsic(l.kind, px, l.strike) - l.entryPrice
+                : black76(l.kind, px, l.strike, t, r, Math.max(l.iv + ivSh, 0.01)).price - l.entryPrice),
+          0,
+        );
+        maxAbs = Math.max(maxAbs, Math.abs(val));
+        row.push(val);
+      }
+      cells.push(row);
+    }
+    return { dteCols, priceRows, cells, maxAbs };
+  }, [model.legs, model.lo, model.hi, dte, ratePct, ivShiftPct]);
+
   const W = 620;
   const H = 220;
   const pad = 28;
@@ -261,6 +289,34 @@ export function OptionsModal({ onClose }: { onClose: () => void }) {
           <div><span>ν Vega (1%)</span><b>{(model.greeks.vega / 100).toFixed(2)}</b></div>
           <div><span>Θ Theta / day</span><b>{(model.greeks.theta / 365).toFixed(2)}</b></div>
         </div>
+
+        <table className="opt-heat">
+          <thead>
+            <tr>
+              <th>Price \ DTE</th>
+              {heatmap.dteCols.map((d) => (
+                <th key={d}>{d === 0 ? "Exp" : `${d}d`}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {heatmap.priceRows.map((px, ri) => (
+              <tr key={ri}>
+                <td className="px">{Math.round(px)}</td>
+                {heatmap.cells[ri]!.map((val, ci) => {
+                  const alpha = (Math.min(Math.abs(val) / heatmap.maxAbs, 1) * 0.45).toFixed(2);
+                  const bg = val >= 0 ? `rgba(38, 166, 154, ${alpha})` : `rgba(239, 83, 80, ${alpha})`;
+                  return (
+                    <td key={ci} style={{ background: bg }}>
+                      {val >= 0 ? "+" : ""}
+                      {Math.round(val)}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
     </div>
   );
