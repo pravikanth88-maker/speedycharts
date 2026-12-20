@@ -173,7 +173,17 @@ export type DrawingKind =
   | "elliott_triple_combo"
   | "cyclic_lines"
   | "time_cycles"
-  | "sine_line";
+  | "sine_line"
+  | "bars_pattern"
+  | "ghost_feed"
+  | "sector"
+  | "supply_zone"
+  | "demand_zone"
+  | "idea_bookmark"
+  | "long_call"
+  | "short_put"
+  | "long_put"
+  | "short_call";
 
 /** A drawing point: UTC seconds and price. Never a bar index, so it holds on every timeframe. */
 export interface DrawingAnchor {

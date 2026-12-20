@@ -9,6 +9,7 @@
 
 mod channels;
 pub mod editor;
+mod extras;
 mod fibgann;
 pub mod geometry;
 pub mod index;

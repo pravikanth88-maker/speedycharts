@@ -191,6 +191,17 @@ const ICONS: Record<DrawingKind | "cursor", ReactNode> = {
   cyclic_lines: <path {...S} d="M4 3v18M10 3v18M16 3v18M22 3v18" />,
   time_cycles: <path {...S} d="M2 18a5 5 0 0110 0M12 18a5 5 0 0110 0M2 18h20" />,
   sine_line: <path {...S} d="M2 12c2.5-8 5.5-8 8 0s5.5 8 8 0 3-6 4-4" />,
+  // M5b P2.
+  bars_pattern: <path {...S} d="M4 16V9m4 9V6m4 10V11m4 6V7m4 11V10" />,
+  ghost_feed: <path {...S} d="M3 16c3-4 6 2 9-4s6-2 9-5" strokeDasharray="3 2" />,
+  sector: <path {...S} d="M5 19L19 19A14 14 0 0 0 11 6Z" />,
+  supply_zone: <path {...S} d="M3 6h18v7H3zM3 16h18" />,
+  demand_zone: <path {...S} d="M3 11h18v7H3zM3 8h18" />,
+  idea_bookmark: <path {...S} d="M6 3h12v18l-6-4-6 4z" />,
+  long_call: <path {...S} d="M3 16h8l10-9" />,
+  short_put: <path {...S} d="M3 18l10-9h8" />,
+  long_put: <path {...S} d="M3 8l10 9h8" />,
+  short_call: <path {...S} d="M3 8h8l10 9" />,
 };
 
 const COLORS = ["#2962ff", "#26a69a", "#ef5350", "#ff9800", "#ab47bc", "#ffeb3b", "#90a4ae", "#ffffff"];

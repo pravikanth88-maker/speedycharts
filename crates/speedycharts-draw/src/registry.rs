@@ -27,18 +27,20 @@ pub enum Category {
     Fibonacci,
     Patterns,
     Forecasting,
+    Options,
     Shapes,
     Annotations,
     Measurers,
 }
 
 impl Category {
-    pub const ALL: [Category; 8] = [
+    pub const ALL: [Category; 9] = [
         Category::Lines,
         Category::Pitchforks,
         Category::Fibonacci,
         Category::Patterns,
         Category::Forecasting,
+        Category::Options,
         Category::Shapes,
         Category::Annotations,
         Category::Measurers,
@@ -51,6 +53,7 @@ impl Category {
             Category::Fibonacci => "Fibonacci & Gann",
             Category::Patterns => "Patterns, waves & cycles",
             Category::Forecasting => "Forecasting & volume",
+            Category::Options => "Options markers",
             Category::Shapes => "Brushes, arrows & shapes",
             Category::Annotations => "Annotations",
             Category::Measurers => "Measurers",
@@ -221,6 +224,16 @@ pub const TOOLS: &[ToolInfo] = &[
     hint(t(Kind::AnchoredVwap, "anchored_vwap", "Anchored VWAP", C::Forecasting, P::Points, 1, LINE | DEVIATION), "Volume-weighted average price from the anchor bar to the last"),
     hint(t(Kind::FixedRangeVolumeProfile, "fixed_range_volume_profile", "Fixed range volume profile", C::Forecasting, P::Points, 2, PROFILE), "Volume by price between two bars: POC, value area high and low"),
     hint(t(Kind::AnchoredVolumeProfile, "anchored_volume_profile", "Anchored volume profile", C::Forecasting, P::Points, 1, PROFILE), "Volume by price from the anchor bar to the last"),
+    hint(t(Kind::BarsPattern, "bars_pattern", "Bars pattern", C::Forecasting, P::Points, 2, FILL), "Copies the bars in the range forward as a ghost projection"),
+    hint(t(Kind::GhostFeed, "ghost_feed", "Ghost feed", C::Forecasting, P::Freehand, 0, LINE), "Press and drag to sketch projected bars"),
+    hint(t(Kind::Sector, "sector", "Sector", C::Forecasting, P::Points, 3, LINE | FILL), "Centre, then two rays defining the wedge angle"),
+    hint(t(Kind::SupplyZone, "supply_zone", "Supply zone", C::Forecasting, P::Points, 2, FILL | TEXT), "Extends right until a later bar breaks the top"),
+    hint(t(Kind::DemandZone, "demand_zone", "Demand zone", C::Forecasting, P::Points, 2, FILL | TEXT), "Extends right until a later bar breaks the bottom"),
+    // Options strategy markers.
+    hint(t(Kind::LongCall, "long_call", "Long call", C::Options, P::Points, 1, TEXT), "Bullish call marker at the strike price"),
+    hint(t(Kind::ShortPut, "short_put", "Short put", C::Options, P::Points, 1, TEXT), "Bullish short put marker at the strike price"),
+    hint(t(Kind::LongPut, "long_put", "Long put", C::Options, P::Points, 1, TEXT), "Bearish put marker at the strike price"),
+    hint(t(Kind::ShortCall, "short_call", "Short call", C::Options, P::Points, 1, TEXT), "Bearish short call marker at the strike price"),
     // Brushes, arrows & shapes.
     hint(t(Kind::Brush, "brush", "Brush", C::Shapes, P::Freehand, 0, LINE | CAPS), "Press and drag to draw"),
     hint(t(Kind::Highlighter, "highlighter", "Highlighter", C::Shapes, P::Freehand, 0, LINE), "Press and drag to highlight"),
@@ -246,6 +259,7 @@ pub const TOOLS: &[ToolInfo] = &[
     t(Kind::Signpost, "signpost", "Signpost", C::Annotations, P::Points, 1, ASK | TEXT),
     t(Kind::Flag, "flag", "Flag mark", C::Annotations, P::Points, 1, ASK | TEXT),
     hint(t(Kind::Table, "table", "Table", C::Annotations, P::Points, 1, ASK | TEXT | MULTILINE), "One row per line, cells split by |"),
+    hint(t(Kind::IdeaBookmark, "idea_bookmark", "Idea / bookmark", C::Annotations, P::Points, 1, ASK | TEXT | MULTILINE), "Local note or URL bookmark card"),
     // Measurers.
     t(Kind::PriceRange, "price_range", "Price range", C::Measurers, P::Points, 2, FILL),
     t(Kind::DateRange, "date_range", "Date range", C::Measurers, P::Points, 2, FILL),

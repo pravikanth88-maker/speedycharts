@@ -101,6 +101,17 @@ pub enum Kind {
     CyclicLines,
     TimeCycles,
     SineLine,
+    // M5b P2: projections, zones, local bookmark, options markers.
+    Sector,
+    BarsPattern,
+    GhostFeed,
+    SupplyZone,
+    DemandZone,
+    IdeaBookmark,
+    LongCall,
+    ShortPut,
+    LongPut,
+    ShortCall,
 }
 
 impl Kind {

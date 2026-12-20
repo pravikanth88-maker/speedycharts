@@ -549,6 +549,7 @@ pub fn prims(d: &Drawing, v: &dyn View, out: &mut Vec<Prim>) {
     if crate::channels::prims(&c, &p, out)
         || crate::fibgann::prims(&c, &p, out)
         || crate::patterns::prims(&c, &p, out)
+        || crate::extras::prims(&c, &p, out)
     {
         return;
     }
@@ -1294,6 +1295,8 @@ pub fn prims(d: &Drawing, v: &dyn View, out: &mut Vec<Prim>) {
             let below = [(a[0] + b[0]) / 2.0, a[1].max(b[1]) + 14.0];
             c.label(out, below, text, Align::Center, Some(Ink::Drawing));
         }
+        // Handled above by channels/fibgann/patterns/extras.
+        _ => {}
     }
 }
 
