@@ -554,6 +554,51 @@ export function DrawingProperties({ state, catalog, send }: { state: DrawingStat
   const textRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const [text, setText] = useState("");
   const [levels, setLevels] = useState("");
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(() => {
+    try {
+      const raw = localStorage.getItem("speedycharts.drawProps.pos");
+      return raw ? (JSON.parse(raw) as { x: number; y: number }) : null;
+    } catch {
+      return null;
+    }
+  });
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+
+  const onDragStart = (e: React.PointerEvent) => {
+    if (e.button !== 0 || !barRef.current) return;
+    const parent = barRef.current.offsetParent as HTMLElement | null;
+    const br = barRef.current.getBoundingClientRect();
+    const pr = parent?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    const origX = pos ? pos.x : br.left - pr.left;
+    const origY = pos ? pos.y : br.top - pr.top;
+    dragRef.current = { startX: e.clientX, startY: e.clientY, origX, origY };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    e.preventDefault();
+  };
+  const onDragMove = (e: React.PointerEvent) => {
+    const dr = dragRef.current;
+    if (!dr || !barRef.current) return;
+    const parent = barRef.current.offsetParent as HTMLElement | null;
+    const pw = parent?.clientWidth ?? window.innerWidth;
+    const ph = parent?.clientHeight ?? window.innerHeight;
+    const bw = barRef.current.offsetWidth;
+    const bh = barRef.current.offsetHeight;
+    const x = Math.max(44, Math.min(pw - bw - 8, dr.origX + (e.clientX - dr.startX)));
+    const y = Math.max(4, Math.min(ph - bh - 8, dr.origY + (e.clientY - dr.startY)));
+    setPos({ x, y });
+  };
+  const onDragEnd = () => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    if (pos) {
+      try {
+        localStorage.setItem("speedycharts.drawProps.pos", JSON.stringify(pos));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  };
   useEffect(() => setText(d?.text ?? ""), [d?.id, d?.text]);
   useEffect(() => setLevels((d?.params?.levels ?? []).filter((l) => l.enabled).map((l) => l.value).join(", ")), [d?.id, d?.params?.levels]);
   // A text drawing was placed or double-clicked: type its text straight away.
@@ -575,8 +620,31 @@ export function DrawingProperties({ state, catalog, send }: { state: DrawingStat
   const risk = { ...DEFAULT_RISK, ...p.risk };
   const name = def?.name ?? d.kind;
   return (
-    <div className="draw-props" role="dialog" aria-label={`${name} properties`}>
-      <b>{name}</b>
+    <div
+      ref={barRef}
+      className="draw-props"
+      role="dialog"
+      aria-label={`${name} properties`}
+      style={pos ? { left: pos.x, top: pos.y, transform: "none" } : undefined}
+    >
+      <span
+        className="draw-drag"
+        title="Drag to move toolbar (double-click to reset)"
+        onPointerDown={onDragStart}
+        onPointerMove={onDragMove}
+        onPointerUp={onDragEnd}
+        onPointerCancel={onDragEnd}
+        onDoubleClick={() => {
+          setPos(null);
+          try {
+            localStorage.removeItem("speedycharts.drawProps.pos");
+          } catch {
+            // ignore
+          }
+        }}
+      >
+        ⋮⋮ <b>{name}</b>
+      </span>
       <div className="swatches">
         {COLORS.map((c) => (
           <button key={c} className={`swatch-btn${c === d.color ? " on" : ""}`} style={{ background: c }} title={c} onClick={() => send({ op: "style", color: c })} />
