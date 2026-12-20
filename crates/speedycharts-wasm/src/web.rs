@@ -7,8 +7,11 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
 pub fn start() {
-    console_error_panic_hook::set_once();
-    let _ = console_log::init_with_level(log::Level::Info);
+    #[cfg(debug_assertions)]
+    {
+        console_error_panic_hook::set_once();
+        let _ = console_log::init_with_level(log::Level::Info);
+    }
 }
 
 /// Which GPU API to use. `auto` tries WebGPU and falls back to WebGL2.

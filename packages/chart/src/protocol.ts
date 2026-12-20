@@ -183,7 +183,11 @@ export type DrawingKind =
   | "long_call"
   | "short_put"
   | "long_put"
-  | "short_call";
+  | "short_call"
+  | "straddle"
+  | "strangle"
+  | "iron_condor"
+  | "vertical_spread";
 
 /** A drawing point: UTC seconds and price. Never a bar index, so it holds on every timeframe. */
 export interface DrawingAnchor {

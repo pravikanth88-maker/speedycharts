@@ -43,6 +43,10 @@ pub(crate) fn prims(c: &Ctx<'_>, p: &[[f64; 2]], out: &mut Vec<Prim>) -> bool {
         Kind::ShortPut => option_marker(c, p, out, "SP", "Short Put", GREEN, false, false),
         Kind::LongPut => option_marker(c, p, out, "LP", "Long Put", RED, true, false),
         Kind::ShortCall => option_marker(c, p, out, "SC", "Short Call", RED, false, true),
+        Kind::Straddle => straddle(c, p, out),
+        Kind::Strangle => strangle(c, p, out),
+        Kind::IronCondor => iron_condor(c, p, out),
+        Kind::VerticalSpread => vertical_spread(c, p, out),
         _ => return false,
     }
     true
@@ -345,6 +349,92 @@ fn option_marker(
     });
 }
 
+/// ATM straddle overlay: horizontal strike line + V-shaped mini payoff curve.
+fn straddle(c: &Ctx<'_>, p: &[[f64; 2]], out: &mut Vec<Prim>) {
+    let pt = p[0];
+    let strike = c.d.points[0].price;
+    let rgb = rgb_of(GREEN);
+    let size = c.v.size();
+    stroke_line(out, [pt[0], pt[1]], [size[0], pt[1]], rgb, 1.0, 0.45);
+    let pts = vec![[pt[0] - 16.0, pt[1] - 14.0], [pt[0], pt[1] + 6.0], [pt[0] + 16.0, pt[1] - 14.0]];
+    out.push(Prim::Stroke { pts, width: Some(2.0), alpha: 1.0, rgb: Some(rgb) });
+    let label = if c.d.text.trim().is_empty() {
+        format!("Straddle @ {}", c.v.price_text(strike))
+    } else {
+        format!("Straddle @ {} · {}", c.v.price_text(strike), c.d.text.trim())
+    };
+    out.push(Prim::Label {
+        p: [pt[0] + 22.0, pt[1]],
+        text: label,
+        align: Align::Left,
+        ink: Ink::OnBox,
+        bg: Some(Ink::Css(GREEN.to_string())),
+        font: Font::BOLD,
+    });
+}
+
+/// Strangle overlay: shaded corridor between two strikes extending to the right edge.
+fn strangle(c: &Ctx<'_>, p: &[[f64; 2]], out: &mut Vec<Prim>) {
+    if p.len() < 2 {
+        return;
+    }
+    let size = c.v.size();
+    let x0 = p[0][0].min(p[1][0]);
+    let x1 = size[0].max(x0 + 40.0);
+    let y_top = p[0][1].min(p[1][1]);
+    let y_bot = p[0][1].max(p[1][1]);
+    fill_rgb(out, rect_pts([x0, y_top], [x1, y_bot]), 0.12, GREEN);
+    let rgb = rgb_of(GREEN);
+    stroke_line(out, [x0, y_top], [x1, y_top], rgb, 1.5, 0.9);
+    stroke_line(out, [x0, y_bot], [x1, y_bot], rgb, 1.5, 0.9);
+    let (p_lo, p_hi) = (c.d.points[0].price.min(c.d.points[1].price), c.d.points[0].price.max(c.d.points[1].price));
+    c.label(out, [x0 + 6.0, (y_top + y_bot) * 0.5], format!("Strangle {}/{}", c.v.price_text(p_lo), c.v.price_text(p_hi)), Align::Left, None);
+}
+
+/// Iron condor overlay: inner short corridor (green) + symmetric protective outer wings (red).
+fn iron_condor(c: &Ctx<'_>, p: &[[f64; 2]], out: &mut Vec<Prim>) {
+    if p.len() < 2 {
+        return;
+    }
+    let size = c.v.size();
+    let x0 = p[0][0].min(p[1][0]);
+    let x1 = size[0].max(x0 + 40.0);
+    let y_top = p[0][1].min(p[1][1]);
+    let y_bot = p[0][1].max(p[1][1]);
+    let wing = ((y_bot - y_top) * 0.35).max(10.0);
+    fill_rgb(out, rect_pts([x0, y_top], [x1, y_bot]), 0.12, GREEN);
+    fill_rgb(out, rect_pts([x0, y_top - wing], [x1, y_top]), 0.10, RED);
+    fill_rgb(out, rect_pts([x0, y_bot], [x1, y_bot + wing]), 0.10, RED);
+    let (g, r) = (rgb_of(GREEN), rgb_of(RED));
+    stroke_line(out, [x0, y_top], [x1, y_top], g, 1.5, 0.9);
+    stroke_line(out, [x0, y_bot], [x1, y_bot], g, 1.5, 0.9);
+    stroke_line(out, [x0, y_top - wing], [x1, y_top - wing], r, 1.0, 0.8);
+    stroke_line(out, [x0, y_bot + wing], [x1, y_bot + wing], r, 1.0, 0.8);
+    let (p_lo, p_hi) = (c.d.points[0].price.min(c.d.points[1].price), c.d.points[0].price.max(c.d.points[1].price));
+    c.label(out, [x0 + 6.0, (y_top + y_bot) * 0.5], format!("Iron Condor {}/{}", c.v.price_text(p_lo), c.v.price_text(p_hi)), Align::Left, None);
+}
+
+/// Vertical spread overlay: capped risk/reward corridor between two strikes.
+fn vertical_spread(c: &Ctx<'_>, p: &[[f64; 2]], out: &mut Vec<Prim>) {
+    if p.len() < 2 {
+        return;
+    }
+    let size = c.v.size();
+    let x0 = p[0][0].min(p[1][0]);
+    let x1 = size[0].max(x0 + 40.0);
+    let y_top = p[0][1].min(p[1][1]);
+    let y_bot = p[0][1].max(p[1][1]);
+    let bullish = c.d.points[1].price >= c.d.points[0].price;
+    let hex = if bullish { GREEN } else { RED };
+    fill_rgb(out, rect_pts([x0, y_top], [x1, y_bot]), 0.14, hex);
+    let rgb = rgb_of(hex);
+    stroke_line(out, [x0, y_top], [x1, y_top], rgb, 1.5, 0.9);
+    stroke_line(out, [x0, y_bot], [x1, y_bot], rgb, 1.5, 0.9);
+    let (p_lo, p_hi) = (c.d.points[0].price.min(c.d.points[1].price), c.d.points[0].price.max(c.d.points[1].price));
+    let dir = if bullish { "Bull Spread" } else { "Bear Spread" };
+    c.label(out, [x0 + 6.0, (y_top + y_bot) * 0.5], format!("{dir} {}/{} (width {})", c.v.price_text(p_lo), c.v.price_text(p_hi), c.v.price_text(p_hi - p_lo)), Align::Left, None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,6 +524,10 @@ mod tests {
             mk(Kind::ShortPut, vec![Anchor { time: 5.0, price: 110.0 }]),
             mk(Kind::LongPut, vec![Anchor { time: 5.0, price: 110.0 }]),
             mk(Kind::ShortCall, vec![Anchor { time: 5.0, price: 110.0 }]),
+            mk(Kind::Straddle, vec![Anchor { time: 5.0, price: 110.0 }]),
+            mk(Kind::Strangle, vec![Anchor { time: 2.0, price: 105.0 }, Anchor { time: 6.0, price: 115.0 }]),
+            mk(Kind::IronCondor, vec![Anchor { time: 2.0, price: 105.0 }, Anchor { time: 6.0, price: 115.0 }]),
+            mk(Kind::VerticalSpread, vec![Anchor { time: 2.0, price: 105.0 }, Anchor { time: 6.0, price: 115.0 }]),
         ];
         for d in cases {
             let mut out = Vec::new();

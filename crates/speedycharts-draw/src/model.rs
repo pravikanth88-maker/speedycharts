@@ -112,6 +112,11 @@ pub enum Kind {
     ShortPut,
     LongPut,
     ShortCall,
+    // M5b P2: multi-leg options overlays.
+    Straddle,
+    Strangle,
+    IronCondor,
+    VerticalSpread,
 }
 
 impl Kind {

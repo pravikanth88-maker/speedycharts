@@ -202,6 +202,10 @@ const ICONS: Record<DrawingKind | "cursor", ReactNode> = {
   short_put: <path {...S} d="M3 18l10-9h8" />,
   long_put: <path {...S} d="M3 8l10 9h8" />,
   short_call: <path {...S} d="M3 8h8l10 9" />,
+  straddle: <path {...S} d="M3 7l9 10 9-10" />,
+  strangle: <path {...S} d="M3 7l5 10h8l5-10" />,
+  iron_condor: <path {...S} d="M2 16h4l3-8h6l3 8h4" />,
+  vertical_spread: <path {...S} d="M3 16h5l8-8h5" />,
 };
 
 const COLORS = ["#2962ff", "#26a69a", "#ef5350", "#ff9800", "#ab47bc", "#ffeb3b", "#90a4ae", "#ffffff"];

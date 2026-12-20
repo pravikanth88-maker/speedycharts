@@ -35,4 +35,14 @@ const wasm = join(root, "target", "wasm32-unknown-unknown", profileDir, "speedyc
 const out = join(root, "packages", "chart", "src", "wasm");
 mkdirSync(out, { recursive: true });
 run(tool("wasm-bindgen"), ["--target", "web", "--out-dir", out, ...(dev ? ["--debug", "--keep-debug"] : []), wasm]);
+if (!dev) {
+  const opt = tool("wasm-opt");
+  const outWasm = join(out, "speedycharts_wasm_bg.wasm");
+  try {
+    run(opt, ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", outWasm, "-o", outWasm]);
+    console.log("wasm-opt -Oz applied");
+  } catch {
+    console.log("wasm-opt not found; skipping post-optimisation (install binaryen for smaller output)");
+  }
+}
 console.log(`speedycharts-wasm (${profile}) -> ${out}`);
