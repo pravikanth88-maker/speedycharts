@@ -220,7 +220,7 @@ Design: [ARCHITECTURE.md section 17](ARCHITECTURE.md#17-option-strategy-valuatio
 
 **Done when:** a 4-leg plan recomputes payoff, Greeks and the price × date grid within one frame while dragging a strike or the IV slider, and the pricing tests agree with reference values to 1e-8.
 
-**Status (2026-12-20):** created `crates/speedycharts-options` (pure Rust, zero GPU/I/O) with Black-76 and Black-Scholes-Merton pricing, analytic Greeks (delta, gamma, vega, theta, rho), Newton-Raphson + bisection IV solver, and multi-leg `Plan` payoff/valuation/breakeven helpers. Unit tests pass (put-call parity, IV round-trip, finite-difference Greeks, iron condor payoff & breakevens). Next: XY payoff pane, strategy plan editor UI, and option-chain provider integration.
+**Status (2026-12-20):** created `crates/speedycharts-options` (pure Rust, zero GPU/I/O) with Black-76 and Black-Scholes-Merton pricing, analytic Greeks (delta, gamma, vega, theta, rho), Newton-Raphson + bisection IV solver, multi-leg `Plan` payoff/valuation/breakeven/`stats` helpers, and Black-76-priced strategy templates (`templates.rs`: straddle, strangle, bull call spread, bear put spread, iron fly, iron condor, butterfly). Unit tests pass. Next: XY payoff pane, strategy plan editor UI, and option-chain provider integration.
 
 ## M11: Profiles (release 0.5)
 
