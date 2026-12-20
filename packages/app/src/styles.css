@@ -320,3 +320,5 @@ button.on { border-color: #2962ff; color: #5b8cff; }
 .draw-drag b { color: #d8dce4; }
 .draw-drag:active { cursor: grabbing; }
 :root[data-theme="light"] .draw-drag b { color: #1f232b; }
+.brand { display: inline-flex; align-items: center; gap: 6px; letter-spacing: -0.01em; }
+.brand img { border-radius: 5px; display: block; }

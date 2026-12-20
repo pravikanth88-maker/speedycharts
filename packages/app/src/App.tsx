@@ -383,7 +383,10 @@ export function App() {
   return (
     <div className="app">
       <header className="toolbar">
-        <strong>SpeedyCharts</strong>
+        <strong className="brand">
+          <img src="/favicon.svg" alt="" width="20" height="20" />
+          SpeedyCharts
+        </strong>
         <button className="symbol-button" title="Change symbol (or just start typing)" onClick={() => setPalette({ kind: "symbol", query: "" })}>
           {(active.timeframe ? labelOf(active.symbol).replace(/, 1 (min|s)$/, "") : labelOf(active.symbol)) || "Symbol"}{" "}
           <span className="muted">▾</span>
