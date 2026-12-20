@@ -1,6 +1,6 @@
 // One chart of a layout: its own engine (worker or main thread), symbol, indicators
 // and drawings. The app links panels through the callbacks (crosshair, time range).
-import { useEffect, useMemo, useReducer, useRef } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   createChart,
   type Backend,
@@ -70,6 +70,8 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
   const pendingSave = useRef<{ key: string; json: string; timer: number } | null>(null);
   const loadedKey = useRef<string | null>(null);
   const drawKey = useMemo(() => drawKeyOf(symbol, entries), [symbol, entries]);
+  const lastDrawState = useRef<DrawingState | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   // Bumped when the chart is rebuilt, so effects that feed it run again.
   const [chartVersion, setChartVersion] = useStateCounter();
 
@@ -87,6 +89,7 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
       onFeedReport: (r) => live && ev.current.onMessage(r.error ?? r.info ?? null),
       onDrawings: (st) => {
         if (!live) return;
+        lastDrawState.current = st;
         ev.current.onDrawings(st);
         scheduleSave(st);
       },
@@ -226,9 +229,108 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     };
   }, [symbol, timeframe, entries, chartVersion]);
 
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [ctxMenu]);
+
+  const ds = lastDrawState.current;
+  const sel = ds?.selected ?? null;
+  const runDrawing = (cmd: Parameters<ChartHandle["drawing"]>[0]) => {
+    chartRef.current?.drawing(cmd);
+    setCtxMenu(null);
+  };
+  const copyJson = (value: unknown, label: string) => {
+    void navigator.clipboard?.writeText(JSON.stringify(value, null, 2)).then(
+      () => ev.current.onMessage(`Copied ${label} JSON`),
+      () => ev.current.onMessage(`Could not copy ${label}`),
+    );
+    setCtxMenu(null);
+  };
+
   return (
-    <div className={active ? "panel active" : "panel"} onPointerDownCapture={onActivate} onFocusCapture={onActivate}>
+    <div
+      className={active ? "panel active" : "panel"}
+      onPointerDownCapture={onActivate}
+      onFocusCapture={onActivate}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onActivate();
+        const rect = e.currentTarget.getBoundingClientRect();
+        setCtxMenu({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+      }}
+    >
       <div className="panel-chart" ref={hostRef} />
+      {ctxMenu && (
+        <div
+          className="ctx-menu"
+          style={{ left: Math.max(4, ctxMenu.x), top: Math.max(4, ctxMenu.y) }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {sel && (
+            <>
+              <div className="ctx-title">Selected drawing</div>
+              <button onClick={() => runDrawing({ op: "style", dashed: !sel.dashed })}>
+                {sel.dashed ? "Solid line" : "Dashed line"}
+              </button>
+              <button onClick={() => copyJson(sel, "drawing")}>Copy drawing JSON</button>
+              <button
+                onClick={() => {
+                  const anchor = sel.points[0];
+                  if (anchor) {
+                    const key = `speedycharts.alerts.${drawKey}`;
+                    try {
+                      const prev = JSON.parse(localStorage.getItem(key) ?? "[]") as unknown[];
+                      prev.push({ id: sel.id, kind: sel.kind, price: anchor.price, time: anchor.time, created: Date.now() });
+                      localStorage.setItem(key, JSON.stringify(prev));
+                      ev.current.onMessage(`Alert saved at ${anchor.price.toFixed(2)}`);
+                    } catch {
+                      ev.current.onMessage("Could not save alert");
+                    }
+                  }
+                  setCtxMenu(null);
+                }}
+              >
+                Add alert at anchor price
+              </button>
+              <button className="danger" onClick={() => runDrawing({ op: "delete" })}>
+                Delete drawing
+              </button>
+              <div className="ctx-sep" />
+            </>
+          )}
+          <button onClick={() => runDrawing({ op: "tool", tool: "cursor" })}>Cursor mode</button>
+          <button disabled={!ds?.canUndo} onClick={() => runDrawing({ op: "undo" })}>
+            Undo
+          </button>
+          <button disabled={!ds?.canRedo} onClick={() => runDrawing({ op: "redo" })}>
+            Redo
+          </button>
+          <div className="ctx-sep" />
+          <button onClick={() => copyJson(ds?.doc ?? { version: 1, layers: [], drawings: [] }, "drawings")}>
+            Copy all drawings JSON
+          </button>
+          <button onClick={() => runDrawing({ op: "tool", tool: "horizontal_line" })}>Add horizontal line</button>
+          <button onClick={() => runDrawing({ op: "tool", tool: "trendline" })}>Add trendline</button>
+          <button
+            onClick={() => {
+              chartRef.current?.setLook({ ...lookRef.current, dataHealth: !lookRef.current.dataHealth });
+              setCtxMenu(null);
+            }}
+          >
+            Toggle data health overlay
+          </button>
+        </div>
+      )}
     </div>
   );
 }
