@@ -231,6 +231,22 @@ importers:
         specifier: ^7.1.2
         version: 7.1.2
 
+  packages/react:
+    dependencies:
+      '@speedycharts/chart':
+        specifier: workspace:*
+        version: link:../chart
+    devDependencies:
+      '@types/react':
+        specifier: ^19.3.4
+        version: 19.3.4
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
+      typescript:
+        specifier: ^7.1.2
+        version: 7.1.2
+
 packages:
 
   '@oxc-project/types@0.163.0':

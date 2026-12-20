@@ -160,6 +160,8 @@ Expands the M5 core from 16 tools to a complete technical-analysis, annotation a
 
 **Done when:** a new user can install, connect a source, and chart within five minutes, and the npm packages embed in a fresh Vite app.
 
+**Status (2026-12-20):** created `@speedycharts/react` (`packages/react`) wrapping `@speedycharts/chart` with a `<SpeedyChart />` component, imperative `ChartHandle` ref, and re-exported types; `scripts/build-wasm.mjs` now runs an optional `wasm-opt -Oz` pass and `speedycharts-wasm` debug-gates panic/log hooks (`release-wasm` measured at ~885 KB Brotli WASM + ~18 KB Brotli JS). All TypeScript packages (`chart`, `react`, `app`) typecheck cleanly. Remaining: publishable ESM build step (un-privatizing `chart`/`react`), installers, and `bench/RESULTS.md`.
+
 ## M8: Analyses that last (release 0.2)
 
 - P0 Analysis model: layers, drawings, notes, view settings (Architecture section 9).

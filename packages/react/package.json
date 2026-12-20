@@ -1,0 +1,27 @@
+{
+  "name": "@speedycharts/react",
+  "version": "0.0.1",
+  "description": "React wrapper for SpeedyCharts GPU financial charts",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "private": true,
+  "main": "src/index.tsx",
+  "types": "src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@speedycharts/chart": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "react": "^19.3.1",
+    "typescript": "^7.1.2"
+  }
+}
