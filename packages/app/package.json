@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "pnpm typecheck && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit -p . && tsc -p tsconfig.node.json"
+    "typecheck": "tsc --noEmit -p . && tsc -p tsconfig.node.json",
+    "test": "node --import ./test/resolve-ts.mjs --test \"test/*.test.mjs\""
   },
   "dependencies": {
     "@speedycharts/chart": "workspace:*",

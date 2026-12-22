@@ -19,6 +19,7 @@ import {
 import { ChartPanel, type PanelEvents, type ShownData } from "./ChartPanel";
 import { bridgePort, fmtBridgeTime, parseBridgeTime, rememberBridge, startBridge, type BridgeHandler, type BridgeStatus } from "./mcpBridge";
 import { DataSources, type OnImported } from "./DataSources";
+import { setLive, useLiveStatus } from "./live";
 import { DebugOverlay } from "./DebugOverlay";
 import { OptionsModal } from "./OptionsModal";
 import { isTauri } from "@tauri-apps/api/core";
@@ -98,6 +99,7 @@ export function App() {
   const [dataOpen, setDataOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const desktop = isTauri();
+  const live = useLiveStatus();
   const [palette, setPalette] = useState<{ kind: "symbol" | "command"; query: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const handles = useRef(new Map<string, ChartHandle>());
@@ -602,6 +604,16 @@ export function App() {
         <button className={watchOpen ? "on" : ""} title="Watchlist (Alt+W)" onClick={() => setWatchOpen((o) => !o)}>
           Watchlist
         </button>
+        {desktop && (
+          <button
+            className={`live-button ${live.state}`}
+            aria-pressed={live.state !== "off"}
+            title={live.text || (live.state === "off" ? "Turn on live Kite prices" : "Live Kite prices (click to turn off)")}
+            onClick={() => (live.state === "login" ? setDataOpen(true) : setLive(live.state === "off"))}
+          >
+            {live.state === "login" ? "Live: log in" : "Live"}
+          </button>
+        )}
         {desktop && (
           <button title="Data sources: Zerodha Kite, NSE and MCX bhavcopy" onClick={() => setDataOpen(true)}>
             Data…

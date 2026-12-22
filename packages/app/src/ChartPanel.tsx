@@ -13,9 +13,12 @@ import {
   type IndicatorDef,
   type RendererInfo,
 } from "@speedycharts/chart";
+import { isTauri } from "@tauri-apps/api/core";
 import { drawingKey, loadDrawings, loadLocalBars, onDrawingsSaved, planTimeframe, saveDrawings, type DataEntry } from "./data";
 import { resampleBars } from "./timeframe";
 import { askNotifyPermission, loadAlerts, makeAlert, notify, saveAlerts, triggered, type PriceAlert } from "./alerts";
+import { followLive, liveKey, useLiveStatus, type LiveSeed } from "./live";
+import { recentBars } from "./liveBars";
 import { FEEDS, DEMO, DEMO_1M, DEMO_INTRADAY } from "./sources";
 import type { ActiveIndicator } from "./Indicators";
 
@@ -99,6 +102,9 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
   drawKeyRef.current = drawKey;
   // Bumped when the chart is rebuilt, so effects that feed it run again.
   const [chartVersion, setChartVersion] = useStateCounter();
+  // The stored Kite series shown, which live prices continue.
+  const [liveSeed, setLiveSeed] = useState<LiveSeed | null>(null);
+  const liveOn = useLiveStatus().state !== "off";
 
   useEffect(() => {
     const el = hostRef.current;
@@ -231,6 +237,7 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     if (!chart || !symbol) return;
     ev.current.onMessage(null);
     ev.current.onData?.(null);
+    setLiveSeed(null);
     const feed = FEEDS[symbol];
     if (feed) {
       chart.setFeed(feed.spec.kind === "binance" && timeframe ? { ...feed.spec, interval: timeframe } : feed.spec);
@@ -265,7 +272,12 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
               intraday: n > 1 && t[n - 1]! - t[n - 2]! < 86_400,
             }
           : null;
+        const seed =
+          isTauri() && entry.store && liveKey(entry)
+            ? { store: entry.store, recent: recentBars(data), timeframe: plan.resample ?? entry.store.timeframe }
+            : null;
         chart.setBars(shown);
+        setLiveSeed(seed);
         ev.current.onData?.(info);
       },
       (e: unknown) => !cancelled && ev.current.onMessage(String(e)),
@@ -274,6 +286,12 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
       cancelled = true;
     };
   }, [symbol, timeframe, entries, chartVersion]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !liveSeed || !liveOn) return;
+    return followLive(chart, liveSeed, (m) => ev.current.onMessage(m));
+  }, [liveSeed, liveOn]);
 
   useEffect(() => {
     if (!ctxMenu) return;

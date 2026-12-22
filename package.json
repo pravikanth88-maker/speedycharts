@@ -4,7 +4,7 @@
   "license": "MIT OR Apache-2.0",
   "packageManager": "pnpm@12.30.1",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   },
   "scripts": {
     "build:wasm": "node scripts/build-wasm.mjs",
@@ -12,6 +12,7 @@
     "dev": "pnpm build:wasm:dev && pnpm --filter @speedycharts/app dev",
     "build": "pnpm build:wasm && pnpm --filter @speedycharts/app build",
     "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @speedycharts/app test",
     "desktop": "pnpm --filter @speedycharts/desktop tauri dev"
   }
 }

@@ -3,7 +3,7 @@
 // bars, updates only the changed tail, and shows the data state (live, replay, stale,
 // disconnected) on the chart. Trades are buffered and handed over once per frame, so a
 // burst costs one chart update.
-import type { FeedSpec } from "./protocol";
+import type { FeedSpec, LiveUpdate } from "./protocol";
 import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
 
 export interface FeedHandle {
@@ -37,6 +37,34 @@ class TickBuffer {
 
 export function startFeed(engine: ChartEngine, spec: FeedSpec, report: FeedReport): FeedHandle {
   return spec.kind === "binance" ? binance(engine, spec, report) : replay(engine, spec);
+}
+
+// ---------------------------------------------------------------------------------
+// The host's own live source: it sends finished and forming bars, not trades.
+
+/** Without a quote for this long, the chart says the data is stale. */
+const HOST_STALE_MS = 60_000;
+
+export interface HostFeed extends FeedHandle {
+  update(u: LiveUpdate): void;
+}
+
+export function hostFeed(engine: ChartEngine, source: string): HostFeed {
+  engine.startFeed("live", source, undefined, "always", 0, false, HOST_STALE_MS, performance.now());
+  return {
+    update: (u) => {
+      if (u.bars && u.bars.time.length > 0) {
+        const b = u.bars;
+        engine.updateBars(b.time, b.open, b.high, b.low, b.close, b.volume);
+      }
+      // The data's own age, so yesterday's last quote never counts as live.
+      const at = performance.now() - Math.max(0, u.ageMs);
+      engine.setFeedConnected(u.connected, at);
+      if (u.connected) engine.feedHeartbeat(at);
+    },
+    flush: () => {},
+    stop: () => engine.stopFeed(),
+  };
 }
 
 // ---------------------------------------------------------------------------------

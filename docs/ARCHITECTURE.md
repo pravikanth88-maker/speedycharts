@@ -457,7 +457,9 @@ The feed hub:
 | Zerodha Kite Connect | Live + history | Indian equities, F&O, currency, MCX. User supplies their own API key and logs in daily through the broker's login flow; the app never stores the broker password |
 | NSE / MCX bhavcopy | EOD history | Exchange daily files: per-contract OHLC, OI, settlement, including expired contracts |
 
-*As built in M6* (`speedycharts-adapters`): Kite history (keys and the day's session in the OS keychain; login on Kite's page with the redirect caught on 127.0.0.1), NSE bhavcopy download (equities and futures, both file formats), and MCX bhavcopy file import. Daily bars are stamped 00:00 UTC of the trading date; futures contracts are named as Kite names them (`NIFTY26DECFUT`). Live Kite quotes come later.
+*As built in M6* (`speedycharts-adapters`): Kite history (keys and the day's session in the OS keychain; login on Kite's page with the redirect caught on 127.0.0.1), NSE bhavcopy download (equities and futures, both file formats), and MCX bhavcopy file import. Daily bars are stamped 00:00 UTC of the trading date; futures contracts are named as Kite names them (`NIFTY26DECFUT`). Live quotes: below.
+
+*Live Kite prices* (desktop app): `speedycharts-adapters/src/ticker.rs` holds one WebSocket on its own thread and hands parsed quotes to the shell, which sends them to the page as `kite-live` events named by instrument (`NSE:RELIANCE`). The address carries the access token, so errors never include it; order updates that Kite sends on the same socket are dropped unread. In the page, `live.ts` shares the connection between charts and the watchlist, and `liveBars.ts` turns quotes into bars with the same bar boundaries as stored data. `ChartHandle.updateLive` passes the bars on with the age of the data by the exchange's clock, which sets the badge.
 | Others | — | Contributions welcome via the adapter trait (Upstox, Dhan, Alpaca, Polygon, Yahoo-style CSV, …) |
 
 Credentials (API keys, access tokens) are stored in the OS keychain, never in config files or logs.

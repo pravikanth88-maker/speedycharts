@@ -1,19 +1,25 @@
 //! Data-source commands: Zerodha Kite (keys, daily login, search, history) and the NSE
 //! and MCX bhavcopy importers. Long jobs run off the UI thread and report progress as
-//! `data-progress` events. Keys and tokens stay in the OS keychain: none of these
+//! `data-progress` events; live Kite quotes arrive as `kite-live` events. Keys and tokens stay in the OS keychain: none of these
 //! commands returns or logs them.
 
 use chrono::NaiveDate;
 use serde::Serialize;
-use speedycharts_adapters::{kite, mcx, nse};
+use speedycharts_adapters::{kite, mcx, nse, ticker};
 use speedycharts_store::{ParquetBarStore, default_root};
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State};
 
-/// Today's Kite instrument list (fetched once a day), and the login's cancel switch.
+/// Today's Kite instrument list (fetched once a day), the login's cancel switch, and the
+/// live connection.
 #[derive(Default)]
 pub struct Sources {
+    live: Mutex<Option<Live>>,
+    /// One catch-up at a time: they share Kite's rate limit and may touch one series.
+    catch_up: Mutex<()>,
     instruments: Mutex<Option<(NaiveDate, Vec<kite::Instrument>)>>,
     cancel_login: AtomicBool,
 }
@@ -83,6 +89,7 @@ pub fn kite_login_cancel(sources: State<'_, Sources>) {
 
 #[tauri::command]
 pub async fn kite_logout(sources: State<'_, Sources>, forget_keys: bool) -> Result<(), String> {
+    *sources.live.lock().map_err(|e| e.to_string())? = None;
     *sources.instruments.lock().map_err(|e| e.to_string())? = None;
     blocking(move || kite::logout(forget_keys).map_err(|e| e.0)).await
 }
@@ -164,6 +171,120 @@ pub async fn kite_fetch(
     .await
 }
 
+/// The names the page knows instruments by ("NSE:RELIANCE"), by Kite token.
+type Names = Arc<Mutex<BTreeMap<u32, String>>>;
+
+struct Live {
+    ticker: ticker::Ticker,
+    names: Names,
+}
+
+#[derive(Clone, Serialize)]
+struct NamedQuote {
+    key: String,
+    #[serde(flatten)]
+    quote: ticker::Quote,
+}
+
+/// The `kite-live` event.
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum LiveEvent {
+    Quotes { quotes: Vec<NamedQuote> },
+    Status { connected: bool, text: String },
+}
+
+fn live_event(names: &Names, e: ticker::Event) -> Option<LiveEvent> {
+    let status = |connected, text| LiveEvent::Status { connected, text };
+    Some(match e {
+        ticker::Event::Connected => status(true, String::new()),
+        ticker::Event::Disconnected { why, retry_secs } => status(
+            false,
+            format!("Kite: {why}; trying again in {retry_secs} s"),
+        ),
+        ticker::Event::Stopped(why) => status(false, why),
+        ticker::Event::Quotes(q) => {
+            let names = names.lock().ok()?;
+            LiveEvent::Quotes {
+                quotes: q
+                    .into_iter()
+                    .filter_map(|quote| {
+                        let key = names.get(&quote.token)?.clone();
+                        Some(NamedQuote { key, quote })
+                    })
+                    .collect(),
+            }
+        }
+    })
+}
+
+/// Stream live quotes for exactly these instruments ("NSE:RELIANCE"); an empty list
+/// closes the connection. Returns the ones Kite doesn't list today.
+#[tauri::command]
+pub async fn kite_live_set(app: AppHandle, keys: Vec<String>) -> Result<Vec<String>, String> {
+    blocking(move || {
+        let sources = tauri::Manager::state::<Sources>(&app);
+        if keys.is_empty() {
+            *sources.live.lock().map_err(|e| e.to_string())? = None;
+            return Ok(Vec::new());
+        }
+        let list = instruments(&sources)?;
+        let mut wanted: BTreeSet<String> = keys.into_iter().collect();
+        let mut names = BTreeMap::new();
+        for i in &list {
+            if let Some(key) = wanted.take(&format!("{}:{}", i.exchange, i.symbol)) {
+                names.insert(i.token, key);
+            }
+        }
+        let tokens: BTreeSet<u32> = names.keys().copied().collect();
+        let mut live = sources.live.lock().map_err(|e| e.to_string())?;
+        match live.as_ref().filter(|l| l.ticker.running()) {
+            _ if tokens.is_empty() => *live = None,
+            Some(l) => {
+                *l.names.lock().map_err(|e| e.to_string())? = names;
+                l.ticker.set(tokens);
+            }
+            None => {
+                let names: Names = Arc::new(Mutex::new(names));
+                let (app, shared) = (app.clone(), names.clone());
+                let ticker = ticker::Ticker::start(tokens, move |e| {
+                    if let Some(e) = live_event(&shared, e) {
+                        let _ = app.emit("kite-live", e);
+                    }
+                });
+                *live = Some(Live { ticker, names });
+            }
+        }
+        Ok(wanted.into_iter().collect())
+    })
+    .await
+}
+
+/// Bring a stored Kite series up to now with Kite's own candles. Returns the bars
+/// fetched (from the day of the newest stored bar), as [`crate::encode_bars`] lays them out.
+#[tauri::command]
+pub async fn kite_catch_up(
+    app: AppHandle,
+    exchange: String,
+    symbol: String,
+    timeframe: String,
+) -> Result<Response, String> {
+    blocking(move || {
+        let sources = tauri::Manager::state::<Sources>(&app);
+        let _one = sources.catch_up.lock().map_err(|e| e.to_string())?;
+        let list = instruments(&sources)?;
+        let inst = list
+            .iter()
+            .find(|i| i.exchange == exchange && i.symbol == symbol)
+            .ok_or(format!("Kite has no {exchange}:{symbol} today"))?;
+        let mut client = kite::Client::from_keychain().map_err(|e| e.0)?;
+        let bars = kite::catch_up(&store(), &mut client, inst, &timeframe, ist_today())
+            .map_err(|e| e.0)?;
+        Ok(Response::new(crate::encode_bars(&bars)))
+    })
+    .await
+}
+
 /// Download NSE bhavcopies for a date range into the store.
 #[tauri::command]
 pub async fn nse_download(
@@ -217,4 +338,31 @@ pub async fn bhav_import(kind: String, files: Vec<Vec<u8>>) -> Result<Imported, 
         _ => Err(format!("unknown bhavcopy kind {kind}")),
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_events_name_instruments_and_drop_unknown_tokens() {
+        let names: Names = Arc::new(Mutex::new([(1, "NSE:RELIANCE".to_string())].into()));
+        let quote = |token| ticker::Quote {
+            token,
+            last: 10.5,
+            ..Default::default()
+        };
+        let e = live_event(&names, ticker::Event::Quotes(vec![quote(1), quote(2)])).unwrap();
+        let v = serde_json::to_value(e).unwrap();
+        assert_eq!(v["type"], "quotes");
+        assert_eq!(v["quotes"].as_array().unwrap().len(), 1);
+        assert_eq!(v["quotes"][0]["key"], "NSE:RELIANCE");
+        assert_eq!(v["quotes"][0]["last"], 10.5);
+        assert_eq!(v["quotes"][0]["prevClose"], 0.0);
+        let v = serde_json::to_value(live_event(&names, ticker::Event::Connected)).unwrap();
+        assert_eq!(
+            (&v["type"], &v["connected"]),
+            (&"status".into(), &true.into())
+        );
+    }
 }

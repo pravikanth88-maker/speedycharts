@@ -340,3 +340,10 @@ button.on { border-color: #2962ff; color: #5b8cff; }
   color: #26a69a;
   border-color: #26a69a;
 }
+
+/* Live Kite prices: a dot shows the connection. */
+.live-button::before { content: "●"; margin-right: 4px; color: #787b86; }
+.live-button.connected::before { color: #26a69a; }
+.live-button.connecting::before,
+.live-button.login::before { color: #f5a623; }
+.live-button.down::before { color: #ef5350; }

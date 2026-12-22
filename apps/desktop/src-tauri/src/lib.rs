@@ -162,6 +162,8 @@ pub fn run() {
             sources::kite_logout,
             sources::kite_search,
             sources::kite_fetch,
+            sources::kite_live_set,
+            sources::kite_catch_up,
             sources::nse_download,
             sources::bhav_import
         ])

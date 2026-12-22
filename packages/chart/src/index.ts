@@ -37,6 +37,7 @@ import type {
   LineCap,
   LineStyle,
   FeedSpec,
+  LiveUpdate,
   FromWorker,
   MagnetMode,
   IndicatorDef,
@@ -73,6 +74,7 @@ export type {
   LineCap,
   LineStyle,
   FeedSpec,
+  LiveUpdate,
   FrameStats,
   IndicatorDef,
   IndicatorSpec,
@@ -121,6 +123,11 @@ export interface ChartHandle {
    * `setBars`, `setSyntheticBars` or `null` stop it.
    */
   setFeed(spec: FeedSpec | null): void;
+  /**
+   * Keep the bars from `setBars` current from your own live source: sends newer bars and
+   * how old the data is, which the chart's badge shows. Null ends it; the bars stay.
+   */
+  updateLive(update: LiveUpdate | null): void;
   /** Change chart style, price scale, volume placement and/or theme. */
   setLook(look: ChartLook): void;
   /** The built-in indicators; resolves with `ready`. */
@@ -414,6 +421,7 @@ function workerHost(
     setBars: (d) => data({ type: "bars", data: d }),
     setSyntheticBars: (count, seed = 1, intraday = false) => data({ type: "synthetic", count, seed, intraday }),
     setFeed: (spec) => send({ type: "feed", spec }),
+    updateLive: (update) => send({ type: "live", update }),
     setLook: (look) => send({ type: "look", look }),
     indicatorCatalog,
     drawingCatalog,
@@ -543,6 +551,7 @@ function mainThreadHost(
         if (spec) pendingData = null;
       }
     },
+    updateLive: (update) => loop?.live(update),
     setLook: (l) => {
       look = { ...look, ...l };
       loop?.options(l);

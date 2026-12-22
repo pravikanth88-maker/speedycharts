@@ -103,6 +103,10 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
         if (msg.spec) pendingData = null;
       }
       break;
+    case "live":
+      // Before the engine is up there are no bars to update; the host sends again.
+      loop?.live(msg.update);
+      break;
     case "look":
       look = { ...look, ...msg.look };
       loop?.options(msg.look);

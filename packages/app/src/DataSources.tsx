@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
+import { syncLive } from "./live";
 
 interface KiteStatus {
   has_keys: boolean;
@@ -131,7 +132,11 @@ function KitePane({ busy, run, onImported }: PaneProps) {
   const [tf, setTf] = useState("1d");
   const [from, setFrom] = useState(isoDaysAgo(365 * 20));
 
-  const refresh = () => invoke<KiteStatus>("kite_status").then(setStatus, () => setStatus(null));
+  // A login or logout also starts or stops live prices.
+  const refresh = () =>
+    invoke<KiteStatus>("kite_status")
+      .then(setStatus, () => setStatus(null))
+      .then(syncLive);
   useEffect(() => void refresh(), []);
 
   // Search as you type, once logged in.
@@ -306,7 +311,8 @@ function KitePane({ busy, run, onImported }: PaneProps) {
           Fetch {pick ? `${pick.exchange}:${pick.symbol}` : ""}
         </button>
       </div>
-      <p className="muted">Kite keeps about 20 years of daily bars, and minute bars from 2015. Fetching again adds only what is new.</p>
+      <p className="muted">Kite keeps about 20 years of daily bars, and minute bars from 2015. Fetching again adds only what is new. Charts
+        of fetched instruments stay live while you are logged in (the Live button turns that off).</p>
     </div>
   );
 }

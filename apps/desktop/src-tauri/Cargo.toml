@@ -21,3 +21,6 @@ speedycharts-store.workspace = true
 speedycharts-adapters.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

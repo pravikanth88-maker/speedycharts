@@ -23,7 +23,7 @@ export interface DataEntry {
   store?: StoreSeries;
 }
 
-interface StoreSeries {
+export interface StoreSeries {
   source: string;
   instrument: string;
   timeframe: string;
@@ -68,6 +68,16 @@ async function webStoreList(): Promise<StoreSeries[]> {
   }
 }
 
+export type Columns = Pick<BarData, "time" | "open" | "high" | "low" | "close" | "volume">;
+
+/** The shell's binary bars: u64 count, then six f64 columns (time, open, high, low,
+ *  close, volume), little-endian. */
+export function decodeBars(buf: ArrayBuffer): Columns {
+  const n = Number(new DataView(buf).getBigUint64(0, true));
+  const col = (i: number) => new Float64Array(buf.slice(8 + i * n * 8, 8 + (i + 1) * n * 8));
+  return { time: col(0), open: col(1), high: col(2), low: col(3), close: col(4), volume: col(5) };
+}
+
 async function loadStore(s: StoreSeries): Promise<BarData> {
   const q = { source: s.source, instrument: s.instrument, timeframe: s.timeframe };
   let buf: ArrayBuffer;
@@ -78,20 +88,12 @@ async function loadStore(s: StoreSeries): Promise<BarData> {
     if (!res.ok) throw new Error(`could not load ${s.instrument} ${s.timeframe}: HTTP ${res.status}`);
     buf = await res.arrayBuffer();
   }
-  // u64 count, then six f64 columns (time, open, high, low, close, volume), little-endian.
-  const n = Number(new DataView(buf).getBigUint64(0, true));
-  const col = (i: number) => new Float64Array(buf.slice(8 + i * n * 8, 8 + (i + 1) * n * 8));
   const detail = [s.exchange, s.timeframe.toUpperCase(), `${s.source} data`].filter(Boolean).join(" · ");
   return {
     symbol: s.instrument,
     detail,
     utcOffsetSecs: s.utcOffsetSecs,
-    time: col(0),
-    open: col(1),
-    high: col(2),
-    low: col(3),
-    close: col(4),
-    volume: col(5),
+    ...decodeBars(buf),
   };
 }
 

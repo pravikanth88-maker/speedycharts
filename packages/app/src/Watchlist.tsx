@@ -2,6 +2,7 @@
 // app store. Clicking a row shows that symbol on the active chart.
 import { useEffect, useState } from "react";
 import { docDelete, docList, docPut, loadLocalBars, type DataEntry } from "./data";
+import { liveKey, useQuote } from "./live";
 import { DEMOS, FEEDS } from "./sources";
 
 interface Quote {
@@ -37,7 +38,9 @@ export function labelOf(symbol: string): string {
 const fmt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: v < 10 ? 4 : 2, minimumFractionDigits: 2 });
 
 function Row({ symbol, entry, active, onPick, onRemove }: { symbol: string; entry?: DataEntry; active: boolean; onPick: () => void; onRemove: () => void }) {
-  const [q, setQ] = useState<Quote | null>(null);
+  const [stored, setQ] = useState<Quote | null>(null);
+  const live = useQuote(liveKey(entry));
+  const q = live && live.last > 0 ? { last: live.last, change: live.prevClose > 0 ? (live.last / live.prevClose - 1) * 100 : 0 } : stored;
   useEffect(() => {
     let live = true;
     void quoteOf(entry).then((v) => live && setQ(v));

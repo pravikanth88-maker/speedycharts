@@ -6,6 +6,7 @@
 //!   scripted downloads).
 //! - [`kite`]: Zerodha Kite Connect: the user's own API key, the broker's daily login,
 //!   instruments and historical candles.
+//! - [`ticker`]: Kite's live quotes over its WebSocket (market data only).
 //! - [`secrets`]: API keys and access tokens live in the OS keychain only.
 //!
 //! Each importer writes daily or intraday bars into the local store
@@ -16,6 +17,7 @@ pub mod login;
 pub mod mcx;
 pub mod nse;
 pub mod secrets;
+pub mod ticker;
 
 use speedycharts_model::Bars;
 use speedycharts_store::{BarStore, SeriesKey, SeriesMeta};

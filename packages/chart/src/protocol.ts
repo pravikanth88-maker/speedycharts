@@ -83,6 +83,17 @@ export interface IndicatorSpec {
   overlay?: boolean;
 }
 
+/** Newer bars for a chart whose host has its own live source (`ChartHandle.updateLive`). */
+export interface LiveUpdate {
+  /** Shown on the badge, e.g. "Kite". */
+  source: string;
+  connected: boolean;
+  /** Age of the newest data in ms, by the source's own clock. */
+  ageMs: number;
+  /** Replaces every bar from its first time on; later bars are appended. */
+  bars?: Pick<BarData, "time" | "open" | "high" | "low" | "close" | "volume">;
+}
+
 /**
  * A streaming source. The chart loads its history, then streams trades into bars of
  * `interval` ("1s", "1m", "5m", "1h", "1d", …) and shows the data state on the chart.
@@ -382,6 +393,8 @@ export type ToWorker =
   /** Add or replace indicator `id`; `spec` null removes it. */
   | { type: "indicator"; id: number; spec: IndicatorSpec | null }
   | { type: "feed"; spec: FeedSpec | null }
+  /** Null: the live source is gone; the bars stay. */
+  | { type: "live"; update: LiveUpdate | null }
   | { type: "drawing"; command: DrawingCommand }
   /** Linked charts: another chart's crosshair time (UTC seconds), or null. */
   | { type: "link"; time: number | null }

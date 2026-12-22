@@ -2,7 +2,7 @@
 // decide whether to draw, draws the engine's labels on the text layer, and records
 // timing. The engine does no GPU work when idle.
 import { absNow, type InputSnapshot } from "./control-block";
-import { startFeed, type FeedHandle, type FeedReport } from "./feed";
+import { hostFeed, startFeed, type FeedHandle, type FeedReport, type HostFeed } from "./feed";
 import type {
   ChartLook,
   DataCommand,
@@ -10,6 +10,7 @@ import type {
   DrawingCommand,
   DrawingState,
   FeedSpec,
+  LiveUpdate,
   IndicatorDef,
   IndicatorSpec,
 } from "./protocol";
@@ -26,6 +27,8 @@ export interface LoopHandle {
   options(o: ChartLook): void;
   /** Start a streaming source (replacing any other), or stop it with null. */
   feed(spec: FeedSpec | null): void;
+  /** Bars and state from the host's own live source; null ends it (the bars stay). */
+  live(update: LiveUpdate | null): void;
   /** Apply a drawing command. Returns an error message, if any. */
   drawing(command: DrawingCommand): string | null;
   /** Linked charts: another chart's crosshair time (UTC seconds), or null. */
@@ -127,6 +130,7 @@ export function runLoop(
   let hover: number | null = null;
   let viewVersion = 0;
   let feed: FeedHandle | null = null;
+  let hostLive: HostFeed | null = null; // `feed`, when the host sends the bars
   let ticksSeen = 0;
   let ticksAt = performance.now();
   let cursor = "";
@@ -239,13 +243,27 @@ export function runLoop(
     setContinuous: (on) => engine.setContinuous(on),
     data: (command) => {
       feed?.stop();
-      feed = null;
+      feed = hostLive = null;
       applyData(engine, command);
     },
     feed: (spec) => {
       feed?.stop();
+      hostLive = null;
       feed = spec ? startFeed(engine, spec, onFeed) : null;
       ticksSeen = 0;
+    },
+    live: (update) => {
+      if (!update) {
+        if (!hostLive) return;
+        hostLive.stop();
+        feed = hostLive = null;
+        return;
+      }
+      if (!hostLive) {
+        feed?.stop();
+        feed = hostLive = hostFeed(engine, update.source);
+      }
+      hostLive.update(update);
     },
     options: (o) => applyLook(engine, o),
     drawing: (command) => {
@@ -260,7 +278,7 @@ export function runLoop(
     view: (left, right) => engine.setViewTimes(left, right),
     stop: () => {
       feed?.stop();
-      feed = null;
+      feed = hostLive = null;
       running = false;
       cancel(id);
     },

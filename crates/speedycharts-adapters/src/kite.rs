@@ -375,12 +375,24 @@ pub fn parse_candles(body: &[u8], daily: bool) -> Result<Bars> {
     Ok(out)
 }
 
+/// Wait until the next request may go out. Kite's limit is per user, so every client in
+/// the process shares the spacing.
+fn wait_turn() {
+    static NEXT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    let at = {
+        let mut next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
+        let at = next.map_or_else(Instant::now, |t| t.max(Instant::now()));
+        *next = Some(at + MIN_INTERVAL);
+        at
+    };
+    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+}
+
 /// A logged-in client.
 pub struct Client {
     http: reqwest::blocking::Client,
     api_key: String,
     access_token: String,
-    last: Option<Instant>,
 }
 
 impl Client {
@@ -396,7 +408,6 @@ impl Client {
             http: http()?,
             api_key,
             access_token: sess.access_token,
-            last: None,
         })
     }
 
@@ -404,12 +415,7 @@ impl Client {
         let mut attempt = 0u64;
         loop {
             attempt += 1;
-            if let Some(t) = self.last
-                && t.elapsed() < MIN_INTERVAL
-            {
-                std::thread::sleep(MIN_INTERVAL - t.elapsed());
-            }
-            self.last = Some(Instant::now());
+            wait_turn();
             let r = self
                 .http
                 .get(format!("{API}{path}"))
@@ -514,6 +520,80 @@ pub fn fetch_into(
         .read(&SeriesKey::new("kite", &inst.symbol, tf), None, None)?
         .len();
     Ok((fetched, total))
+}
+
+/// Bring a stored Kite series up to now: fetch from the day of its newest bar (which may
+/// have been stored half-finished) to today, and store the finished ones. Returns every
+/// bar fetched, the one still forming included.
+pub fn catch_up(
+    store: &dyn BarStore,
+    client: &mut Client,
+    inst: &Instrument,
+    timeframe: &str,
+    today: NaiveDate,
+) -> Result<Bars> {
+    let tf = interval(timeframe)
+        .ok_or_else(|| Error(format!("Kite has no {timeframe} candles")))?
+        .1;
+    let key = SeriesKey::new("kite", &inst.symbol, tf);
+    // A month back is enough to find the newest bar of a series in use; older ones
+    // need the whole read.
+    let recent = crate::day_time(today) - 30 * 86_400;
+    let mut stored = store.read(&key, Some(recent), None)?;
+    if stored.is_empty() {
+        stored = store.read(&key, None, None)?;
+    }
+    let from = catch_up_from(stored.time.last().copied(), today)
+        .ok_or_else(|| Error(format!("no stored {tf} bars for {}", inst.symbol)))?;
+    let bars = client.history(inst.token, tf, from, today, &mut |_, _| {})?;
+    let done = finished(&bars, tf, Utc::now().timestamp());
+    if !done.is_empty() {
+        let meta = SeriesMeta {
+            exchange: inst.exchange.clone(),
+            utc_offset_secs: IST,
+        };
+        store.write(&key, &meta, &done)?;
+    }
+    Ok(bars)
+}
+
+/// The bars whose time is over at `now` (a day is over at midnight IST).
+fn finished(b: &Bars, timeframe: &str, now: i64) -> Bars {
+    let secs = match timeframe {
+        // Stamped 00:00 UTC of an IST date.
+        "1d" => 86_400 - IST,
+        "1h" => 3600,
+        m => m.trim_end_matches('m').parse::<i64>().unwrap_or(1) * 60,
+    };
+    let mut out = Bars::default();
+    for i in (0..b.len()).filter(|&i| b.time[i] + secs <= now) {
+        out.push(
+            b.time[i],
+            b.open[i],
+            b.high[i],
+            b.low[i],
+            b.close[i],
+            b.volume[i],
+        );
+    }
+    out
+}
+
+/// The first date to fetch again: the IST date of the newest stored bar.
+fn catch_up_from(last: Option<i64>, today: NaiveDate) -> Option<NaiveDate> {
+    let d = DateTime::<Utc>::from_timestamp(last? + IST, 0)?.date_naive();
+    Some(d.min(today))
+}
+
+/// The WebSocket address for live quotes. It carries the day's access token, so it is
+/// never logged or shown.
+pub(crate) fn ticker_url() -> Result<String> {
+    let c = Client::from_keychain()?;
+    let mut u = url::Url::parse("wss://ws.kite.trade/").unwrap();
+    u.query_pairs_mut()
+        .append_pair("api_key", &c.api_key)
+        .append_pair("access_token", &c.access_token);
+    Ok(u.to_string())
 }
 
 /// The instrument a saved Kite reply belongs to, from its file name
@@ -792,5 +872,32 @@ mod tests {
         assert_eq!(search(&list, "nifty", 5)[0].symbol, "NIFTY 50");
         assert_eq!(search(&list, "BSE:RELIANCE", 5).len(), 1);
         assert_eq!(search(&list, "RELIANCE26DEC1300CE", 5).len(), 1);
+    }
+
+    #[test]
+    fn catch_up_starts_on_the_day_of_the_newest_bar() {
+        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let today = d("2026-12-22");
+        // 2026-12-18 15:29 IST, and a daily bar stamped 00:00 UTC of its date.
+        let minute = crate::day_time(d("2026-12-18")) + 15 * 3600 + 29 * 60 - IST;
+        assert_eq!(catch_up_from(Some(minute), today), Some(d("2026-12-18")));
+        let daily = crate::day_time(d("2026-12-18"));
+        assert_eq!(catch_up_from(Some(daily), today), Some(d("2026-12-18")));
+        assert_eq!(catch_up_from(None, today), None);
+    }
+
+    #[test]
+    fn only_finished_bars_are_stored() {
+        let mut b = Bars::default();
+        for t in [0, 300, 600] {
+            b.push(t, 1.0, 1.0, 1.0, 1.0, 1.0);
+        }
+        assert_eq!(finished(&b, "5m", 899).time, vec![0, 300]);
+        assert_eq!(finished(&b, "5m", 900).time, vec![0, 300, 600]);
+        // A daily bar is over at midnight IST, 18:30 UTC.
+        let mut d = Bars::default();
+        d.push(0, 1.0, 1.0, 1.0, 1.0, 1.0);
+        assert!(finished(&d, "1d", 86_400 - IST - 1).is_empty());
+        assert_eq!(finished(&d, "1d", 86_400 - IST).len(), 1);
     }
 }

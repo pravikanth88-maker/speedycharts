@@ -81,15 +81,15 @@ function sessionOpen(exchange: string): number {
 }
 
 /**
- * Aggregate bars into `target` bars: open of the first, highest high, lowest low, close of
- * the last, summed volume. Intraday bars start at the session open (09:15 on NSE);
- * daily bars are stamped 00:00 UTC of the local date, weeks start on Monday.
+ * The start of the `target` bar that holds a time (UTC seconds). Intraday bars start at
+ * the session open (09:15 on NSE); daily bars are stamped 00:00 UTC of the local date,
+ * weeks start on Monday.
  */
-export function resampleBars(d: BarData, target: string, exchange = ""): BarData {
-  const off = d.utcOffsetSecs;
+export function barStarter(target: string, utcOffsetSecs: number, exchange = ""): (t: number) => number {
+  const off = utcOffsetSecs;
   const secs = tfSeconds(target) ?? DAY;
   const open = sessionOpen(exchange);
-  const start = (t: number): number => {
+  return (t) => {
     const local = t + off;
     const day = Math.floor(local / DAY);
     if (secs < DAY) {
@@ -108,6 +108,14 @@ export function resampleBars(d: BarData, target: string, exchange = ""): BarData
     }
     return day * DAY;
   };
+}
+
+/**
+ * Aggregate bars into `target` bars (see `barStarter`): open of the first, highest high,
+ * lowest low, close of the last, summed volume.
+ */
+export function resampleBars(d: BarData, target: string, exchange = ""): BarData {
+  const start = barStarter(target, d.utcOffsetSecs, exchange);
   const n = d.time.length;
   const time = new Float64Array(n);
   const o = new Float64Array(n);
