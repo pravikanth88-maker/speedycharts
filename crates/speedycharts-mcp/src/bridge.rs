@@ -35,6 +35,8 @@ struct Inner {
     queue: VecDeque<Value>,
     results: HashMap<u64, Value>,
     last_poll: Option<Instant>,
+    /// Counts polls, so that only the newest takes commands.
+    polls: u64,
     /// Ids handed to the app and not answered yet.
     taken: Vec<u64>,
 }
@@ -126,14 +128,19 @@ impl Bridge {
         }
     }
 
-    /// The next command for the app, waiting up to `wait` for one.
+    /// The next command for the app, waiting up to `wait` for one. A page that reloads
+    /// leaves its last poll waiting here, so a command goes only to the newest poll.
     fn next(&self, wait: Duration) -> Option<Value> {
         let (lock, cv) = &*self.inner;
         let deadline = Instant::now() + wait;
         let mut s = lock.lock().unwrap();
+        s.polls += 1;
+        let mine = s.polls;
         loop {
             s.last_poll = Some(Instant::now());
-            if let Some(c) = s.queue.pop_front() {
+            if s.polls == mine
+                && let Some(c) = s.queue.pop_front()
+            {
                 if let Some(id) = c["id"].as_u64() {
                     s.taken.push(id);
                 }
@@ -267,6 +274,22 @@ mod tests {
         t.join().unwrap();
         // Answers to unknown ids are refused.
         assert!(b.answer(json!({ "id": 99, "ok": true })).is_err());
+    }
+
+    #[test]
+    fn a_poll_left_by_a_reloaded_page_takes_no_commands() {
+        let b = Arc::new(Bridge::default());
+        let poll = |b: &Arc<Bridge>| {
+            let b = b.clone();
+            std::thread::spawn(move || b.next(Duration::from_millis(600)))
+        };
+        let old = poll(&b);
+        std::thread::sleep(Duration::from_millis(100));
+        let new = poll(&b);
+        std::thread::sleep(Duration::from_millis(100));
+        let _ = b.call("state", json!({}), Duration::from_millis(200));
+        assert!(old.join().unwrap().is_none());
+        assert_eq!(new.join().unwrap().unwrap()["cmd"], "state");
     }
 
     #[test]

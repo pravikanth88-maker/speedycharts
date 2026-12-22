@@ -2,8 +2,8 @@
 
 `speedycharts-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server. It lets an AI assistant such as Claude Desktop, Claude Code or any other MCP client work with your charts:
 
-- **Offline tools** read the local store directly. They need no app running and no GPU: list series, read bars, compute indicators, and render chart snapshots as PNG images.
-- **Live tools** drive an open SpeedyCharts window: open a chart, add indicators, draw levels, trendlines and other shapes, list or clear drawings, and set the visible range.
+- **Offline tools** read the local store directly. They need no app running and no GPU: list series, read bars, compute indicators, render chart snapshots, and draw any of 105 chart types (bar, pie, treemap, Sankey, heatmap, 3D, efficient frontier and more) as PNG or SVG.
+- **Live tools** drive an open SpeedyCharts window: open a chart, show any chart type in the Charts window, add indicators, draw levels, trendlines and other shapes, list or clear drawings, and set the visible range.
 
 It is view-only. SpeedyCharts has no trading, and nothing here can place or change an order anywhere.
 
@@ -69,15 +69,37 @@ How it works: the server listens on `127.0.0.1:8779`. The app long-polls it for 
 | `list_indicators` | no | Built-in indicators with their parameters and outputs |
 | `indicator` | no | An indicator's latest values, computed by the same Rust code the chart uses |
 | `snapshot` | no | A candlestick chart as a PNG image, with volume, indicators (overlays and panes) and price levels |
+| `list_chart_types` | no | The 105 chart types by group; for one type, what it reads and an example |
+| `chart` | no | Any chart type as a PNG or SVG, from data in the request or from stored `symbols` |
 | `list_drawing_tools` | no | Drawing tools `draw` accepts, and how many points each needs |
 | `app_status` | yes | Whether a window is linked; its symbol, timeframe, indicators, drawings and visible range |
 | `open_chart` | yes | Show a symbol, optionally at a timeframe |
+| `show_chart` | yes | The same chart in the app's Charts window, where you can point at values, change it and export it |
 | `add_indicator`, `remove_indicators` | yes | Change the active chart's indicators |
 | `draw_level`, `draw_trendline`, `draw` | yes | Place drawings; `draw` takes any fixed-point tool (rectangle, Fibonacci retracement, channel, text, arrows, positions and more) |
 | `list_drawings`, `clear_drawings` | yes | Read or remove the active chart's drawings; Ctrl+Z in the app undoes a clear |
 | `set_visible_range` | yes | Scroll and zoom to a date range |
 
 **Times** are `YYYY-MM-DD` or `"YYYY-MM-DD HH:MM"` in the exchange's time, or Unix seconds. **Timeframes** are `1m`, `5m`, `15m`, `1h`, `1d`, `1w` and `1M`. A longer timeframe is built from shorter stored bars when needed (for example, 1-hour bars from 1-minute bars in NSE session hours).
+
+## Describing a chart
+
+`chart` and `show_chart` take one flat JSON description. Name the columns, or leave them out to have them guessed:
+
+```json
+{
+  "type": "stacked bar",
+  "title": "Sales",
+  "data": [
+    { "month": "Jan", "shop": 120, "online": 30 },
+    { "month": "Feb", "shop": 90, "online": 65 }
+  ],
+  "x": "month",
+  "y": ["shop", "online"]
+}
+```
+
+`data` is a list of rows, an object of columns, or `{ "columns": [...], "rows": [...] }`. Instead of `data`, give `symbols` (with `timeframe`, and `from`, `to` or `last`) to use stored prices. `list_chart_types` with a `type` shows that type's columns and options.
 
 ## Things to ask
 

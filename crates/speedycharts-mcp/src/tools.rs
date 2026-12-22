@@ -22,7 +22,7 @@ pub struct Reply {
 }
 
 impl Reply {
-    fn text(t: impl Into<String>) -> Self {
+    pub fn text(t: impl Into<String>) -> Self {
         Reply {
             content: vec![json!({ "type": "text", "text": t.into() })],
             structured: None,
@@ -52,6 +52,14 @@ const TIME_DESC: &str = "Bar time: YYYY-MM-DD, \"YYYY-MM-DD HH:MM\" (exchange ti
 
 /// Tool definitions for `tools/list`.
 pub fn definitions() -> Value {
+    let mut all = own_definitions();
+    if let Some(list) = all.as_array_mut() {
+        list.extend(crate::plots::definitions());
+    }
+    all
+}
+
+fn own_definitions() -> Value {
     let series = |extra: &str, required: &[&str]| -> Value {
         let props = format!(
             "{{{SERIES_ARGS}{}{extra}}}",
@@ -207,13 +215,13 @@ pub fn definitions() -> Value {
     ])
 }
 
-fn s<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
+pub fn s<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
     a.get(k)
         .and_then(Value::as_str)
         .filter(|v| !v.trim().is_empty())
 }
 
-fn n(a: &Value, k: &str, d: u64, max: u64) -> usize {
+pub fn n(a: &Value, k: &str, d: u64, max: u64) -> usize {
     a.get(k).and_then(Value::as_u64).unwrap_or(d).clamp(1, max) as usize
 }
 
@@ -242,6 +250,9 @@ impl Tools {
             "list_indicators" => Ok(list_indicators()),
             "indicator" => self.indicator(a),
             "snapshot" => self.snapshot(a),
+            "list_chart_types" => crate::plots::list(a),
+            "chart" => self.chart(a),
+            "show_chart" => self.show_chart(a),
             "list_drawing_tools" => Ok(list_drawing_tools()),
             "app_status" => self.app_status(),
             "open_chart" => self.live("open", json!({ "symbol": s(a, "symbol").ok_or("symbol is required")?, "timeframe": s(a, "timeframe") })),
@@ -629,7 +640,7 @@ impl Tools {
     fn app_status(&self) -> Result<Reply, String> {
         if !self.bridge.connected() {
             return Ok(Reply::data(
-                "No SpeedyCharts app is connected. Open it with ?mcp=1 (for example http://localhost:5173/?mcp=1), or switch on \"AI assistant bridge (MCP)\" in the desktop app's command palette. The offline tools (list_series, get_bars, indicator, snapshot) work without it.",
+                "No SpeedyCharts app is connected. Open it with ?mcp=1 (for example http://localhost:5173/?mcp=1), or switch on \"AI assistant bridge (MCP)\" in the desktop app's command palette. The offline tools (list_series, get_bars, indicator, snapshot, chart) work without it.",
                 json!({ "connected": false }),
             ));
         }

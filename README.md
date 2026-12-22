@@ -38,6 +38,7 @@ Speed is the start, not the whole point. SpeedyCharts also aims to fix what char
 - **Works without WebGPU**, via a WebGL2 fallback.
 - **Analyses that last**: drawings anchored to time and price (correct on every timeframe, through splits and futures rolls), layers for alternate wave counts, full revision history, tracked targets, and an open file format to share analyses and templates.
 - **Replay stories and share links**: replay "what happened after my projection" candle by candle with target hits marked, export it as GIF/MP4, or share an interactive chart as a single file or link that others can explore but that carries only the data you chose.
+- **105 more chart types**: bars, pies, histograms, box plots, heatmaps, treemaps, Sankey, networks, maps, 3D, Kagi, seasonality, efficient frontier and more, from your stored prices, a pasted table or an AI assistant (**Charts** in the toolbar).
 - **Embed anywhere**: an npm library plus drop-in web widgets (full chart, ticker tape, mini chart, overview) that work on any website with your own data.
 
 ## Targets
@@ -121,7 +122,7 @@ Release builds keep the store in the user's data folder, so give release builds 
 
 ### AI assistants (MCP)
 
-`speedycharts-mcp` lets an AI assistant work with your charts through the Model Context Protocol. It can list your stored series, read bars, compute indicators and render chart snapshots, with no app running. With the app linked (`?mcp=1`, or **AI assistant bridge (MCP)** in the command palette), it can also open charts, add indicators and draw levels and trendlines in your window. It is view-only. See [docs/MCP.md](docs/MCP.md) for how to set it up.
+`speedycharts-mcp` lets an AI assistant work with your charts through the Model Context Protocol. It can list your stored series, read bars, compute indicators, render chart snapshots and draw any of the 105 chart types from your prices or its own table, with no app running. With the app linked (`?mcp=1`, or **AI assistant bridge (MCP)** in the command palette), it can also open charts, add indicators and draw levels and trendlines in your window. It is view-only. See [docs/MCP.md](docs/MCP.md) for how to set it up.
 
 ```powershell
 cargo build -p speedycharts-mcp --release

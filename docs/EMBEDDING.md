@@ -68,6 +68,22 @@ chart.drawing({ op: "load", doc: savedJson });          // `onDrawings` gives yo
 const picture = await chart.capture();                  // an ImageBitmap
 ```
 
+## Other chart types
+
+105 types (bars, pies, treemaps, heatmaps, Sankey, 3D and more) are in a separate WebAssembly file, loaded when you first ask for it. They draw once from the data you give:
+
+```js
+import { loadPlots, paintPlot, plotTip } from "@speedycharts/chart";
+
+const plots = await loadPlots();
+const spec = { type: "bar", data: [{ city: "Pune", sales: 12 }, { city: "Delhi", sales: 19 }], width: 640, height: 360 };
+const scene = plots.draw(spec);                         // throws if the description is wrong
+paintPlot(canvas, scene);
+canvas.onmousemove = (e) => console.log(plotTip(scene, e.offsetX, e.offsetY));
+const svg = plots.svg(spec);                            // a standalone picture
+console.log(plots.types());                             // every type, what it reads, an example
+```
+
 ## Many charts, headers, policy
 
 - `shareWorker: true` puts charts on one worker and one GPU device. `setPaused(true)` stops one that can't be seen.

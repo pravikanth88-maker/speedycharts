@@ -21,6 +21,7 @@ speedycharts-store = { path = "crates/speedycharts-store" }
 speedycharts-store-clickhouse = { path = "crates/speedycharts-store-clickhouse" }
 speedycharts-adapters = { path = "crates/speedycharts-adapters" }
 speedycharts-options = { path = "crates/speedycharts-options" }
+speedycharts-plot = { path = "crates/speedycharts-plot" }
 wgpu = { version = "31", features = ["webgl"] }
 bytemuck = { version = "1", features = ["derive"] }
 log = "0.4"

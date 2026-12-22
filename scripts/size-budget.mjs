@@ -20,7 +20,8 @@ function eager(file, seen = new Set()) {
 
 const light = [...eager("widgets.js")];
 const js = files.filter((f) => f.endsWith(".js"));
-const wasm = files.find((f) => f.endsWith(".wasm"));
+const wasm = files.find((f) => /^speedycharts_wasm_bg.*\.wasm$/.test(f));
+if (!wasm) throw new Error("no chart engine in packages/widgets/dist");
 const wasmBytes = read(wasm);
 
 const rows = [

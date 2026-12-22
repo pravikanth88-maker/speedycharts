@@ -4066,6 +4066,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
+ "indexmap 2.15.0",
  "itoa",
  "memchr",
  "serde",
@@ -4417,6 +4419,7 @@ dependencies = [
  "speedycharts-draw",
  "speedycharts-feed",
  "speedycharts-model",
+ "speedycharts-plot",
  "speedycharts-store",
  "speedycharts-store-clickhouse",
  "speedycharts-ta",
@@ -4436,6 +4439,24 @@ dependencies = [
  "libm",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "speedycharts-plot"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "speedycharts-model",
+]
+
+[[package]]
+name = "speedycharts-plot-wasm"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "speedycharts-plot",
+ "wasm-bindgen",
 ]
 
 [[package]]

@@ -15,6 +15,7 @@ speedycharts-store.workspace = true
 speedycharts-store-clickhouse.workspace = true
 speedycharts-ta.workspace = true
 speedycharts-draw.workspace = true
+speedycharts-plot.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tiny-skia = "0.11"

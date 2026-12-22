@@ -105,10 +105,12 @@ speedycharts/
     speedycharts-model/    time & price math, scales, series store, chunking, LOD pyramid  (no GPU, no I/O)
     speedycharts-ta/       technical indicators: batch + incremental, same code             (no GPU, no I/O)
     speedycharts-options/  option pricing (Black-76, BSM), implied vol, Greeks, strategy plans  (no GPU, no I/O)
+    speedycharts-plot/     105 non-live chart types: a JSON description in, shapes and text out  (no GPU, no I/O)
     speedycharts-render/   wgpu pipelines, WGSL shaders, text layer, frame graph
     speedycharts-draw/     drawing tools: tool registry, anchors, time axis, tool geometry, R-tree hit-test, editor  (no GPU, no I/O)
     speedycharts-engine/   panes, layouts, input, camera, crosshair, drawings, hit-test, replay, sync
     speedycharts-wasm/     wasm-bindgen API for the worker; message protocol
+    speedycharts-plot-wasm/  the same chart types for the browser, as a separate download
     speedycharts-feed/     source adapter trait, normaliser, bar aggregation, subscriptions (native)
     speedycharts-store/    Parquet bar store, SQLite app store, CSV/Parquet import (native)
     speedycharts-store-clickhouse/  optional: the same bar store in a ClickHouse server (native)
@@ -252,12 +254,14 @@ Lists of "40+ chart types" mix four different things: chart renderers, indicator
 | Grid | Correlation heatmap, seasonality heatmap, IV surface, P&L by price × date, sector treemap | two categories or values | Varies | Cell pipeline + treemap layout |
 | Strategy and portfolio | Equity curve, drawdown, rolling Sharpe, Monte Carlo fan, attribution | bar index | Backtest output from the embedding app | Line/area/band series |
 
+**Two renderers.** The live price chart is the GPU engine. Everything that is looked at rather than streamed is in `speedycharts-plot`: a JSON description (`type`, `data`, which columns to use, options) becomes a list of shapes, text and hover tips, drawn on a 2D canvas in the app, as SVG, or as PNG by the MCP server. It is a separate WASM module, loaded when first used, so the live chart's download does not grow. The catalogue in `crates/speedycharts-plot/src/examples.rs` is the full list, with an example of each. Maps draw GeoJSON shapes the caller supplies; there are no street tiles. Not included: isosurfaces, 3D meshes, volume rendering, streamtubes, cones, Smith charts and carpet plots.
+
 Notes that keep this honest:
 
 - **Comparison charts align on time, never on bar index.** Two symbols with different holidays are joined on bar time in the exchange calendar; a missing bar is shown as missing, not forward-filled.
 - **Profiles and order flow differ most in the data they need** (section 18). TPO is exact from 1-minute bars; volume profiles from 1-minute bars are labelled approximate. Order flow needs every trade with its aggressor side: exact from crypto feeds, estimated from Kite's tick snapshots, and available only from the day recording starts.
 - **The XY pane** is the one new building block. It has a numeric x scale (linear or log) instead of the bar index, and reuses the existing line, area, quad, sprite and text pipelines, the crosshair, and the drawing tools (horizontal and vertical lines, labels). Many charts in this table, including the option charts in section 17, are XY panes.
-- **3D charts** (an IV surface as a mesh) come last. A grid view shows the same data, is easier to read precisely, and needs no new camera.
+- **3D charts** are still pictures with a set angle. A grid view shows the same data, is easier to read precisely, and needs no new camera.
 
 ## 7. Interaction
 

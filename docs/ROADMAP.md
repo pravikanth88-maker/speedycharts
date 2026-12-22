@@ -277,13 +277,7 @@ Design: [ARCHITECTURE.md sections 18.3–18.4](ARCHITECTURE.md#183-order-flow-wh
 ## After 0.1 (unordered backlog)
 
 - MSDF text rendering in WebGPU.
-- More chart types (catalogue in ARCHITECTURE.md section 6.5):
-  - Kagi, three-line break, point & figure (Renko, range, trade-count and volume bars are done);
-  - equivolume and volume-width candles;
-  - comparison charts (ratio, spread, relative strength, % change, rolling correlation and beta);
-  - statistical XY charts (histogram, scatter, QQ, box and violin);
-  - correlation and seasonality heatmaps;
-  - sector treemap.
+- ~~More chart types.~~ Done 2026-12-22: `crates/speedycharts-plot`, 105 types in the app's Charts window, `@speedycharts/chart` and the MCP server (ARCHITECTURE.md section 6.5). They are drawn once from the data given; the ones made from prices don't update live yet.
 - Alerts (price and indicator) evaluated in the feed hub (drawing alerts arrive in M8).
 - Plugin indicators as sandboxed WASM components.
 - Python bindings for `speedycharts-ta` (PyO3).

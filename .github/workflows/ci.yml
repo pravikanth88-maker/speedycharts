@@ -44,7 +44,7 @@ jobs:
       - name: Test
         run: cargo test --workspace
       - name: Clippy (wasm32)
-        run: cargo clippy -p speedycharts-wasm --target wasm32-unknown-unknown
+        run: cargo clippy -p speedycharts-wasm -p speedycharts-plot-wasm --target wasm32-unknown-unknown
 
   web:
     name: Web packages

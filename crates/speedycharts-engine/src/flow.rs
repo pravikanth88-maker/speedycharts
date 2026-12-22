@@ -443,12 +443,11 @@ impl Flow {
             _ => self.prints.time.first(),
         }
         .map_or(n, |&t| bars.time.partition_point(|&b| b < t));
-        for i in from..n {
+        for (i, &time) in bars.time.iter().enumerate().take(n).skip(from) {
             if i < first {
                 cols.iter_mut().for_each(|c| c.push(f64::NAN));
                 continue;
             }
-            let time = bars.time[i];
             match id {
                 SPREAD_ID => cols[0].push(self.resting.get(time).map_or(f64::NAN, |r| r.spread)),
                 DELTA_ID => cols[0].push(self.prints.get(time).map_or(0.0, |p| p.delta)),

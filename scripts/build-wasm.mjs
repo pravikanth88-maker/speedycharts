@@ -1,4 +1,4 @@
-// Build the speedycharts-wasm crate and generate JS bindings into packages/chart/src/wasm.
+// Build the WASM crates and generate JS bindings into packages/chart/src/wasm.
 // Usage: node scripts/build-wasm.mjs [--dev]
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
@@ -21,28 +21,22 @@ const profileDir = dev ? "debug" : "release-wasm";
 
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit" });
 
-run("cargo", [
-  "build",
-  "-p",
-  "speedycharts-wasm",
-  "--target",
-  "wasm32-unknown-unknown",
-  "--profile",
-  profile,
-]);
+// The engine, and the other chart types, which a page loads only when it uses them.
+const crates = ["speedycharts-wasm", "speedycharts-plot-wasm"];
+run("cargo", ["build", ...crates.flatMap((c) => ["-p", c]), "--target", "wasm32-unknown-unknown", "--profile", profile]);
 
-const wasm = join(root, "target", "wasm32-unknown-unknown", profileDir, "speedycharts_wasm.wasm");
 const out = join(root, "packages", "chart", "src", "wasm");
 mkdirSync(out, { recursive: true });
-run(tool("wasm-bindgen"), ["--target", "web", "--out-dir", out, ...(dev ? ["--debug", "--keep-debug"] : []), wasm]);
-if (!dev) {
-  const opt = tool("wasm-opt");
-  const outWasm = join(out, "speedycharts_wasm_bg.wasm");
+for (const name of crates.map((c) => c.replaceAll("-", "_"))) {
+  const wasm = join(root, "target", "wasm32-unknown-unknown", profileDir, `${name}.wasm`);
+  run(tool("wasm-bindgen"), ["--target", "web", "--out-dir", out, ...(dev ? ["--debug", "--keep-debug"] : []), wasm]);
+  if (dev) continue;
+  const outWasm = join(out, `${name}_bg.wasm`);
   try {
-    run(opt, ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", outWasm, "-o", outWasm]);
+    run(tool("wasm-opt"), ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", outWasm, "-o", outWasm]);
     console.log("wasm-opt -Oz applied");
   } catch {
     console.log("wasm-opt not found; skipping post-optimisation (install binaryen for smaller output)");
   }
 }
-console.log(`speedycharts-wasm (${profile}) -> ${out}`);
+console.log(`${crates.join(", ")} (${profile}) -> ${out}`);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
+import { loadPlots, type PlotSpec,
   sharedMemoryAvailable,
   type Backend,
   type ChartHandle,
@@ -29,6 +29,7 @@ import { usePrefs } from "./prefs";
 import { AnalysesPanel, type AnalysisView } from "./Analyses";
 import { DebugOverlay } from "./DebugOverlay";
 import { OptionsModal } from "./OptionsModal";
+import { PlotsWindow } from "./Plots";
 import { isTauri } from "@tauri-apps/api/core";
 import { docGet, exportBars, exportJson, listLocalData, nativeTimeframe, timeframeChoices, type DataEntry } from "./data";
 import { baseTimeframe, parseRenko, renkoTimeframe } from "./renko";
@@ -110,6 +111,9 @@ export function App() {
   const [watchOpen, setWatchOpen] = useState(params.get("watchlist") === "1");
   const [dataOpen, setDataOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [plotsOpen, setPlotsOpen] = useState(false);
+  /** A chart an AI assistant sent for the Charts window. */
+  const [plotGiven, setPlotGiven] = useState<PlotSpec | null>(null);
   const [optionPlan, setOptionPlan] = useState<{ symbol: string; overlay: PlanOverlay } | null>(null);
   const [analysesOpen, setAnalysesOpen] = useState(false);
   const [analysisView, setView] = useState<AnalysisView | null>(null);
@@ -415,6 +419,7 @@ export function App() {
     { id: "flow-panel", label: tapePanel ? "Hide order book and trades" : "Order book and trades", group: "Look", keywords: "dom ladder time and sales tape depth", run: () => setTapePanel((t) => (t ? null : active.id)) },
     ...(flowOn(flow) ? [{ id: "flow-off", label: "Hide all order flow", group: "Look", run: () => setFlow(FLOW_OFF) }] : []),
     ...(profilesOn(profiles) ? [{ id: "profile-off", label: "Hide all profiles", group: "Look", run: () => setProfiles((p) => ({ ...p, edge: "off" as const, sessions: "off" as const, naked: false, developing: false })) }] : []),
+    { id: "plots", label: "Charts: bar, pie, treemap, sankey, 3D and more", group: "Tools", keywords: "gallery histogram heatmap scatter box radar gauge correlation drawdown seasonality frontier", run: () => setPlotsOpen(true) },
     { id: "settings", label: "Settings…", group: "Look", run: () => setSettingsOpen(true) },
     { id: "replay", label: "Bar replay: start or stop", detail: "Alt+R", group: "Chart", keywords: "playback history step", run: () => toggleReplay() },
     { id: "theme", label: `Theme: ${theme === "dark" ? "light" : "dark"}`, group: "Look", run: () => setTheme((t) => (t === "dark" ? "light" : "dark")) },
@@ -570,6 +575,15 @@ export function App() {
         handles.current.get(id)?.setViewTimes(from, to);
         await sleep(200);
         return { message: `Showing ${fmt(from)} to ${fmt(to)}.`, state: state() };
+      }
+      case "show_chart": {
+        const chart = args.chart as PlotSpec | undefined;
+        if (!chart?.type || !chart.data) throw new Error("the chart needs a type and data");
+        // Checked by the server too, but this app may be older or newer than it.
+        (await loadPlots()).draw(chart);
+        setPlotGiven(chart);
+        setPlotsOpen(true);
+        return { message: "The chart is open in the app's Charts window." };
       }
       default:
         throw new Error(`unknown command '${cmd}' (update the app)`);
@@ -760,6 +774,7 @@ export function App() {
           Settings
         </button>
         <button onClick={() => setOptionsOpen(true)}>Options</button>
+        <button title="Over a hundred more chart types" onClick={() => setPlotsOpen(true)}>Charts</button>
         <label>
           <input type="checkbox" checked={debug} onChange={(e) => setDebug(e.target.checked)} />
           Debug
@@ -824,6 +839,18 @@ export function App() {
         </div>
         {dataOpen && <DataSources onClose={() => setDataOpen(false)} onImported={onImported} />}
         {settingsOpen && <SettingsModal theme={theme} onTheme={setTheme} onClose={() => setSettingsOpen(false)} />}
+        {plotsOpen && (
+          <PlotsWindow
+            entries={entries}
+            symbol={active.symbol}
+            theme={theme}
+            given={plotGiven}
+            onClose={() => {
+              setPlotsOpen(false);
+              setPlotGiven(null);
+            }}
+          />
+        )}
         {optionsOpen && (
           <OptionsModal
             onClose={() => setOptionsOpen(false)}

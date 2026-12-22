@@ -65,6 +65,8 @@ import type { FrameStats } from "./stats";
 import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
 export { TOOL_CAPS } from "./protocol";
 export { loadOptions } from "./options";
+export { loadPlots, paintPlot, plotTip } from "./plots";
+export type { PlotData, PlotMark, PlotsApi, PlotScene, PlotSpec, PlotType } from "./plots";
 export type { ChainAnalysis, ChainQuote, ChainRow, ChainSide, OptionGreeks, PlanAnalysis, PlanLeg, PlanRequest, StrikePick, TemplateRequest, OptionsAnalysis, OptionsApi, OptionsRequest, OptionStrategy } from "./options";
 
 export type {

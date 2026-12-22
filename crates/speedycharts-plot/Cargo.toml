@@ -1,0 +1,14 @@
+[package]
+name = "speedycharts-plot"
+description = "Charts beyond price over time: business, statistical, hierarchy, flow, map, 3D and derived price charts, from a small JSON description to shapes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+speedycharts-model.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }

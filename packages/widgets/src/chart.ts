@@ -76,7 +76,8 @@ export class FcChart extends Widget {
     const { name: interval, secs } = intervalOf(this.getAttribute("interval"));
     const provider = providerFor(symbol, this.src);
     const to = Math.ceil(Date.now() / 60_000) * 60;
-    const [api, bars] = await Promise.all([import("@speedycharts/chart"), provider.getBars({ symbol, interval, from: to - secs * BARS, to })]);
+    // Naming what is used leaves the other chart types out of the widgets' files.
+    const [api, bars] = await Promise.all([import("@speedycharts/chart").then(({ createChart }) => ({ createChart })), provider.getBars({ symbol, interval, from: to - secs * BARS, to })]);
     if (stopped()) return;
     if (!bars.time.length) throw new Error(`no bars for ${symbol}`);
 

@@ -434,3 +434,42 @@ button.on { border-color: #2962ff; color: #5b8cff; }
 .flow-sizes .buy { background: rgb(var(--buy)); }
 .flow-sizes .sell { background: rgb(var(--sell)); }
 :root[data-theme="light"] .flow-panel { background: #ffffff; border-color: #dfe2e7; --buy: 8 122 110; --sell: 200 45 45; }
+
+/* The Charts window. */
+.options-modal.plots { width: min(1240px, 97vw); height: min(820px, 94vh); max-height: none; overflow: hidden; }
+.plots-save { display: flex; gap: 6px; }
+.plots-body { flex: 1; min-height: 0; display: flex; gap: 14px; }
+.plots nav { flex: 0 0 190px; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.plots-list { flex: 1; min-height: 0; overflow-y: auto; }
+.plots-list h4 { margin: 10px 0 3px; font-size: 11px; font-weight: 600; color: #8a91a0; }
+.plots-list button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 3px 8px; }
+.plots-list button:hover { background: #232834; }
+.plots-list button.on { background: #2a3a5e; color: #fff; }
+.plots section { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.plots section > * { flex-shrink: 0; }
+.plots .opt-controls .grow { flex: 1 1 200px; }
+.plots .opt-controls .grow input { flex: 1; min-width: 0; }
+.plots input[type="search"], .plots input[type="text"], .plots textarea {
+  box-sizing: border-box; background: #1d212a; color: inherit; border: 1px solid #323744; border-radius: 4px; padding: 4px 7px; font: inherit; font-size: 12px;
+}
+.plots textarea { width: 100%; resize: vertical; font-family: ui-monospace, Consolas, monospace; }
+.plots section > .plots-canvas { flex: 1 1 200px; min-height: 200px; position: relative; overflow: hidden; border: 1px solid #262a33; border-radius: 6px; }
+.plots-canvas canvas { display: block; }
+.plots-canvas canvas[hidden] { display: none; }
+.plots-canvas .opt-error { position: absolute; inset: 40% 24px auto; margin: 0; text-align: center; font-size: 13px; }
+.plots-tip {
+  position: absolute; z-index: 1; pointer-events: none; white-space: pre-line; max-width: 300px; padding: 5px 9px; font-size: 12px;
+  background: #1d212a; border: 1px solid #3d4454; border-radius: 5px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+.plots summary { font-size: 12px; cursor: pointer; }
+.plots details textarea { margin-top: 6px; }
+.plots .opt-note { margin: 0; }
+:root[data-theme="light"] .plots-list button:hover { background: #eef1f5; }
+:root[data-theme="light"] .plots-list button.on { background: #dbe6ff; color: #131722; }
+:root[data-theme="light"] .plots input, :root[data-theme="light"] .plots textarea { background: #f8f9fb; border-color: #cdd2da; }
+:root[data-theme="light"] .plots section > .plots-canvas { border-color: #dfe2e7; }
+:root[data-theme="light"] .plots-tip { background: #fff; border-color: #cdd2da; }
+@media (max-width: 720px) {
+  .plots-body { flex-direction: column; }
+  .plots nav { flex: 0 0 150px; }
+}
