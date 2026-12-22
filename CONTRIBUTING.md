@@ -1,9 +1,12 @@
 # Contributing to SpeedyCharts
 
-Thanks for your interest. The project is at the design stage, so the most useful contributions right now are:
+Thanks for your interest. Useful contributions right now are:
 
-- Feedback on [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROADMAP.md) (open an issue).
-- Prototypes that answer an open question in the roadmap's risk table.
+- Bug and performance reports from real use, above all on GPUs, browsers and systems we haven't tried.
+- Items from [docs/ROADMAP.md](docs/ROADMAP.md) that are not done. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) says how the parts fit together.
+- New data sources and indicators.
+
+Everyone taking part is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Ground rules
 
@@ -16,9 +19,10 @@ Thanks for your interest. The project is at the design stage, so the most useful
 
 1. Open or pick an issue, and say you're working on it.
 2. Branch from `main`, keep PRs focused on one change.
-3. Run locally before pushing (once code exists):
-   - `cargo fmt --all && cargo clippy --all-targets -- -D warnings && cargo test`
-   - `pnpm lint && pnpm test`
+3. Run locally before pushing ([docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) has the setup):
+   - `cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+   - `node scripts/build-wasm.mjs --dev`, after a change to the engine
+   - `pnpm typecheck && pnpm test`
 4. Describe what changed, why, and how you verified it.
 
 ## Commit messages

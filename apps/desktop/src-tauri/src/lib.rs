@@ -7,24 +7,37 @@
 //! - `doc_*`: saved documents (drawings, layouts, watchlists, settings).
 //! - Data sources ([`sources`]): Kite keys, login, search and history; NSE and MCX
 //!   bhavcopy.
+//! - Updates ([`updates`]).
 
 mod sources;
+mod updates;
 
 use serde::Serialize;
 use speedycharts_store::{
-    AppStore, BarStore, ParquetBarStore, SeriesKey, SqliteAppStore, default_root, parquet_bytes,
+    AppStore, BarStore, SeriesKey, SqliteAppStore, default_root, parquet_bytes,
 };
 use std::sync::Mutex;
 use tauri::Manager;
 use tauri::ipc::Response;
 
-struct Store(ParquetBarStore);
+/// The bars: Parquet files, or ClickHouse where that is set up.
+struct Store(Box<dyn BarStore + Send + Sync>);
 
 /// Instruments, drawings, layouts and settings (SQLite), next to the bar files.
 struct App(Mutex<SqliteAppStore>);
 
 /// Kinds of document the web app may keep in the app store.
-const DOC_KINDS: &[&str] = &["drawings", "workspace", "layouts", "watchlists", "settings"];
+const DOC_KINDS: &[&str] = &[
+    "drawings",
+    "workspace",
+    "layouts",
+    "watchlists",
+    "settings",
+    "plans",
+    "ivhistory",
+    "analyses",
+    "templates",
+];
 
 fn doc_kind(kind: &str) -> Result<&str, String> {
     DOC_KINDS
@@ -56,6 +69,74 @@ fn doc_put(
     let db = app.0.lock().map_err(|e| e.to_string())?;
     db.put(doc_kind(&kind)?, &key, &json)
         .map_err(|e| e.to_string())
+}
+
+const ANALYSIS_EXT: &str = "fcanalysis";
+/// Larger files are not analyses.
+const ANALYSIS_MAX: u64 = 64 << 20;
+
+fn analysis_files(folder: &str) -> Result<Vec<std::path::PathBuf>, String> {
+    let list = std::fs::read_dir(folder).map_err(|e| format!("analyses folder {folder}: {e}"))?;
+    let mut files: Vec<_> = list
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == ANALYSIS_EXT) && p.is_file())
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// The .fcanalysis files of the user's analyses folder, as [name, text] pairs.
+#[tauri::command]
+async fn analysis_folder_read(folder: String) -> Result<Vec<(String, String)>, String> {
+    Ok(analysis_files(&folder)?
+        .into_iter()
+        .filter(|p| p.metadata().is_ok_and(|m| m.len() <= ANALYSIS_MAX))
+        .filter_map(|p| {
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            Some((name, std::fs::read_to_string(&p).ok()?))
+        })
+        .collect())
+}
+
+/// Write one analysis into the folder; `name` is a plain .fcanalysis file name. An older
+/// file of the same analysis (it was renamed) goes.
+#[tauri::command]
+async fn analysis_folder_write(folder: String, name: String, text: String) -> Result<(), String> {
+    let path = std::path::Path::new(&folder).join(&name);
+    let plain = std::path::Path::new(&name)
+        .file_name()
+        .is_some_and(|f| f == name.as_str());
+    if !plain || path.extension().is_none_or(|x| x != ANALYSIS_EXT) {
+        return Err(format!("bad analysis file name {name}"));
+    }
+    let id = analysis_id(&text).ok_or("this is not an analysis")?;
+    // Written beside it first, so a crash never leaves half a file.
+    let part = path.with_extension("part");
+    std::fs::write(&part, text)
+        .and_then(|()| std::fs::rename(&part, &path))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    remove_analysis(&folder, &id, Some(&path))
+}
+
+#[tauri::command]
+async fn analysis_folder_delete(folder: String, id: String) -> Result<(), String> {
+    remove_analysis(&folder, &id, None)
+}
+
+fn analysis_id(text: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    (v["type"] == "speedycharts.analysis").then(|| v["id"].as_str().map(str::to_string))?
+}
+
+fn remove_analysis(folder: &str, id: &str, keep: Option<&std::path::Path>) -> Result<(), String> {
+    for p in analysis_files(folder)? {
+        let same =
+            std::fs::read_to_string(&p).is_ok_and(|t| analysis_id(&t).as_deref() == Some(id));
+        if same && keep != Some(p.as_path()) {
+            std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Every document of a kind, as [key, json] pairs.
@@ -145,8 +226,11 @@ fn encode_bars(b: &speedycharts_store::bars_model::Bars) -> Vec<u8> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .manage(Store(ParquetBarStore::new(default_root())))
+        .manage(Store(
+            speedycharts_store_clickhouse::open().expect("SPEEDYCHARTS_CLICKHOUSE is wrong"),
+        ))
         .manage(sources::Sources::default())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             store_list,
             store_load,
@@ -155,6 +239,9 @@ pub fn run() {
             doc_put,
             doc_list,
             doc_delete,
+            analysis_folder_read,
+            analysis_folder_write,
+            analysis_folder_delete,
             sources::kite_status,
             sources::kite_save_keys,
             sources::kite_login,
@@ -162,10 +249,19 @@ pub fn run() {
             sources::kite_logout,
             sources::kite_search,
             sources::kite_fetch,
+            sources::kite_expiries,
+            sources::kite_option_chain,
             sources::kite_live_set,
             sources::kite_catch_up,
+            sources::flow_recording,
+            sources::flow_record,
+            sources::flow_list,
+            sources::flow_load,
             sources::nse_download,
-            sources::bhav_import
+            sources::bhav_import,
+            updates::update_info,
+            updates::update_check,
+            updates::update_install
         ])
         .setup(|app| {
             let root = default_root();
@@ -182,8 +278,13 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running SpeedyCharts desktop");
+        .build(tauri::generate_context!())
+        .expect("error while starting SpeedyCharts desktop")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<sources::Sources>().finish();
+            }
+        });
 }
 
 #[cfg(test)]

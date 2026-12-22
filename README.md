@@ -2,7 +2,19 @@
 
 A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rendering, React for the UI, and pluggable market data sources.
 
-> **Status: M3–M5b, most of M6, M7/M10 core.** A WASM engine draws candles, hollow candles, OHLC, Heikin-Ashi, line, area and baseline charts with WebGPU or WebGL2, in a Web Worker or on the main thread. Linear, log and percent price scales; volume overlaid or in its own resizable pane. 15 indicators (SMA, EMA, WMA, Bollinger, Donchian, Keltner, VWAP, Supertrend, RSI, MACD, Stochastic, ATR, ADX, OBV, volume MA), parity-tested and repaint-free, over the price or in their own panes. It pans, zooms and stays at 60 fps from one day to ten years of 1-minute bars through a level-of-detail pyramid. Dark and light themes. Live data: follows Zerodha Kite quotes (desktop app, your own login) and streams Binance trades (or a synthetic replay at up to 200,000 trades/s) into the chart, updating only the newest bars and indicators, with a live/stale badge on every chart. The desktop app opens bars from a local Parquet store, with an import tool for CSV and Parquet files. **95 drawing tools** across 9 grouped flyout categories (lines, channels, pitchforks, Fibonacci & Gann, patterns, Elliott waves, cycles, forecasting & volume profiles, auto-mitigating supply/demand zones, brushes & shapes, annotations, measurers, and single/multi-leg options overlays), anchored in time and price with magnet, undo, layers, right-click context menu (copy/paste drawings, local alerts, style toggles), and saving per instrument. Layouts of up to 8 linked charts, symbol search, watchlists, a command palette (Ctrl+K), saved layouts, export, and a data health overlay that marks gaps and suspect bars. Includes **`speedycharts-options`** (Black-76/BSM pricing, IV solver, analytic Greeks, 9 strategy templates) with an interactive **Options Strategy Payoff & Greeks** modal (expiry + T+0 curves and price × date P&L heatmap), and **`@speedycharts/react`** for React apps. Data from Zerodha Kite (your own API key), NSE bhavcopy (downloaded) and MCX bhavcopy (imported).
+> **Status: before the first release.** The planned features are built ([roadmap](docs/ROADMAP.md)), but there are no installers or npm packages to download yet: [build it yourself](#run-it-locally).
+
+## What it does
+
+- **Charts:** candles, hollow candles, OHLC, Heikin-Ashi, Renko, line, area and baseline, on linear, log or percent scales, from one second to ten years of 1-minute bars. Up to 8 linked charts, saved layouts, watchlists, symbol search and a command palette (Ctrl+K).
+- **Indicators:** 16, tested against independent references, never repainting, and usable on each other (an EMA of an RSI).
+- **Drawing:** 95 tools anchored in time and price, with magnet, undo, layers and alerts.
+- **Analyses:** save drawings with notes and revisions, follow their targets, replay what happened next as a GIF or video, and share one HTML file that opens offline.
+- **Volume and order flow:** volume profiles, Market Profile, footprints, cumulative delta, order book and liquidity heatmap.
+- **Options:** strategy plans with payoff, Greeks and P&L by price and date; option chain, volatility smile and open interest.
+- **Data:** Zerodha Kite (your own API key), Binance, NSE and MCX bhavcopy, CSV and Parquet. Bars are kept in local Parquet files, or [in ClickHouse](docs/DATA_SOURCES.md#keeping-bars-in-clickhouse) if you run it. Every chart says whether its data is live, stale or replayed, and can mark gaps and suspect bars.
+- **For your own site:** a TypeScript library, a React component and [web widgets](docs/WIDGETS.md).
+- **View-only:** SpeedyCharts never places orders.
 
 ## Why
 
@@ -37,15 +49,20 @@ Speed is the start, not the whole point. SpeedyCharts also aims to fix what char
 | Open 1M bars from disk to first frame | < 150 ms |
 | Live tick ingest | ≥ 200k ticks/s, no dropped frames |
 
-These are goals, not measurements. Benchmarks will be published in `bench/RESULTS.md` as milestones land.
+These are goals, not measurements. [bench/RESULTS.md](bench/RESULTS.md) says what has been measured so far, and how.
 
 ## Docs
 
+- [Getting started](docs/GETTING_STARTED.md)
+- [Data sources](docs/DATA_SOURCES.md): import your own, or write an adapter.
+- [Embedding](docs/EMBEDDING.md) and [web widgets](docs/WIDGETS.md): charts in your own pages.
+- File formats: [analyses](docs/formats/fcanalysis.md), [option chains](docs/formats/option-chain.md), [option plans](docs/formats/option-plan.md).
 - [Architecture](docs/ARCHITECTURE.md): how it works and why.
 - [Roadmap](docs/ROADMAP.md): milestones with acceptance criteria.
 - [Research](docs/RESEARCH.md): user problems, similar projects, and what we learned from them.
 - [AI assistants (MCP)](docs/MCP.md): let Claude or another MCP client read your data, render charts and drive the app.
-- [Contributing](CONTRIBUTING.md)
+- [Releasing](docs/RELEASING.md)
+- [Contributing](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md)
 
 ## Run it locally
 
@@ -63,6 +80,9 @@ pnpm install
 | `pnpm desktop` | The same app in the Tauri desktop window |
 | `pnpm build` | Release WASM + production web build |
 | `cargo test --workspace` | Rust tests |
+| `pnpm test` | TypeScript tests |
+| `pnpm build:packages` | The npm packages, ready to publish |
+| `node examples/widgets/server.mjs` | Web widgets with made-up data at http://localhost:8787 (after `pnpm build:packages`) |
 
 ### Your own data
 

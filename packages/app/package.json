@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "pnpm typecheck && vite build",
+    "build:viewer": "vite build -c vite.viewer.config.ts",
+    "build": "pnpm typecheck && pnpm build:viewer && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p . && tsc -p tsconfig.node.json",
     "test": "node --import ./test/resolve-ts.mjs --test \"test/*.test.mjs\""
@@ -14,8 +15,11 @@
   "dependencies": {
     "@speedycharts/chart": "workspace:*",
     "@tauri-apps/api": "^2.13.0",
+    "gifenc": "1.0.3",
+    "mp4-muxer": "5.2.2",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "webm-muxer": "5.1.4"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

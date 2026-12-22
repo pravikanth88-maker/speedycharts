@@ -16,6 +16,7 @@ pub mod kite;
 pub mod login;
 pub mod mcx;
 pub mod nse;
+pub mod record;
 pub mod secrets;
 pub mod ticker;
 

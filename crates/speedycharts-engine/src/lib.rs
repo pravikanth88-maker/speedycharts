@@ -21,23 +21,29 @@
 
 mod data;
 mod drawings;
+mod flow;
 mod health;
 mod layout;
+mod plan;
+mod profiles;
 mod studies;
 mod theme;
 
 use data::{Chunk, LOD_MIN_GROUPS, Series, free_levels};
 use drawings::{ChartView, DrawState};
+pub use flow::FlowStats;
 /// The drawing tools and their categories, as JSON (for the host's toolbar).
 pub use speedycharts_draw::catalog_json as drawing_catalog_json;
 use speedycharts_feed::{BarBuilder, FeedStatus};
 pub use speedycharts_feed::{DataState, FeedKind, Interval, Session, Tick};
 pub use speedycharts_model::ScaleMode;
+pub use speedycharts_model::flow::{Depth, FlowRule, Snapshot, Trade};
 use speedycharts_model::{Bars, TimeScale, scale};
 use speedycharts_render::{BarStyle, ChartFrame, ChunkKind, Draw, Rect, Shapes};
-pub use speedycharts_render::{RenderError, Renderer, RendererInfo};
+pub use speedycharts_render::{Gpu, RenderError, Renderer, RendererInfo};
 use std::borrow::Cow;
 use studies::Study;
+pub use studies::StudySource;
 pub use theme::Theme;
 
 /// Latest input as seen by the host. Positions are in CSS pixels relative to the canvas.
@@ -134,6 +140,17 @@ pub struct SeriesInfo {
     pub detail: String,
     /// Seconds to add to UTC for exchange-local dates (IST = 19800).
     pub utc_offset_secs: i64,
+}
+
+/// An event on the time axis (a futures roll, a price adjustment, a target hit),
+/// marked on the price pane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    /// UTC seconds; the mark sits on the bar containing it.
+    pub time: i64,
+    pub text: String,
+    /// `#rrggbb`.
+    pub color: String,
 }
 
 /// How the main series is drawn.
@@ -282,6 +299,12 @@ pub struct Engine {
     pending_view: Option<(f64, f64)>,
     /// Gaps and suspect bars, marked on the chart when on.
     health: health::Health,
+    /// Events marked on the chart, by time.
+    marks: Vec<Mark>,
+    profiles: profiles::Profiles,
+    flow: flow::Flow,
+    /// An option plan drawn to the right of the last bar.
+    plan: Option<plan::PlanOverlay>,
 }
 
 /// A live or replayed stream feeding the chart.
@@ -352,6 +375,10 @@ impl Engine {
             view_version: 0,
             pending_view: None,
             health: health::Health::default(),
+            marks: Vec::new(),
+            profiles: profiles::Profiles::default(),
+            flow: flow::Flow::default(),
+            plan: None,
         }
     }
 
@@ -393,6 +420,20 @@ impl Engine {
 
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
+        self.dirty = true;
+    }
+
+    /// The up and down colours (`#rrggbb`) of candles and volume, over the theme's own.
+    /// Unreadable colours are left as they were.
+    pub fn set_bar_colors(&mut self, up: &str, down: &str) {
+        self.theme = self.theme.with_bar_colors(up, down);
+        self.dirty = true;
+    }
+
+    /// Mark these events on the price pane (replacing earlier ones).
+    pub fn set_marks(&mut self, mut marks: Vec<Mark>) {
+        marks.sort_by_key(|m| m.time);
+        self.marks = marks;
         self.dirty = true;
     }
 
@@ -447,12 +488,17 @@ impl Engine {
     }
 
     /// Keep one pane per non-overlay study, in study order, after the price and
-    /// volume panes.
+    /// volume panes. A study computed from another one on the chart joins its pane.
     fn sync_study_panes(&mut self) {
+        for i in 0..self.studies.len() {
+            let s = &self.studies[i];
+            let host = |h: &&Study| !s.overlay && !h.overlay && h.id != s.id && h.feeds(s);
+            self.studies[i].host = self.studies.iter().find(host).map(|h| h.id);
+        }
         let ids: Vec<u32> = self
             .studies
             .iter()
-            .filter(|s| !s.overlay)
+            .filter(|s| !s.overlay && s.host.is_none())
             .map(|s| s.id)
             .collect();
         self.panes.retain(|p| match p.kind {
@@ -481,12 +527,14 @@ impl Engine {
         params: &[f64],
         colors: &[String],
         overlay: Option<bool>,
+        on: Option<&StudySource>,
     ) -> Result<(), String> {
-        let mut next = Study::new(id, kind, params, colors, overlay)?;
+        let mut next = Study::new(id, kind, params, colors, overlay, on)?;
         match self.studies.iter().position(|s| s.id == id) {
             Some(i)
                 if self.studies[i].def.id == next.def.id
-                    && self.studies[i].params == next.params =>
+                    && self.studies[i].params == next.params
+                    && self.studies[i].same_source(&next) =>
             {
                 next.live = self.studies[i].live.take();
                 next.chunks = std::mem::take(&mut self.studies[i].chunks);
@@ -582,6 +630,8 @@ impl Engine {
         }
         let following = self.time.right >= old_n as f64 - 1.0;
         let from = self.source.bars.splice_tail(tail);
+        self.profiles.changed(from);
+        self.flow.bars_changed(from);
         let n = self.source.bars.len();
         self.source
             .pyramid
@@ -645,6 +695,232 @@ impl Engine {
     /// Time of the bar under the crosshair, while the pointer is over the plot.
     pub fn hover_time(&self) -> Option<f64> {
         self.hover_time
+    }
+
+    /// The bar `step` bars from the one containing `time` (from the newest when None), and
+    /// what it shows in words: date, prices, volume and indicator values. For keyboard
+    /// use and screen readers.
+    pub fn describe(&self, time: Option<f64>, step: i64) -> Option<(i64, String)> {
+        let b = &self.source.bars;
+        let last = b.len().checked_sub(1)?;
+        let i = match time {
+            Some(t) => b.time.partition_point(|&x| x as f64 <= t).saturating_sub(1),
+            None => last,
+        };
+        let i = (i as i64 + step).clamp(0, last as i64) as usize;
+        let (t, off) = (b.time[i], self.info.utc_offset_secs);
+        let mut out = speedycharts_model::time::Date::from_unix(t, off).long();
+        if self.intraday {
+            out += &format!(" {}", speedycharts_model::time::hhmm(t, off));
+        }
+        let p = |v: f64| speedycharts_model::format::price(v, 2);
+        out += &format!(
+            ": open {}, high {}, low {}, close {}",
+            p(b.open[i]),
+            p(b.high[i]),
+            p(b.low[i]),
+            p(b.close[i])
+        );
+        if i > 0 && b.close[i - 1] > 0.0 {
+            let ch = (b.close[i] / b.close[i - 1] - 1.0) * 100.0;
+            let way = if ch < 0.0 { "down" } else { "up" };
+            out += &format!(", {way} {:.2}%", ch.abs());
+        }
+        if self.has_volume {
+            out += &format!(
+                ", volume {}",
+                speedycharts_model::format::volume(b.volume[i])
+            );
+        }
+        for s in &self.studies {
+            let v: Vec<String> = s
+                .columns()
+                .iter()
+                .filter_map(|c| c.get(i).filter(|v| v.is_finite()))
+                .map(|&v| p(v))
+                .collect();
+            if !v.is_empty() {
+                out += &format!("; {} {}", s.title(), v.join(", "));
+            }
+        }
+        Some((t, out))
+    }
+
+    /// Draw the next frame even if nothing changed (to capture it).
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Bar positions of UTC times on the chart's axis, fractional between bars and
+    /// running on past the last one. A time that is not finite means the last bar.
+    pub fn indices_of(&self, times: &[f64]) -> Vec<f64> {
+        let bars = &self.source.bars.time;
+        times
+            .iter()
+            .map(|&t| {
+                if t.is_finite() {
+                    self.drawings.axis.index_of(bars, t)
+                } else {
+                    bars.len() as f64 - 1.0
+                }
+            })
+            .collect()
+    }
+
+    /// UTC times of bar positions: the inverse of `indices_of`.
+    pub fn times_at(&self, indices: &[f64]) -> Vec<f64> {
+        let bars = &self.source.bars.time;
+        indices
+            .iter()
+            .map(|&i| self.drawings.axis.time_at(bars, i))
+            .collect()
+    }
+
+    /// Draw an option plan (JSON of `PlanOverlay`), or none.
+    pub fn set_plan(&mut self, json: Option<&str>) -> Result<(), String> {
+        self.plan = json.map(plan::PlanOverlay::parse).transpose()?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Order-flow charts, as JSON (`FlowConfig`).
+    pub fn set_flow(&mut self, json: &str) -> Result<(), String> {
+        let c = serde_json::from_str(json).map_err(|e| format!("order flow: {e}"))?;
+        self.flow.set_config(c);
+        self.sync_flow_studies();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Build the bars from the trades by a rule ("trades:500", "volume:100", "range:50",
+    /// "delta:20", "imbalance:200") instead of the clock; None: bars come as usual.
+    /// Call after `set_bars` with an empty series.
+    pub fn set_flow_rule(&mut self, rule: Option<&str>) -> Result<(), String> {
+        let rule = rule
+            .map(|r| FlowRule::parse(r).ok_or_else(|| format!("bad bar rule '{r}'")))
+            .transpose()?;
+        self.flow.set_rule(rule);
+        Ok(())
+    }
+
+    /// Trades with their side, oldest first; older ones than before are a backfill.
+    /// They do not change the bars (unless a rule builds those).
+    pub fn push_flow(&mut self, trades: impl IntoIterator<Item = Trade>, estimated: bool) {
+        self.flow.estimated |= estimated;
+        self.flow.push(trades);
+        self.dirty |= self.flow.wanted();
+    }
+
+    /// Snapshots of a source that does not send every trade: sides are estimated.
+    pub fn push_flow_snapshot(&mut self, s: Snapshot) {
+        self.flow.push_snapshot(s);
+        self.dirty |= self.flow.wanted();
+    }
+
+    pub fn push_depth(&mut self, d: Depth) {
+        self.flow.push_depth(d);
+        self.dirty |= self.flow.wanted();
+    }
+
+    /// Spans (ms) in which nothing was recorded, marked on the chart.
+    pub fn set_flow_gaps(&mut self, gaps: Vec<(i64, i64)>) {
+        self.flow.gaps = gaps;
+        self.dirty = true;
+    }
+
+    pub fn flow_stats(&self) -> FlowStats {
+        self.flow.stats()
+    }
+
+    /// One pane per value asked for.
+    fn sync_flow_studies(&mut self) {
+        use flow::*;
+        let c = &self.flow.config;
+        let note = if self.flow.estimated {
+            " (estimated)"
+        } else {
+            ""
+        };
+        let want: [(u32, Option<&'static speedycharts_ta::Def>, bool); 3] = [
+            (
+                CVD_ID,
+                match c.cvd {
+                    CvdMode::Off => None,
+                    CvdMode::Line => Some(&CVD),
+                    CvdMode::Candles => Some(&CVD_CANDLES),
+                },
+                c.cvd == CvdMode::Line,
+            ),
+            (DELTA_ID, c.delta.then_some(&DELTA), true),
+            (SPREAD_ID, c.spread.then_some(&SPREAD), true),
+        ];
+        for (id, def, drawn) in want {
+            let have = self.studies.iter().position(|s| s.id == id);
+            match (def, have) {
+                (Some(d), Some(i))
+                    if self.studies[i].def.id == d.id && self.studies[i].note == note => {}
+                (def, have) => {
+                    if let Some(i) = have {
+                        let mut s = self.studies.remove(i);
+                        s.release(&mut self.renderer);
+                    }
+                    if let Some(d) = def {
+                        self.studies.push(Study::given(id, d, note, drawn));
+                        self.flow.dirty = Some(0);
+                    }
+                }
+            }
+        }
+        self.sync_study_panes();
+    }
+
+    /// Count new trades into the bars and bring the order-flow panes up to date.
+    fn sync_flow(&mut self) {
+        if !self.flow.wanted() {
+            return;
+        }
+        if let Some(tail) = self.flow.build_bars() {
+            self.apply_tail(&tail);
+        }
+        let estimated = self.flow.estimated;
+        self.flow.apply(&self.source.bars);
+        if self
+            .studies
+            .iter()
+            .any(|s| s.given.is_some() && s.note.is_empty() == estimated)
+        {
+            self.sync_flow_studies();
+        }
+        let Some(from) = self.flow.dirty.take() else {
+            return;
+        };
+        let ks = self.level_ks();
+        let (bars, offset) = (&self.source.bars, self.info.utc_offset_secs);
+        for s in &mut self.studies {
+            if let Some(cols) = s.given.as_mut() {
+                let from = from.min(cols.first().map_or(0, Vec::len));
+                self.flow.fill(s.id, cols, bars, offset, from);
+                if !bars.is_empty() {
+                    s.sync_chunks(bars.len(), &ks, from, &mut self.renderer);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Volume profiles and Market Profile, as JSON (`ProfileConfig`).
+    pub fn set_profiles(&mut self, json: &str) -> Result<(), String> {
+        let c = serde_json::from_str(json).map_err(|e| format!("profiles: {e}"))?;
+        self.profiles.set_config(c);
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Finer bars of the same instrument for the profiles (1-minute bars under a daily
+    /// chart); None: the chart's own. A new series clears them.
+    pub fn set_profile_bars(&mut self, bars: Option<Bars>) {
+        self.profiles.set_fine(bars);
+        self.dirty = true;
     }
 
     /// Mark gaps and suspect bars on the chart.
@@ -792,6 +1068,27 @@ impl Engine {
                 })
             },
         );
+        if let (Some((top, h)), Some(price)) = (main, self.drawings.scale) {
+            let n = self.source.bars.len();
+            let (from, to) = self.time.visible(n);
+            self.flow.bubbles(
+                &profiles::ProfileFrame {
+                    source: &self.source.bars,
+                    time: self.time,
+                    from,
+                    to,
+                    price,
+                    top,
+                    height: h,
+                    width: pw,
+                    dpr,
+                    offset: 0,
+                    decimals: 2,
+                    text: "",
+                },
+                &mut self.drawings.segs,
+            );
+        }
         self.drawings.axis = axis;
     }
 
@@ -849,6 +1146,9 @@ impl Engine {
     pub fn set_feed_connected(&mut self, connected: bool, now_ms: f64) {
         if let Some(f) = self.feed.as_mut() {
             f.status.connected = connected;
+            if !connected {
+                self.flow.break_off();
+            }
             if connected {
                 f.status.last_message_ms = now_ms;
             }
@@ -938,10 +1238,15 @@ impl Engine {
         // A new series ends any stream that fed the old one.
         self.feed = None;
         self.forming = false;
+        self.profiles.set_fine(None);
+        self.flow.reset();
+        self.flow.dirty = Some(0);
         self.set_bars_keep_view(bars, info, true);
     }
 
     fn set_bars_keep_view(&mut self, bars: Bars, info: SeriesInfo, reset_view: bool) {
+        self.profiles.reset();
+        self.flow.bars_changed(0);
         self.has_volume = bars.max_volume(0, bars.len()) > 0.0;
         self.intraday = scale::is_intraday(&bars.time);
         self.source = Series::new(bars);
@@ -1297,6 +1602,7 @@ impl Engine {
         }
         self.now_ms = now_ms;
         self.drain_feed();
+        self.sync_flow();
         // The badge's state and age change with time alone: redraw when its text does.
         if let Some(text) = self.badge(now_ms).map(|b| b.text)
             && let Some(f) = self.feed.as_mut()

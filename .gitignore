@@ -37,3 +37,7 @@ packages/chart/src/wasm/
 
 # Tauri generated
 apps/desktop/src-tauri/gen/
+# Built by pnpm build:viewer.
+/packages/app/public/viewer.html
+# Raw bench runs; bench/RESULTS.md has what is worth keeping
+bench/results/

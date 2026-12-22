@@ -8,6 +8,8 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use serde::{Deserialize, Serialize};
 
 pub mod analysis;
+pub mod chain;
+pub mod strategy;
 pub mod templates;
 pub use analysis::{Analysis, Request, analyze};
 pub use templates::{Market, PayoffStats, Strategy};

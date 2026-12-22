@@ -10,8 +10,12 @@
 // synthetic series.
 import type { BarData } from "@speedycharts/chart";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getPrefs } from "./prefs";
+import { adjustSplits, continuousFutures, futuresName, type Basis, type BuiltSeries, type Contract } from "./series";
+import { barsOf, listRecordings, loadRecording, type Recording } from "./orderflow";
 import { FEEDS } from "./sources";
-import { BINANCE_INTERVALS, canBuild, normTf, TIMEFRAMES, tfSeconds } from "./timeframe";
+import { asRenko, baseTimeframe } from "./renko";
+import { BINANCE_INTERVALS, canBuild, normTf, resampleBars, TIMEFRAMES, tfSeconds, tfText } from "./timeframe";
 
 export interface DataEntry {
   /** Unique label, also the picker's value. */
@@ -21,6 +25,10 @@ export interface DataEntry {
   bars: number;
   /** A series in the desktop app's store. */
   store?: StoreSeries;
+  /** Built from these futures contracts, nearest expiry first; `store` then only names it. */
+  contracts?: StoreSeries[];
+  /** Trades recorded from a stream; its bars are made from them. */
+  recording?: Recording;
 }
 
 export interface StoreSeries {
@@ -45,7 +53,7 @@ async function listStore(): Promise<DataEntry[]> {
     if (!p || (s.timeframe === "1d" && p.timeframe !== "1d")) plain.set(s.instrument, s);
     sources.set(s.instrument, (sources.get(s.instrument) ?? new Set()).add(s.source));
   }
-  return list.map((s) => ({
+  const entries: DataEntry[] = list.map((s) => ({
     symbol:
       plain.get(s.instrument) === s
         ? s.instrument
@@ -54,6 +62,61 @@ async function listStore(): Promise<DataEntry[]> {
     bars: s.bars,
     store: s,
   }));
+  return [...entries, ...continuousEntries(list), ...recordedEntries(await listRecordings())];
+}
+
+/** Recordings that are series of their own. Kite's belong to the stored series. */
+function recordedEntries(list: Recording[]): DataEntry[] {
+  return list
+    .filter((r) => r.source === "binance")
+    .map((r) => {
+      const [first, last] = [Math.floor(r.from / 1000), Math.floor(r.to / 1000)];
+      const store = { source: "recorded", instrument: r.instrument, timeframe: "1s", exchange: "", utcOffsetSecs: 0, bars: last - first, first, last };
+      return { symbol: `${r.instrument} · recorded`, file: "", bars: store.bars, store, recording: r };
+    });
+}
+
+/** The most of a recording shown at once: its last day. */
+const RECORDED_MS = 86_400_000;
+let loaded: { of: Recording; flow: ReturnType<typeof loadRecording> } | null = null;
+
+/** A recorded entry's trades and books; the last one asked for is kept. */
+export function recordedFlow(r: Recording): ReturnType<typeof loadRecording> {
+  if (loaded?.of !== r) {
+    const flow = loadRecording(r.source, r.instrument, Math.max(r.from, r.to - RECORDED_MS), r.to);
+    loaded = { of: r, flow };
+    flow.catch(() => (loaded = null));
+  }
+  return loaded!.flow;
+}
+
+/** A continuous series for every underlying with two or more stored futures contracts. */
+function continuousEntries(list: StoreSeries[]): DataEntry[] {
+  const groups = new Map<string, Array<{ month: number; s: StoreSeries }>>();
+  for (const s of list) {
+    const f = futuresName(s.instrument);
+    if (!f) continue;
+    const key = [f.root, s.timeframe, s.source].join("|");
+    groups.set(key, [...(groups.get(key) ?? []), { month: f.month, s }]);
+  }
+  const names = new Set<string>();
+  return [...groups].flatMap(([key, group]) => {
+    if (group.length < 2) return [];
+    const [root, timeframe, source] = key.split("|") as [string, string, string];
+    const contracts = group.sort((a, b) => a.month - b.month).map((g) => g.s);
+    let symbol = `${root} continuous futures`;
+    if (timeframe !== "1d") symbol += ` · ${timeframe}`;
+    if (names.has(symbol)) symbol += ` · ${source}`;
+    names.add(symbol);
+    const store: StoreSeries = {
+      ...contracts[0]!,
+      instrument: `${root} continuous`,
+      bars: contracts.reduce((n, c) => n + c.bars, 0),
+      first: Math.min(...contracts.map((c) => c.first)),
+      last: Math.max(...contracts.map((c) => c.last)),
+    };
+    return [{ symbol, file: "", bars: store.bars, store, contracts }];
+  });
 }
 
 /** The dev server's view of the local store (see vite.config.ts); empty without it. */
@@ -88,7 +151,7 @@ async function loadStore(s: StoreSeries): Promise<BarData> {
     if (!res.ok) throw new Error(`could not load ${s.instrument} ${s.timeframe}: HTTP ${res.status}`);
     buf = await res.arrayBuffer();
   }
-  const detail = [s.exchange, s.timeframe.toUpperCase(), `${s.source} data`].filter(Boolean).join(" · ");
+  const detail = [s.exchange, tfText(s.timeframe), `${s.source} data`].filter(Boolean).join(" · ");
   return {
     symbol: s.instrument,
     detail,
@@ -137,13 +200,40 @@ export async function listLocalData(): Promise<DataEntry[]> {
 
 const OFFSETS: Record<string, number> = { NSE: 19_800, BSE: 19_800, MCX: 19_800 };
 
+/** Sources whose stock prices are as traded, not adjusted for splits and bonuses. */
+const AS_TRADED = new Set(["nse"]);
+
+/** An entry's bars as the user wants them: futures joined, splits adjusted. */
+export async function loadSeries(entry: DataEntry): Promise<BuiltSeries> {
+  const prefs = getPrefs();
+  if (entry.contracts) {
+    const contracts: Contract[] = [];
+    // A few at a time: a long history is a few hundred contracts.
+    for (let i = 0; i < entry.contracts.length; i += 8) {
+      const part = entry.contracts.slice(i, i + 8);
+      contracts.push(...(await Promise.all(part.map(async (s) => ({ name: s.instrument, data: await loadStore(s) })))));
+    }
+    const built = continuousFutures(contracts, prefs.adjusted ? prefs.rollMethod : "none", prefs.rollDays, entry.symbol);
+    if (!built) throw new Error(`${entry.symbol} has no bars`);
+    return built;
+  }
+  const data = await loadLocalBars(entry);
+  if (prefs.adjusted && entry.store && AS_TRADED.has(entry.store.source)) return adjustSplits(data);
+  return { data, basis: [], marks: [] };
+}
+
 export async function loadLocalBars(entry: DataEntry): Promise<BarData> {
+  if (entry.contracts) return (await loadSeries(entry)).data;
+  if (entry.recording) {
+    const { trades } = await recordedFlow(entry.recording);
+    return { symbol: entry.recording.instrument, detail: "Recorded from Binance · UTC", utcOffsetSecs: 0, ...barsOf(trades, 1000) };
+  }
   if (entry.store) return loadStore(entry.store);
   const res = await fetch(`/__data/bars/${encodeURIComponent(entry.file)}`);
   if (!res.ok) throw new Error(`could not load ${entry.file}: HTTP ${res.status}`);
   const f = (await res.json()) as BarFile;
   const exchange = f.exchange ?? "";
-  const detail = [exchange, (f.interval ?? "").toUpperCase(), f.source ? `${f.source} data` : ""]
+  const detail = [exchange, tfText(f.interval ?? ""), f.source ? `${f.source} data` : ""]
     .filter(Boolean)
     .join(" · ");
   return {
@@ -165,6 +255,7 @@ export async function loadLocalBars(entry: DataEntry): Promise<BarData> {
 
 /** Where an instrument's drawings are saved. */
 export function drawingKey(entry: DataEntry | undefined, fallback: string): string {
+  if (entry?.recording) return `${entry.recording.source}/${entry.recording.instrument}`;
   if (entry?.store) return `${entry.store.source}/${entry.store.instrument}`;
   if (entry) return `dev/${entry.symbol}`;
   return fallback;
@@ -172,7 +263,7 @@ export function drawingKey(entry: DataEntry | undefined, fallback: string): stri
 
 // Documents (drawings, layouts, watchlists, the workspace) live in the desktop app's
 // SQLite app store, or in localStorage in the browser.
-export type DocKind = "drawings" | "workspace" | "layouts" | "watchlists" | "settings";
+export type DocKind = "drawings" | "workspace" | "layouts" | "watchlists" | "settings" | "plans" | "ivhistory" | "analyses" | "templates";
 const local = (kind: DocKind, key: string) => `speedycharts.${kind}.${key}`;
 
 export async function docGet(kind: DocKind, key: string): Promise<string | null> {
@@ -216,8 +307,21 @@ export function onDrawingsSaved(fn: SavedListener): () => void {
   return () => savedListeners.delete(fn);
 }
 
+/** Asks every chart to save drawings it is still holding back. */
+export const FLUSH_EVENT = "speedycharts:flush-drawings";
+let lastSave: Promise<unknown> = Promise.resolve();
+
+/** The instrument's drawings, including changes made a moment ago. */
+export async function currentDrawings(key: string): Promise<string | null> {
+  window.dispatchEvent(new Event(FLUSH_EVENT));
+  await lastSave;
+  return loadDrawings(key);
+}
+
 export async function saveDrawings(key: string, json: string, from = ""): Promise<void> {
-  await docPut("drawings", key, json);
+  const put = docPut("drawings", key, json);
+  lastSave = put.catch(() => {});
+  await put;
   for (const fn of savedListeners) fn(key, from);
 }
 
@@ -264,6 +368,10 @@ function download(name: string, data: BlobPart, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+export function saveFile(name: string, data: BlobPart, type: string) {
+  download(safeName(name), data, type);
+}
+
 const safeName = (s: string) => s.replace(/[^\w.-]+/g, "_");
 
 /** Bars as CSV: time (ISO 8601, UTC), open, high, low, close, volume. */
@@ -279,7 +387,7 @@ export function barsCsv(d: BarData): string {
 export async function exportBars(entry: DataEntry, format: "csv" | "parquet"): Promise<void> {
   const name = safeName(entry.store ? `${entry.store.instrument}_${entry.store.timeframe}` : entry.symbol);
   if (format === "parquet") {
-    if (!entry.store) throw new Error("Parquet export needs the desktop app's store");
+    if (!entry.store || entry.contracts || entry.recording) throw new Error("Parquet export needs a stored series; use CSV");
     const s = entry.store;
     const buf = await invoke<ArrayBuffer>("store_export_parquet", { source: s.source, instrument: s.instrument, timeframe: s.timeframe });
     download(`${name}.parquet`, buf, "application/vnd.apache.parquet");
@@ -303,8 +411,23 @@ export function nativeTimeframe(entries: DataEntry[], symbol: string): string | 
   return s ? normTf(s.timeframe) : null;
 }
 
+/** The finest stored intraday series of the same instrument, if finer than the one shown. */
+export function finerEntry(entries: DataEntry[], symbol: string, shown: string): DataEntry | null {
+  const s = seriesOf(entries.find((e) => e.symbol === symbol));
+  if (!s) return null;
+  let best: { entry: DataEntry; secs: number } | null = null;
+  for (const e of entries) {
+    const o = seriesOf(e);
+    if (o?.instrument !== s.instrument) continue;
+    const secs = tfSeconds(normTf(o.timeframe)) ?? Infinity;
+    if (secs < 86_400 && secs < (tfSeconds(normTf(shown)) ?? Infinity) && (!best || secs < best.secs)) best = { entry: e, secs };
+  }
+  return best && best.entry;
+}
+
 /** What to load to show `symbol` in `tf`: a stored series, maybe resampled. */
 export function planTimeframe(entries: DataEntry[], symbol: string, tf: string): { symbol: string; resample: string | null } | null {
+  tf = baseTimeframe(tf);
   if (!tf) return { symbol, resample: null };
   const exact = withTimeframe(entries, symbol, tf) ?? withTimeframe(entries, symbol, tf.toUpperCase());
   if (exact) return { symbol: exact, resample: null };
@@ -319,6 +442,15 @@ export function planTimeframe(entries: DataEntry[], symbol: string, tf: string):
     if (!best || secs > best.secs) best = { symbol: e.symbol, secs };
   }
   return best && { symbol: best.symbol, resample: tf };
+}
+
+/** The bars a chart of `symbol` in `tf` shows, and how their prices were adjusted. */
+export async function loadShown(entries: DataEntry[], symbol: string, tf: string): Promise<{ data: BarData; basis: Basis }> {
+  const plan = planTimeframe(entries, symbol, tf);
+  const entry = plan && entries.find((e) => e.symbol === plan.symbol);
+  if (!plan || !entry) throw new Error("This needs a stored series on the chart, not a live or demo one");
+  const { data, basis } = await loadSeries(entry);
+  return { data: asRenko(plan.resample ? resampleBars(data, plan.resample, entry.store?.exchange ?? "") : data, tf), basis };
 }
 
 /** Timeframes a symbol can be shown in. */

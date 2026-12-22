@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "declaration": true,
+    "paths": { "@speedycharts/chart": ["../chart/dist/index.d.ts"] }
+  }
+}

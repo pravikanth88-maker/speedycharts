@@ -344,6 +344,24 @@ fn reference(id: &str, b: &Bars, p: &[f64]) -> Columns {
             }
             vec![out]
         }
+        "regime" => {
+            let adx = &reference("adx", b, &p[2..3])[0];
+            let (f, s) = (ref_ema(c, p[0] as usize), ref_ema(c, p[1] as usize));
+            let mut out = vec![nan(n); 3];
+            for i in 0..n {
+                if f[i].is_nan() || s[i].is_nan() || adx[i].is_nan() {
+                    continue;
+                }
+                let trend = adx[i] >= p[3];
+                let state = match trend {
+                    true if f[i] > s[i] => 0,
+                    true if f[i] < s[i] => 1,
+                    _ => 2,
+                };
+                out[state][i] = 1.0;
+            }
+            out
+        }
         other => panic!("no reference for {other}"),
     }
 }
@@ -520,4 +538,30 @@ fn live_from_history_matches_batch_and_continues() {
             }
         }
     }
+}
+
+#[test]
+fn an_indicator_on_another_matches_its_definition() {
+    use crate::indicators::On;
+    let bars = sample();
+    let make = || {
+        Box::new(On::new(
+            create("macd", &[]).unwrap(),
+            2,
+            create("ema", &[9.0]).unwrap(),
+        ))
+    };
+    let signal = &reference("macd", &bars, &defaults("macd"))[2];
+    let want = vec![ref_ema(signal, 9)];
+    assert_columns("ema of macd signal", &batch(make(), &bars), &want);
+    // Live, with ticks on every bar, gives the same.
+    let mut live = Live::new(make());
+    for i in 0..600 {
+        let [a, b, c] = ticks(&Bar::of(&bars, i));
+        live.push(&a);
+        live.revise_last(&b);
+        live.revise_last(&c);
+    }
+    let head = vec![want[0][..600].to_vec()];
+    assert_columns("live", live.columns(), &head);
 }

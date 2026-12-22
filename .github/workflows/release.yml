@@ -1,0 +1,136 @@
+name: Release
+
+# Builds the installers and npm packages for a version tag and puts them in a draft
+# release. Publishing the draft, and the npm packages, is done by hand (docs/RELEASING.md).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    name: Installers (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest, bundles: msi, args: "" }
+          - { name: linux, os: ubuntu-latest, bundles: appimage, args: "" }
+          - { name: macos-aarch64, os: macos-latest, bundles: "app,dmg", args: "--target aarch64-apple-darwin" }
+          - { name: macos-x64, os: macos-latest, bundles: "app,dmg", args: "--target x86_64-apple-darwin" }
+    env:
+      # The public half goes into the app, the private half signs the updates.
+      SPEEDYCHARTS_UPDATE_KEY: ${{ vars.SPEEDYCHARTS_UPDATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown${{ runner.os == 'macOS' && ',aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.130
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Linux system packages for Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - run: pnpm install --frozen-lockfile
+      - name: The tag is the app's version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+      - name: Build
+        shell: bash
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+          ARGS: ${{ matrix.args }}
+        run: |
+          signed=()
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then signed=(--config '{"bundle":{"createUpdaterArtifacts":true}}'); else unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; fi
+          pnpm --filter @speedycharts/desktop tauri build --bundles "$BUNDLES" $ARGS "${signed[@]}"
+      - name: Collect
+        shell: bash
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          mkdir -p out
+          find target -path '*release/bundle/*' -type f \( -name '*.msi' -o -name '*.msi.sig' -o -name '*.AppImage' -o -name '*.AppImage.sig' -o -name '*.dmg' \) -exec cp {} out/ \;
+          # Both Macs' update archives have the same name.
+          arch="${NAME#macos-}"
+          for f in $(find target -path '*release/bundle/macos/*' -name '*.app.tar.gz*'); do cp "$f" "out/SpeedyCharts_$arch.app.tar.gz${f##*.app.tar.gz}"; done
+          ls -l out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ matrix.name }}
+          path: out/
+          if-no-files-found: error
+
+  packages:
+    name: npm packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.130
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:wasm
+      - run: pnpm build:packages
+      - run: pnpm check:size
+      - run: |
+          mkdir out
+          for p in chart react widgets; do (cd "packages/$p" && pnpm pack --pack-destination "$GITHUB_WORKSPACE/out"); done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-packages
+          path: out/
+          if-no-files-found: error
+
+  draft:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: [desktop, packages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Update manifest
+        run: |
+          if ls out/*.sig >/dev/null 2>&1; then
+            node scripts/update-manifest.mjs out "${TAG#v}" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          fi
+      - run: |
+          (cd out && sha256sum * > SHA256SUMS.txt)
+          gh release create "$TAG" --draft --title "SpeedyCharts ${TAG#v}" --generate-notes out/*

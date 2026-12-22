@@ -45,6 +45,20 @@ impl Theme {
         tag_text: "#ffffff",
     };
 
+    /// This theme with other up and down colours (`#rrggbb`).
+    pub fn with_bar_colors(self, up: &str, down: &str) -> Theme {
+        let mut t = self;
+        if let Some((c, css)) = hex(up) {
+            (t.up, t.up_css) = (c, css);
+            t.vol_up = [c[0], c[1], c[2], self.vol_up[3]];
+        }
+        if let Some((c, css)) = hex(down) {
+            (t.down, t.down_css) = (c, css);
+            t.vol_down = [c[0], c[1], c[2], self.vol_down[3]];
+        }
+        t
+    }
+
     pub const LIGHT: Theme = Theme {
         bg: [1.0, 1.0, 1.0, 1.0],
         grid: [0.93, 0.94, 0.95, 1.0],
@@ -63,4 +77,49 @@ impl Theme {
         tag_bg: "#4a5060",
         tag_text: "#ffffff",
     };
+}
+
+/// `#rrggbb` as a colour and its CSS text. Themes are `Copy` with static text, so each
+/// distinct colour a user picks is kept once for the life of the program.
+fn hex(s: &str) -> Option<([f32; 4], &'static str)> {
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+    static KEPT: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let c = rgb(s)?;
+    let mut kept = KEPT.lock().ok()?;
+    let css = match kept.get(s) {
+        Some(k) => *k,
+        None => {
+            let k: &'static str = Box::leak(s.to_owned().into_boxed_str());
+            kept.insert(k);
+            k
+        }
+    };
+    Some((c, css))
+}
+
+/// `#rrggbb` as an opaque colour.
+pub(crate) fn rgb(s: &str) -> Option<[f32; 4]> {
+    let h = s
+        .strip_prefix('#')
+        .filter(|h| h.len() == 6 && h.is_ascii())?;
+    let v = u32::from_str_radix(h, 16).ok()?;
+    let part = |shift: u32| ((v >> shift) & 0xff) as f32 / 255.0;
+    Some([part(16), part(8), part(0), 1.0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_colours_replace_the_themes_own() {
+        let t = Theme::DARK.with_bar_colors("#ff8000", "nonsense");
+        assert_eq!(t.up_css, "#ff8000");
+        assert!((t.up[1] - 128.0 / 255.0).abs() < 1e-6);
+        assert_eq!(t.vol_up[3], Theme::DARK.vol_up[3]);
+        assert_eq!((t.down, t.down_css), (DOWN, "#ef5350"));
+        assert_eq!(rgb("#12345"), None);
+        assert_eq!(rgb("#1234é"), None);
+    }
 }

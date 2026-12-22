@@ -7,6 +7,15 @@ use speedycharts_render::{ChunkKind, ChunkSink, SERIES_GAP};
 use speedycharts_ta as ta;
 use std::ops::Range;
 
+/// What a study is computed from when that isn't the price: an output of an indicator.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StudySource {
+    /// An id from `speedycharts_ta::catalog`.
+    pub kind: String,
+    pub params: Vec<f64>,
+    pub output: usize,
+}
+
 /// One indicator on the chart.
 pub(crate) struct Study {
     pub id: u32,
@@ -19,9 +28,17 @@ pub(crate) struct Study {
     pub gpu_colors: Vec<[f32; 4]>,
     /// Drawn over the price (else in its own pane).
     pub overlay: bool,
+    /// Computed from this indicator instead of the price, with its parameters filled in.
+    pub on: Option<(&'static ta::Def, Vec<f64>, usize)>,
+    /// The study whose pane it is drawn in, when that is not its own.
+    pub host: Option<u32>,
     /// The indicator fed bar by bar; holds the values per output, one per bar. None
     /// until computed.
     pub live: Option<ta::Live>,
+    /// Values the engine supplies itself (order flow), instead of `live`.
+    pub given: Option<Vec<Vec<f64>>>,
+    /// Added to the title.
+    pub note: &'static str,
     /// GPU chunks: `chunks[output][level]`.
     pub chunks: Vec<Vec<Vec<Chunk>>>,
 }
@@ -36,6 +53,35 @@ pub(crate) fn parse_color(css: &str) -> Option<[f32; 4]> {
         .map(|c| c.map(|v| v as f32 / 255.0))
 }
 
+/// Every parameter: given or default, within its limits.
+fn effective(def: &ta::Def, params: &[f64]) -> Vec<f64> {
+    def.params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let v = params
+                .get(i)
+                .copied()
+                .filter(|v| v.is_finite())
+                .unwrap_or(p.default);
+            let v = if p.integer { v.round() } else { v };
+            v.clamp(p.min, p.max)
+        })
+        .collect()
+}
+
+fn titled(def: &ta::Def, params: &[f64]) -> String {
+    let mut t = def.name.to_string();
+    for (v, p) in params.iter().zip(def.params) {
+        if p.integer {
+            t.push_str(&format!(" {v:.0}"));
+        } else {
+            t.push_str(&format!(" {v}"));
+        }
+    }
+    t
+}
+
 impl Study {
     /// Build a study. `colors` override the defaults per output (invalid ones are
     /// ignored); `overlay` overrides the indicator's default placement.
@@ -45,22 +91,19 @@ impl Study {
         params: &[f64],
         colors: &[String],
         overlay: Option<bool>,
+        on: Option<&StudySource>,
     ) -> Result<Self, String> {
         let def = ta::def(kind).ok_or_else(|| format!("unknown indicator '{kind}'"))?;
-        let params = def
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let v = params
-                    .get(i)
-                    .copied()
-                    .filter(|v| v.is_finite())
-                    .unwrap_or(p.default);
-                let v = if p.integer { v.round() } else { v };
-                v.clamp(p.min, p.max)
-            })
-            .collect();
+        let params = effective(def, params);
+        let on = match on {
+            Some(o) => {
+                let d =
+                    ta::def(&o.kind).ok_or_else(|| format!("unknown indicator '{}'", o.kind))?;
+                let output = o.output.min(d.outputs.len() - 1);
+                Some((d, effective(d, &o.params), output))
+            }
+            None => None,
+        };
         let colors: Vec<String> = def
             .outputs
             .iter()
@@ -83,36 +126,100 @@ impl Study {
             params,
             colors,
             gpu_colors,
-            overlay: overlay.unwrap_or(def.overlay),
+            // Values on another indicator's scale belong where that one is drawn.
+            overlay: overlay.unwrap_or(def.overlay && on.as_ref().is_none_or(|o| o.0.overlay)),
+            on,
+            host: None,
             live: None,
+            given: None,
+            note: "",
             chunks: Vec::new(),
         })
     }
 
-    /// Short title, e.g. "EMA 20" or "MACD 12 26 9".
+    /// A pane whose values the engine supplies. `drawn`: with lines (else the engine
+    /// draws it).
+    pub fn given(id: u32, def: &'static ta::Def, note: &'static str, drawn: bool) -> Self {
+        let colors: Vec<String> = def.outputs.iter().map(|o| o.color.to_string()).collect();
+        let gpu_colors = colors
+            .iter()
+            .map(|c| parse_color(c).filter(|_| drawn).unwrap_or([0.0; 4]))
+            .collect();
+        Self {
+            id,
+            def,
+            params: Vec::new(),
+            colors,
+            gpu_colors,
+            overlay: false,
+            on: None,
+            host: None,
+            live: None,
+            given: Some(vec![Vec::new(); def.outputs.len()]),
+            note,
+            chunks: Vec::new(),
+        }
+    }
+
+    /// Short title, e.g. "EMA 20", "MACD 12 26 9" or "EMA 9 of RSI 14".
     pub fn title(&self) -> String {
-        let mut t = self.def.name.to_string();
-        for (v, p) in self.params.iter().zip(self.def.params) {
-            t.push(' ');
-            if p.integer {
-                t.push_str(&format!("{v:.0}"));
-            } else {
-                t.push_str(&format!("{v}"));
+        let mut t = titled(self.def, &self.params);
+        if let Some((d, params, output)) = &self.on {
+            t.push_str(&format!(" of {}", titled(d, params)));
+            if d.outputs.len() > 1 {
+                t.push_str(&format!(" {}", d.outputs[*output].name));
             }
         }
+        t.push_str(self.note);
         t
+    }
+
+    /// The indicator whose fixed range and guide levels suit its pane.
+    pub fn scale_def(&self) -> &'static ta::Def {
+        match &self.on {
+            // An average of an RSI reads on the RSI's scale; an RSI of anything on its own.
+            Some((d, ..)) if self.def.overlay => d,
+            _ => self.def,
+        }
+    }
+
+    /// Whether this one's values are what `other` is computed from.
+    pub fn feeds(&self, other: &Study) -> bool {
+        other.scale_def().id == self.def.id
+            && self.on.is_none()
+            && matches!(&other.on, Some((d, p, _)) if d.id == self.def.id && *p == self.params)
+    }
+
+    /// Whether both are computed from the same thing.
+    pub fn same_source(&self, other: &Study) -> bool {
+        let key = |s: &Study| s.on.as_ref().map(|(d, p, o)| (d.id, p.clone(), *o));
+        key(self) == key(other)
+    }
+
+    fn indicator(&self) -> Box<dyn ta::Indicator> {
+        let make = |d: &ta::Def, p: &[f64]| ta::create(d.id, p).expect("validated in new");
+        let ind = make(self.def, &self.params);
+        match &self.on {
+            Some((d, p, output)) => Box::new(ta::indicators::On::new(make(d, p), *output, ind)),
+            None => ind,
+        }
     }
 
     /// Values per output, one per bar.
     pub fn columns(&self) -> &[Vec<f64>] {
-        self.live.as_ref().map_or(&[], |l| l.columns().as_slice())
+        match &self.given {
+            Some(g) => g,
+            None => self.live.as_ref().map_or(&[], |l| l.columns().as_slice()),
+        }
     }
 
     /// Recompute over `bars` and upload every level. `ks` is bars per group, per level.
     pub fn compute(&mut self, bars: &Bars, ks: &[usize], sink: &mut dyn ChunkSink) {
         self.release(sink);
-        let ind = ta::create(self.def.id, &self.params).expect("validated in new");
-        self.live = Some(ta::Live::with_history(ind, bars));
+        if self.given.is_some() {
+            return; // the engine fills it
+        }
+        self.live = Some(ta::Live::with_history(self.indicator(), bars));
         self.sync_chunks(bars.len(), ks, 0, sink);
     }
 
@@ -121,6 +228,9 @@ impl Study {
     /// indicator steps; anything reaching further back recomputes everything.
     pub fn update(&mut self, bars: &Bars, ks: &[usize], from: usize, sink: &mut dyn ChunkSink) {
         let n = bars.len();
+        if self.given.is_some() {
+            return;
+        }
         let Some(live) = self.live.as_mut() else {
             return self.compute(bars, ks, sink);
         };
@@ -137,13 +247,16 @@ impl Study {
         self.sync_chunks(n, ks, from, sink);
     }
 
-    fn sync_chunks(&mut self, n: usize, ks: &[usize], from: usize, sink: &mut dyn ChunkSink) {
+    pub fn sync_chunks(&mut self, n: usize, ks: &[usize], from: usize, sink: &mut dyn ChunkSink) {
         let levels: Vec<(usize, usize)> = ks.iter().map(|&k| (k, n.div_ceil(k))).collect();
         let outputs = self.def.outputs.len();
         self.chunks.resize_with(outputs, Vec::new);
-        let live = self.live.as_ref().expect("computed");
+        let columns: &[Vec<f64>] = match &self.given {
+            Some(g) => g,
+            None => self.live.as_ref().expect("computed").columns(),
+        };
         for (o, chunks) in self.chunks.iter_mut().enumerate() {
-            let col = &live.columns()[o];
+            let col = &columns[o];
             sync_levels(
                 chunks,
                 &levels,
@@ -282,7 +395,7 @@ mod tests {
     #[test]
     fn levels_sample_the_last_bar_and_chunks_overlap() {
         let bars = synthetic::daily(CHUNK + 50, 100.0, 4);
-        let mut s = Study::new(1, "sma", &[1.0], &[], None).unwrap(); // SMA 1 = close
+        let mut s = Study::new(1, "sma", &[1.0], &[], None, None).unwrap(); // SMA 1 = close
         let mut sink = MemorySink::default();
         s.compute(&bars, &[1, 4], &mut sink);
         let l0 = &s.chunks[0][0];
@@ -301,7 +414,7 @@ mod tests {
     #[test]
     fn warmup_is_a_gap() {
         let bars = synthetic::daily(4, 100.0, 4);
-        let mut s = Study::new(1, "sma", &[3.0], &[], None).unwrap();
+        let mut s = Study::new(1, "sma", &[3.0], &[], None, None).unwrap();
         let mut sink = MemorySink::default();
         s.compute(&bars, &[1], &mut sink);
         let raw = sink.read::<f32>(ChunkKind::Series, s.chunks[0][0][0].id);
@@ -328,7 +441,7 @@ mod tests {
         };
         let mut bars = all.clone();
         bars.truncate(CHUNK - 300);
-        let mut s = Study::new(1, "macd", &[], &[], None).unwrap();
+        let mut s = Study::new(1, "macd", &[], &[], None, None).unwrap();
         let mut sink = MemorySink::default();
         s.compute(&bars, &ks(bars.len()), &mut sink);
         let mut n = bars.len();
@@ -339,7 +452,7 @@ mod tests {
             bars.truncate(n);
             s.update(&bars, &ks(n), from, &mut sink);
         }
-        let mut fresh = Study::new(1, "macd", &[], &[], None).unwrap();
+        let mut fresh = Study::new(1, "macd", &[], &[], None, None).unwrap();
         let mut sink2 = MemorySink::default();
         fresh.compute(&bars, &ks(n), &mut sink2);
         assert!(same_bits(s.columns(), fresh.columns()));
@@ -368,8 +481,29 @@ mod tests {
     }
 
     #[test]
+    fn a_study_of_another_shares_its_pane() {
+        let on = |kind: &str, params: Vec<f64>| StudySource {
+            kind: kind.into(),
+            params,
+            output: 0,
+        };
+        let new = |kind, on: Option<&StudySource>| Study::new(1, kind, &[], &[], None, on).unwrap();
+        let rsi = new("rsi", None);
+        let avg = new("ema", Some(&on("rsi", vec![])));
+        assert_eq!(avg.title(), "EMA 20 of RSI 14");
+        assert!(!avg.overlay && rsi.feeds(&avg) && !avg.feeds(&rsi));
+        assert_eq!(avg.scale_def().id, "rsi");
+        // Another period is another indicator; an RSI of an EMA keeps its own scale.
+        assert!(!rsi.feeds(&new("ema", Some(&on("rsi", vec![9.0])))));
+        let of_ema = new("rsi", Some(&on("ema", vec![])));
+        assert_eq!(of_ema.scale_def().id, "rsi");
+        assert!(!new("ema", None).feeds(&of_ema));
+        assert!(Study::new(1, "ema", &[], &[], None, Some(&on("nope", vec![]))).is_err());
+    }
+
+    #[test]
     fn titles() {
-        let s = Study::new(1, "macd", &[], &[], None).unwrap();
+        let s = Study::new(1, "macd", &[], &[], None, None).unwrap();
         assert_eq!(s.title(), "MACD 12 26 9");
         assert!(!s.overlay);
         let b = Study::new(
@@ -378,6 +512,7 @@ mod tests {
             &[10.0, 2.5],
             &["#ff0000".into()],
             Some(false),
+            None,
         )
         .unwrap();
         assert_eq!(b.title(), "Bollinger Bands 10 2.5");
@@ -395,8 +530,35 @@ mod soak {
     use speedycharts_feed::{BarBuilder, Interval, Session, Tick};
     use speedycharts_render::MemorySink;
 
+    // One test per indicator, so they run side by side.
     #[test]
-    fn eight_hours_of_one_second_bars_keep_memory_proportional_to_bars() {
+    fn eight_hours_of_ema() {
+        soak("ema");
+    }
+
+    #[test]
+    fn eight_hours_of_bollinger() {
+        soak("bollinger");
+    }
+
+    #[test]
+    fn eight_hours_of_rsi() {
+        soak("rsi");
+    }
+
+    #[test]
+    fn eight_hours_of_macd() {
+        soak("macd");
+    }
+
+    #[test]
+    fn eight_hours_of_supertrend() {
+        soak("supertrend");
+    }
+
+    /// Eight hours of one-second bars keep memory proportional to the bars, and the
+    /// indicator's values equal a fresh computation.
+    fn soak(study: &str) {
         const HOURS: i64 = 8;
         const TRADES_PER_SEC: i64 = 20;
         let start_ms = 1_800_000_000_000i64;
@@ -404,11 +566,7 @@ mod soak {
         let mut builder = BarBuilder::new(Interval::Seconds(1), Session::always(0), true);
         let mut sink = MemorySink::default();
         let mut bar_chunks = Vec::new();
-        let mut studies: Vec<Study> = ["ema", "bollinger", "rsi", "macd", "supertrend"]
-            .iter()
-            .enumerate()
-            .map(|(i, k)| Study::new(i as u32, k, &[], &[], None).unwrap())
-            .collect();
+        let mut studies = [Study::new(0, study, &[], &[], None, None).unwrap()];
         let ks = |s: &Series| -> Vec<usize> { (0..s.levels()).map(|j| s.level(j).k).collect() };
         let mut price = 100.0f64;
         let mut seed = 1u64;
@@ -475,7 +633,7 @@ mod soak {
         assert!(hi / lo < 1.25, "bytes per bar by hour: {per_bar:?}");
         // And the values equal a fresh computation over the final bars.
         for s in &studies {
-            let mut fresh = Study::new(99, s.def.id, &[], &[], None).unwrap();
+            let mut fresh = Study::new(99, s.def.id, &[], &[], None, None).unwrap();
             fresh.compute(&series.bars, &ks(&series), &mut MemorySink::default());
             for (a, b) in s.columns().iter().zip(fresh.columns()) {
                 assert!(

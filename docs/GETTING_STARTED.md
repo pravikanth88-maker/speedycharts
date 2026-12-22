@@ -1,0 +1,39 @@
+# Getting started
+
+## Install
+
+There is no published release yet. When there is one, its installers (Windows `.msi`, macOS `.dmg`, Linux `.AppImage`) are on the [releases page](https://github.com/pravikanth88-maker/speedycharts/releases). Until then, [run it from the source](../README.md#run-it-locally):
+
+```sh
+pnpm install
+pnpm desktop
+```
+
+`pnpm dev` starts the same app in the browser, without the parts that need the desktop: Kite, exchange files, recordings.
+
+## First chart
+
+- **Without any data:** press Ctrl+K, type `BTCUSDT` and choose a Binance entry. History and live trades come from Binance's public market data; no account is needed.
+- **NSE daily prices (desktop):** Data… → NSE, choose the dates, download. These are the exchange's own end-of-day files.
+- **Zerodha Kite (desktop):** Data… → Kite. You need your own Kite Connect app: enter its key and secret, then log in on Zerodha's page. Keys are kept in the operating system's keychain. SpeedyCharts only reads prices; it can't place orders.
+- **Your own files:** see [Adding a data source](DATA_SOURCES.md).
+
+Then type a symbol's name anywhere on the chart to switch to it.
+
+## Finding your way
+
+| To | Do |
+|---|---|
+| Pan, zoom | Drag, wheel; or the arrow keys, Home and End |
+| Stretch the price scale | Drag the price axis; double-click to reset |
+| Run any command | Ctrl+K |
+| Draw | Pick a tool on the left; Escape stops, Ctrl+Z undoes |
+| Right-click menu | On the chart or a drawing |
+| See several charts | Layouts |
+| Go back in time | Alt+R starts a bar replay |
+| Keep an analysis | Analyses: saved with its history, tracked against later prices |
+| Share one | Export → a single HTML file, picture, GIF or video |
+
+The badge at the top of a chart says whether its data is live, delayed, replayed or stale. "Data health" marks gaps and suspect bars.
+
+Everything stays on your computer: bars as Parquet files, the rest in one SQLite file, both in your user data folder.

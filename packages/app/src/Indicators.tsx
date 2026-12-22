@@ -1,11 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { IndicatorDef, IndicatorSpec } from "@speedycharts/chart";
+import { replaceIndicator, type ActiveIndicator, type FullSpec } from "./indicatorLinks";
 
-/** An indicator on the chart, with every parameter and colour filled in. */
-export interface ActiveIndicator {
-  id: number;
-  spec: Required<IndicatorSpec>;
-}
+export type { ActiveIndicator, FullSpec } from "./indicatorLinks";
 
 const PALETTE = ["#ff9800", "#2962ff", "#ab47bc", "#26a69a", "#ef5350", "#fdd835", "#00bcd4", "#ec407a"];
 
@@ -40,8 +37,11 @@ export function parseIndicators(text: string | null, catalog: IndicatorDef[]): A
   return out;
 }
 
-function title(def: IndicatorDef | undefined, spec: IndicatorSpec): string {
-  return [def?.name ?? spec.kind, ...(spec.params ?? [])].join(" ");
+function title(catalog: IndicatorDef[], spec: Pick<IndicatorSpec, "kind" | "params" | "on">): string {
+  const own = [catalog.find((d) => d.id === spec.kind)?.name ?? spec.kind, ...(spec.params ?? [])].join(" ");
+  if (!spec.on) return own;
+  const outputs = catalog.find((d) => d.id === spec.on!.kind)?.outputs ?? [];
+  return `${own} of ${title(catalog, { kind: spec.on.kind, params: spec.on.params })}${outputs.length > 1 ? ` ${outputs[spec.on.output ?? 0]?.name ?? ""}` : ""}`;
 }
 
 interface Props {
@@ -106,7 +106,6 @@ export function IndicatorChips({ catalog, items, onChange }: Props) {
   return (
     <div className="chips">
       {items.map((a) => {
-        const def = catalog.find((d) => d.id === a.spec.kind);
         return (
           <span className="chip" key={a.id}>
             {a.spec.colors.map((c, i) => (
@@ -116,15 +115,15 @@ export function IndicatorChips({ catalog, items, onChange }: Props) {
               type="button"
               className="link"
               onClick={() => setEditing(a.id)}
-              aria-label={`${title(def, a.spec)} settings`}
+              aria-label={`${title(catalog, a.spec)} settings`}
               title="Settings"
             >
-              {title(def, a.spec)}
+              {title(catalog, a.spec)}
             </button>
             <button
               type="button"
               className="icon"
-              aria-label={`Remove ${title(def, a.spec)}`}
+              aria-label={`Remove ${title(catalog, a.spec)}`}
               onClick={() => onChange(items.filter((b) => b.id !== a.id))}
             >
               ×
@@ -136,7 +135,9 @@ export function IndicatorChips({ catalog, items, onChange }: Props) {
         <IndicatorDialog
           def={catalog.find((d) => d.id === edited.spec.kind)!}
           item={edited}
-          onChange={(next) => onChange(items.map((a) => (a.id === next.id ? next : a)))}
+          catalog={catalog}
+          others={items.filter((a) => a.id !== edited.id && !a.spec.on)}
+          onChange={(next) => onChange(replaceIndicator(items, next))}
           onRemove={() => {
             onChange(items.filter((a) => a.id !== edited.id));
             setEditing(null);
@@ -152,12 +153,17 @@ export function IndicatorChips({ catalog, items, onChange }: Props) {
 function IndicatorDialog({
   def,
   item,
+  catalog,
+  others,
   onChange,
   onRemove,
   onClose,
 }: {
   def: IndicatorDef;
   item: ActiveIndicator;
+  catalog: IndicatorDef[];
+  /** What it can be computed from, besides the price. */
+  others: ActiveIndicator[];
   onChange: (a: ActiveIndicator) => void;
   onRemove: () => void;
   onClose: () => void;
@@ -169,7 +175,17 @@ function IndicatorDialog({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  const set = (patch: Partial<Required<IndicatorSpec>>) => onChange({ ...item, spec: { ...item.spec, ...patch } });
+  const keyOf = (on: IndicatorSpec["on"]) => (on ? JSON.stringify([on.kind, on.params ?? [], on.output ?? 0]) : "");
+  const sources = others.flatMap((a) =>
+    (catalog.find((d) => d.id === a.spec.kind)?.outputs ?? []).map((o, output, all) => {
+      const on = { kind: a.spec.kind, params: a.spec.params, output };
+      return { on, key: keyOf(on), label: title(catalog, a.spec) + (all.length > 1 ? `: ${o.name}` : "") };
+    }),
+  );
+  const sourceKey = keyOf(item.spec.on);
+  // Its source may have been removed from the chart; it is still computed from it.
+  if (sourceKey && !sources.some((s) => s.key === sourceKey)) sources.push({ on: { params: [], output: 0, ...item.spec.on! }, key: sourceKey, label: title(catalog, item.spec).split(" of ").slice(1).join(" of ") });
+  const set = (patch: Partial<FullSpec>) => onChange({ ...item, spec: { ...item.spec, ...patch } });
   return (
     <div className="dialog-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog" role="dialog" aria-label={`${def.name} settings`}>
@@ -197,6 +213,26 @@ function IndicatorDialog({
             />
           </label>
         ))}
+        {(others.length > 0 || item.spec.on) && (
+          <label className="field">
+            <span>Computed from</span>
+            <select
+              value={sourceKey}
+              onChange={(e) => {
+                const on = sources.find((s) => s.key === e.target.value)?.on;
+                const over = on ? def.overlay && !!catalog.find((d) => d.id === on.kind)?.overlay : def.overlay;
+                set({ on, overlay: over });
+              }}
+            >
+              <option value="">Price</option>
+              {sources.map((s) => (
+                <option key={s.key} value={s.key}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {def.outputs.map((o, i) => (
           <label key={o.name} className="field">
             <span>{o.name} colour</span>

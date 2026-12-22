@@ -44,6 +44,10 @@ pub struct Quote {
     /// The exchange's time for this snapshot.
     pub time: i64,
     pub oi: f64,
+    /// The best five offers to buy and to sell, best first: price and quantity (zeros
+    /// where there is none; an index has none).
+    pub bids: [[f64; 2]; 5],
+    pub asks: [[f64; 2]; 5],
 }
 
 /// The low byte of a token is its exchange segment, which sets the price scale.
@@ -95,6 +99,13 @@ fn parse_packet(p: &[u8]) -> Option<Quote> {
             q.trade_time = time(44);
             q.oi = count(48);
             q.time = time(60);
+        }
+        if p.len() >= 184 {
+            for i in 0..5 {
+                // Quantity, price, number of orders.
+                q.bids[i] = [price(68 + i * 12)?, count(64 + i * 12)];
+                q.asks[i] = [price(128 + i * 12)?, count(124 + i * 12)];
+            }
         }
     }
     Some(q)
@@ -377,6 +388,9 @@ mod tests {
             ],
         );
         p.resize(184, 0);
+        for (at, v) in [(64, 30), (68, last - 5), (124, 40), (128, last + 5)] {
+            p[at..at + 4].copy_from_slice(&i32::to_be_bytes(v));
+        }
         p
     }
 
@@ -414,6 +428,8 @@ mod tests {
                 trade_time: 1_797_600_100,
                 time: 1_797_600_101,
                 oi: 77.0,
+                bids: [[1450.45, 30.0], [0.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]],
+                asks: [[1450.55, 40.0], [0.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]],
             }
         );
         // An index lists high and low before the open, and has no volume.

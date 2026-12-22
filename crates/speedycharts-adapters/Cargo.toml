@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 speedycharts-model.workspace = true
 speedycharts-store.workspace = true
+speedycharts-store-clickhouse.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 csv = "1"
 flate2 = "1"

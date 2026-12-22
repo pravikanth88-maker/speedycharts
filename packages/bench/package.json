@@ -1,0 +1,21 @@
+{
+  "name": "@speedycharts/bench",
+  "version": "0.0.1",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "description": "SpeedyCharts next to other chart libraries, with the same bars and the same input",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "build": "vite build",
+    "start": "vite build && vite preview --port 5177 --strictPort"
+  },
+  "dependencies": {
+    "@speedycharts/chart": "workspace:*",
+    "lightweight-charts": "^5.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
+  }
+}

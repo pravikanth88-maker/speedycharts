@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Widget builder · SpeedyCharts</title>
+    <link rel="stylesheet" href="/page.css" />
+    <script type="module" src="/dist/widgets.js"></script>
+    <script type="module" src="/builder.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Widget builder</h1>
+      <form id="form">
+        <label>Widget <select name="tag"></select></label>
+        <label data-for="symbol">Symbol <input name="symbol" value="BINANCE:BTCUSDT" /></label>
+        <label data-for="symbols">Symbols, separated by commas <input name="symbols" value="BINANCE:BTCUSDT,BINANCE:ETHUSDT,BINANCE:SOLUSDT" /></label>
+        <label data-for="data-src">Your data server <input name="data-src" placeholder="https://example.com/api" /></label>
+        <label data-for="range">Range <select name="range"><option>1D<option>1W<option selected>1M<option>3M<option>6M<option>1Y<option>5Y</select></label>
+        <label data-for="interval">Interval <select name="interval"><option>1m<option>5m<option>15m<option>1h<option>4h<option selected>1d<option>1w</select></label>
+        <label data-for="chart-style">Style <select name="chart-style"><option>candles<option>hollow<option>ohlc<option>heikin-ashi<option>line<option>area<option>baseline</select></label>
+        <label data-for="indicators">Indicators <input name="indicators" placeholder="ema:20,rsi:14" /></label>
+        <label data-for="analysis">Published analysis <input name="analysis" placeholder="https://example.com/nifty.fcanalysis" /></label>
+        <label>Theme <select name="theme"><option value="">as the visitor's device<option>light<option>dark</select></label>
+        <label>Rising and falling colours <span class="colors"><input type="color" name="up" value="#087a6e" aria-label="Rising" /><input type="color" name="down" value="#c82d2d" aria-label="Falling" /></span></label>
+      </form>
+      <div id="preview"></div>
+      <label>Code for your page <textarea id="code" rows="4" readonly></textarea></label>
+      <button id="copy" type="button">Copy the code</button>
+    </main>
+  </body>
+</html>

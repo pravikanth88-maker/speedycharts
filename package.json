@@ -10,9 +10,12 @@
     "build:wasm": "node scripts/build-wasm.mjs",
     "build:wasm:dev": "node scripts/build-wasm.mjs --dev",
     "dev": "pnpm build:wasm:dev && pnpm --filter @speedycharts/app dev",
+    "build:viewer": "pnpm --filter @speedycharts/app build:viewer",
+    "build:packages": "node scripts/build-packages.mjs",
+    "check:size": "node scripts/size-budget.mjs",
     "build": "pnpm build:wasm && pnpm --filter @speedycharts/app build",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --filter @speedycharts/app test",
+    "test": "pnpm --filter @speedycharts/app --filter @speedycharts/widgets test",
     "desktop": "pnpm --filter @speedycharts/desktop tauri dev"
   }
 }

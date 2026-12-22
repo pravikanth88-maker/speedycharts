@@ -9,7 +9,16 @@ import type {
   DrawingCatalog,
   DrawingCommand,
   DrawingState,
+  Answer,
+  BarColumns,
+  Question,
+  PlanOverlay,
+  ChartMark,
+  DescribedBar,
   FeedSpec,
+  FlowData,
+  FlowStats,
+  FlowTape,
   LiveUpdate,
   IndicatorDef,
   IndicatorSpec,
@@ -22,13 +31,26 @@ export interface InputSource {
 }
 
 export interface LoopHandle {
+  ask(question: Question): Promise<Answer>;
   setContinuous(on: boolean): void;
+  /** Stop drawing (nobody can see it), or go on. */
+  setPaused(on: boolean): void;
   data(command: DataCommand): void;
   options(o: ChartLook): void;
   /** Start a streaming source (replacing any other), or stop it with null. */
   feed(spec: FeedSpec | null): void;
   /** Bars and state from the host's own live source; null ends it (the bars stay). */
   live(update: LiveUpdate | null): void;
+  /** Events marked on the price pane. */
+  marks(marks: ChartMark[]): void;
+  /** An option plan to the right of the last bar. */
+  plan(plan: PlanOverlay | null): void;
+  /** Order flow from the host. */
+  flow(data: FlowData): void;
+  /** Report trades and the book for a panel. */
+  tape(on: boolean): void;
+  /** Finer bars for the profiles. */
+  profileBars(bars: BarColumns): void;
   /** Apply a drawing command. Returns an error message, if any. */
   drawing(command: DrawingCommand): string | null;
   /** Linked charts: another chart's crosshair time (UTC seconds), or null. */
@@ -125,7 +147,15 @@ export function runLoop(
   onFeed: FeedReport = () => {},
   onDrawings: (s: DrawingState) => void = () => {},
   sync: SyncEvents = {},
+  /** The canvas the engine draws on, for captures. */
+  plot?: TextCanvas,
+  onTape: (t: FlowTape) => void = () => {},
 ): LoopHandle {
+  let tapeOn = false;
+  const tapeTo = (t: FlowTape) => {
+    if (tapeOn) onTape(t);
+  };
+  const captures: Array<(b: ImageBitmap | null) => void> = [];
   let drawingVersion = -1;
   let hover: number | null = null;
   let viewVersion = 0;
@@ -140,6 +170,7 @@ export function runLoop(
   let lastSeq = -1;
   let pendingEventTime: number | null = null;
   let running = true;
+  let resting: ReturnType<typeof setInterval> | null = null;
   let id = 0;
   let dpr = 1;
 
@@ -182,8 +213,20 @@ export function runLoop(
     let rendered = false;
     try {
       feed?.flush(now);
+      if (captures.length) engine.invalidate();
       rendered = engine.frame(now);
       if (rendered && ctx) drawLabels(ctx, text, engine.labels() as unknown[], dpr);
+      if (rendered && captures.length && plot) {
+        // In the same task as the frame: afterwards the plot's canvas may be blank.
+        const both = new OffscreenCanvas(text.width, text.height);
+        const c = both.getContext("2d")!;
+        c.drawImage(plot, 0, 0, both.width, both.height);
+        c.drawImage(text, 0, 0);
+        const done = captures.splice(0);
+        // A bitmap can be handed over only once.
+        for (const f of done.slice(1)) f(null);
+        done[0]!(both.transferToImageBitmap());
+      }
       if (rendered) {
         const c = engine.cursor();
         if (c !== cursor) {
@@ -241,6 +284,19 @@ export function runLoop(
 
   return {
     setContinuous: (on) => engine.setContinuous(on),
+    setPaused: (on) => {
+      if (!running || on === (resting !== null)) return;
+      if (on) {
+        cancel(id);
+        // Trades still arrive: take them in now and then, so they don't pile up.
+        resting = setInterval(() => feed?.flush(performance.now()), 1000);
+      } else {
+        clearInterval(resting!);
+        resting = null;
+        engine.invalidate();
+        id = raf(tick);
+      }
+    },
     data: (command) => {
       feed?.stop();
       feed = hostLive = null;
@@ -249,7 +305,7 @@ export function runLoop(
     feed: (spec) => {
       feed?.stop();
       hostLive = null;
-      feed = spec ? startFeed(engine, spec, onFeed) : null;
+      feed = spec ? startFeed(engine, spec, onFeed, tapeTo) : null;
       ticksSeen = 0;
     },
     live: (update) => {
@@ -259,12 +315,24 @@ export function runLoop(
         feed = hostLive = null;
         return;
       }
-      if (!hostLive) {
+      const kind = update.kind ?? "live";
+      if (hostLive?.kind !== kind) {
         feed?.stop();
-        feed = hostLive = hostFeed(engine, update.source);
+        feed = hostLive = hostFeed(engine, update.source, kind);
       }
       hostLive.update(update);
     },
+    marks: (m) => applyMarks(engine, m),
+    flow: (d) => applyFlow(engine, d),
+    tape: (on) => (tapeOn = on),
+    ask: async (q) => {
+      if (q.op === "capture") return new Promise((resolve) => captures.push(resolve));
+      if (q.op === "flowStats") return JSON.parse(engine.flowStats()) as FlowStats;
+      if (q.op === "indexOf") return [...engine.indicesOf(Float64Array.from(q.times, (t) => t ?? NaN))];
+      return [...engine.timesAt(Float64Array.from(q.indices))];
+    },
+    plan: (p) => engine.setPlan(p ? JSON.stringify(p) : undefined),
+    profileBars: (b) => engine.setProfileBars(b.time, b.open, b.high, b.low, b.close, b.volume),
     options: (o) => applyLook(engine, o),
     drawing: (command) => {
       try {
@@ -280,6 +348,7 @@ export function runLoop(
       feed?.stop();
       feed = hostLive = null;
       running = false;
+      if (resting !== null) clearInterval(resting);
       cancel(id);
     },
   };
@@ -292,7 +361,8 @@ export function applyIndicator(engine: ChartEngine, id: number, spec: IndicatorS
     return null;
   }
   try {
-    engine.setIndicator(id, spec.kind, new Float64Array(spec.params ?? []), spec.colors ?? [], spec.overlay);
+    const on = spec.on;
+    engine.setIndicator(id, spec.kind, new Float64Array(spec.params ?? []), spec.colors ?? [], spec.overlay, on?.kind, on && new Float64Array(on.params ?? []), on?.output);
     return null;
   } catch (e) {
     return String(e);
@@ -311,9 +381,31 @@ export function applyLook(engine: ChartEngine, o: ChartLook) {
   if (o.style) engine.setStyle(o.style);
   if (o.scale) engine.setScale(o.scale);
   if (o.volume) engine.setVolume(o.volume);
+  // A theme brings its own bar colours, so the user's go on again after it.
   if (o.theme) engine.setTheme(o.theme);
+  if (o.barColors) engine.setBarColors(o.barColors.up, o.barColors.down);
   if (o.lastBarForming !== undefined) engine.setLastBarForming(o.lastBarForming);
+  if (o.profiles) engine.setProfiles(JSON.stringify(o.profiles));
+  if (o.flow) engine.setFlow(JSON.stringify(o.flow));
   if (o.dataHealth !== undefined) engine.setDataHealth(o.dataHealth);
+}
+
+export function describeBar(engine: ChartEngine, time: number | null, step: number): DescribedBar | null {
+  const r = engine.describe(time ?? NaN, step);
+  return r ? { time: r[0] as number, text: r[1] as string } : null;
+}
+
+export function applyMarks(engine: ChartEngine, marks: ChartMark[]) {
+  engine.setMarks(new Float64Array(marks.map((m) => m.time)), marks.map((m) => m.text), marks.map((m) => m.color));
+}
+
+export function applyFlow(engine: ChartEngine, d: FlowData) {
+  if (d.rule) engine.setFlowRule(d.rule);
+  const t = d.trades;
+  if (t) engine.pushFlow(t.time, t.price, t.size, t.buy, d.estimated ?? false);
+  for (const s of d.snapshots ?? []) engine.pushSnapshot(s.time, s.last, s.volume, s.bid ?? NaN, s.ask ?? NaN);
+  for (const b of d.books ?? []) engine.pushDepth(b.time, b.bidPrice, b.bidSize, b.askPrice, b.askSize);
+  if (d.gaps) engine.setFlowGaps(Float64Array.from(d.gaps.flat()));
 }
 
 export function applyData(engine: ChartEngine, command: DataCommand) {

@@ -5,12 +5,14 @@
 //!   pandas, Polars). Writes merge by time and replace a year file atomically.
 //! - **App state** ([`AppStore`], [`SqliteAppStore`]): instruments and JSON documents
 //!   (layouts, watchlists, drawings, indicator sets, settings) in one SQLite file.
+//! - **Recordings** ([`flow`]): trades and order-book snapshots for the order-flow charts.
 //! - **Import** ([`import`]): CSV, Parquet and SpeedyCharts JSON bar files.
 //!
 //! Both stores are embedded: nothing to install or run.
 
 pub mod app;
 pub mod bars;
+pub mod flow;
 pub mod import;
 
 pub use app::{AppStore, Instrument, SqliteAppStore};

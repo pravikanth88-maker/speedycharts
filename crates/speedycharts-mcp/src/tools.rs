@@ -315,17 +315,13 @@ impl Tools {
             return Ok(Reply::text(if list.is_empty() {
                 format!(
                     "The store at {} is empty. Import data in the app (Data sources) or with `speedycharts-data` / `speedycharts-store import`.",
-                    self.store.root().display()
+                    self.store.place()
                 )
             } else {
                 "No stored symbol matches that query.".to_string()
             }));
         }
-        let mut t = format!(
-            "{} series in {}:\n",
-            rows.len(),
-            self.store.root().display()
-        );
+        let mut t = format!("{} series in {}:\n", rows.len(), self.store.place());
         for r in rows.iter().take(400) {
             t += &format!(
                 "{} | {} | {} | {} bars | {} → {}\n",

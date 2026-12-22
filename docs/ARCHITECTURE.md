@@ -111,6 +111,8 @@ speedycharts/
     speedycharts-wasm/     wasm-bindgen API for the worker; message protocol
     speedycharts-feed/     source adapter trait, normaliser, bar aggregation, subscriptions (native)
     speedycharts-store/    Parquet bar store, SQLite app store, CSV/Parquet import (native)
+    speedycharts-store-clickhouse/  optional: the same bar store in a ClickHouse server (native)
+    speedycharts-mcp/      MCP server for AI assistants, view-only (native)
     speedycharts-adapters/ one module per source: csv, parquet, binance, kite, nse-bhavcopy, mcx-bhavcopy, …
   apps/
     desktop/            Tauri 2 app (Rust side wires feed + store; web side is packages/app)
@@ -285,7 +287,9 @@ pub trait Indicator: Send {
 - **Catalog:** `catalog()` describes every indicator (parameters with ranges, outputs as line or histogram with default colours, guide levels, fixed pane range); the UI builds its menus and dialogs from it.
 - **On the GPU:** each output is uploaded once per pyramid level as one f32 per point (the value at each group's last bar), in chunks with their own origin. Zooming never recomputes or re-uploads.
 
-v1 set: SMA, EMA, WMA, RSI, MACD, ATR, Bollinger Bands, Donchian, Keltner, VWAP (session), Supertrend, Stochastic, ADX, OBV, volume MA.
+v1 set: SMA, EMA, WMA, RSI, MACD, ATR, Bollinger Bands, Donchian, Keltner, VWAP (session), Supertrend, Stochastic, ADX, OBV, volume MA. Since then: Regime, a strip of the market's state.
+
+**On another indicator.** `On` feeds one output of an indicator into another in place of the price; it is an `Indicator` itself, so history, live ticks and the tests treat it like any other. The engine draws it in its source's pane when that indicator is on the chart.
 
 This crate has no GPU or I/O dependencies on purpose: applications that embed SpeedyCharts (for example a backtesting engine) can reuse the identical indicator code.
 
@@ -476,7 +480,7 @@ Both default engines are embedded libraries (no server, nothing to install), whi
 | Backend | Status | When to use |
 |---|---|---|
 | Parquet + SQLite (embedded) | Default | Zero setup: the app works out of the box with no database server to install. Right for most users |
-| **ClickHouse** (`speedycharts-store-clickhouse`) | Optional backend, planned for M6 | You already run ClickHouse, keep large histories (years of 1-minute or tick data), or share data with an analytics stack. Bars via `RowBinary`/`ArrowStream`; app state as versioned rows in `ReplacingMergeTree` tables |
+| **ClickHouse** (`speedycharts-store-clickhouse`) | Optional, for bars | You already run ClickHouse, keep large histories (years of 1-minute or tick data), or share data with an analytics stack. Bars go over HTTP as `RowBinary` into `ReplacingMergeTree` tables. App state stays in SQLite. Set up in [DATA_SOURCES.md](DATA_SOURCES.md#keeping-bars-in-clickhouse) |
 | Custom | Via the traits | Embedding applications bring their own store |
 
 The default stays embedded on purpose: a public desktop charting app should not require users to install and run a database server.

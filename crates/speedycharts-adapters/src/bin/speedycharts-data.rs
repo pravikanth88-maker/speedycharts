@@ -7,13 +7,16 @@
 //!   speedycharts-data kite login [--redirect URL]      opens Kite's login page
 //!   speedycharts-data kite fetch EXCHANGE:SYMBOL TIMEFRAME FROM [TO]
 //!   speedycharts-data kite logout [--forget-keys]
+//!   speedycharts-data record SYMBOL... [--for MINUTES]  trades and book of Binance symbols
+//!   speedycharts-data recordings                        what has been recorded
 //!
 //! Dates are YYYY-MM-DD. The Kite API key and secret are added from the desktop app
 //! (Data → Kite) and kept in the OS keychain. `--store DIR` overrides the store folder.
 
 use chrono::NaiveDate;
-use speedycharts_adapters::{kite, mcx, nse};
-use speedycharts_store::{ParquetBarStore, default_root};
+use speedycharts_adapters::{kite, mcx, nse, record};
+use speedycharts_store::flow::{FlowStore, flow_root};
+use speedycharts_store::{BarStore, ParquetBarStore, default_root};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
@@ -23,6 +26,8 @@ const USAGE: &str = "usage:
   speedycharts-data kite status | login [--redirect URL] | logout [--forget-keys]
   speedycharts-data kite fetch EXCHANGE:SYMBOL TIMEFRAME FROM [TO]
   speedycharts-data kite-files TIMEFRAME <files or folders...>   saved Kite replies (.json, .json.gz)
+  speedycharts-data record SYMBOL... [--for MINUTES]   e.g. BTCUSDT, from Binance's public stream
+  speedycharts-data recordings
 options: --store DIR";
 
 fn main() -> ExitCode {
@@ -47,16 +52,31 @@ fn today() -> NaiveDate {
 fn run(args: Vec<String>) -> Result<(), String> {
     let mut pos = Vec::new();
     let (mut store_dir, mut redirect, mut forget) = (None, None, false);
+    let mut minutes = None;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--store" => store_dir = it.next(),
             "--redirect" => redirect = it.next(),
+            "--for" => {
+                let m = it.next().and_then(|m| m.parse::<f64>().ok());
+                minutes = Some(
+                    m.filter(|m| *m > 0.0 && *m < 1e6)
+                        .ok_or("--for needs minutes")?,
+                );
+            }
             "--forget-keys" => forget = true,
             _ => pos.push(a),
         }
     }
-    let store = ParquetBarStore::new(store_dir.map_or_else(default_root, Into::into));
+    // A folder given here means that folder; otherwise wherever this computer keeps its bars.
+    let store: Box<dyn BarStore + Send + Sync> = match &store_dir {
+        Some(dir) => Box::new(ParquetBarStore::new(dir)),
+        None => speedycharts_store_clickhouse::open().map_err(|e| e.to_string())?,
+    };
+    let store = &*store;
+    let root = store_dir.map_or_else(default_root, std::path::PathBuf::from);
+    let recordings = flow_root(&root);
     let e = |e: speedycharts_adapters::Error| e.0;
     match pos.first().map(String::as_str) {
         Some("nse") => {
@@ -70,7 +90,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             } else {
                 today()
             };
-            let s = nse::import_range(&store, seg, from, to, |d, i, n| {
+            let s = nse::import_range(store, seg, from, to, |d, i, n| {
                 if i % 20 == 0 {
                     eprintln!("  {d} ({i}/{n})");
                 }
@@ -98,11 +118,61 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 return Err(USAGE.into());
             }
             if cmd == "nse-files" {
-                let s = nse::import_files(&store, &files).map_err(e)?;
+                let s = nse::import_files(store, &files).map_err(e)?;
                 println!("{} files, {} series, {} bars", s.files, s.series, s.bars);
             } else {
-                let (f, s, b) = mcx::import_files(&store, &files).map_err(e)?;
+                let (f, s, b) = mcx::import_files(store, &files).map_err(e)?;
                 println!("{f} files, {s} series, {b} bars into mcx");
+            }
+            Ok(())
+        }
+        Some("record") => {
+            if pos.len() < 2 {
+                return Err(USAGE.into());
+            }
+            let running = pos[1..]
+                .iter()
+                .map(|s| record::BinanceRecorder::start(&recordings, s, |m| eprintln!("{m}")))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(e)?;
+            let span = minutes.map(|m| std::time::Duration::from_secs_f64(m * 60.0));
+            match span {
+                Some(d) => println!(
+                    "Recording {} for {} minutes.",
+                    pos[1..].join(", "),
+                    d.as_secs_f64() / 60.0
+                ),
+                None => println!("Recording {}. Press Enter to stop.", pos[1..].join(", ")),
+            }
+            match span {
+                Some(d) => std::thread::sleep(d),
+                None => {
+                    let n = std::io::stdin().read_line(&mut String::new());
+                    // No keyboard (a service): record until the process is stopped.
+                    if !matches!(n, Ok(1..)) {
+                        loop {
+                            std::thread::park();
+                        }
+                    }
+                }
+            }
+            drop(running);
+            println!("Saved in {}", recordings.display());
+            Ok(())
+        }
+        Some("recordings") => {
+            let time = |ms| {
+                chrono::DateTime::from_timestamp_millis(ms)
+                    .map_or(String::new(), |t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+            };
+            for r in FlowStore::new(&recordings).list().map_err(|e| e.0)? {
+                println!(
+                    "{}/{}: {} to {} UTC",
+                    r.source,
+                    r.instrument,
+                    time(r.from_ms),
+                    time(r.to_ms)
+                );
             }
             Ok(())
         }
@@ -135,7 +205,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             }
             eprintln!("{} files", files.len());
             let t0 = std::time::Instant::now();
-            let r = kite::import_archive(&store, &files, &tf, &|d, n, sym, bars| {
+            let r = kite::import_archive(store, &files, &tf, &|d, n, sym, bars| {
                 eprintln!(
                     "  [{d:>3}/{n}] {sym:<14} {bars:>9} bars  {:.0}s",
                     t0.elapsed().as_secs_f64()
@@ -197,7 +267,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                     .find(|i| i.exchange == exch && i.symbol == sym)
                     .ok_or(format!("Kite has no {exch}:{sym} today"))?;
                 let (n, total) =
-                    kite::fetch_into(&store, &mut client, inst, tf, from, to, &mut |a, b| {
+                    kite::fetch_into(store, &mut client, inst, tf, from, to, &mut |a, b| {
                         eprintln!("  {a} .. {b}")
                     })
                     .map_err(e)?;

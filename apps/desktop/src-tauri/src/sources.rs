@@ -1,12 +1,14 @@
 //! Data-source commands: Zerodha Kite (keys, daily login, search, history) and the NSE
 //! and MCX bhavcopy importers. Long jobs run off the UI thread and report progress as
-//! `data-progress` events; live Kite quotes arrive as `kite-live` events. Keys and tokens stay in the OS keychain: none of these
-//! commands returns or logs them.
+//! `data-progress` events; live Kite quotes arrive as `kite-live` events. Trades and
+//! order books can be recorded for the order-flow charts. Keys and tokens stay in the OS
+//! keychain: none of these commands returns or logs them.
 
 use chrono::NaiveDate;
 use serde::Serialize;
-use speedycharts_adapters::{kite, mcx, nse, ticker};
-use speedycharts_store::{ParquetBarStore, default_root};
+use speedycharts_adapters::{kite, mcx, nse, record, ticker};
+use speedycharts_store::flow::{FlowStore, flow_root};
+use speedycharts_store::{BarStore, default_root};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,6 +24,64 @@ pub struct Sources {
     catch_up: Mutex<()>,
     instruments: Mutex<Option<(NaiveDate, Vec<kite::Instrument>)>>,
     cancel_login: AtomicBool,
+    kite_record: Arc<Mutex<KiteRecord>>,
+    binance_record: Mutex<BTreeMap<String, record::BinanceRecorder>>,
+}
+
+/// The live instruments to record ("NSE:RELIANCE"), and their recordings under way.
+#[derive(Default)]
+struct KiteRecord {
+    keys: BTreeSet<String>,
+    recorder: Option<record::KiteRecorder>,
+}
+
+impl KiteRecord {
+    /// Take in what the ticker says. Fails when the recordings can't be written.
+    fn event(&mut self, names: &Names, e: &ticker::Event) -> Result<(), String> {
+        match e {
+            ticker::Event::Connected => Ok(()),
+            ticker::Event::Disconnected { .. } | ticker::Event::Stopped(_) => self.stop(|_| false),
+            ticker::Event::Quotes(q) => {
+                let names = names.lock().map_err(|e| e.to_string())?;
+                for q in q {
+                    let Some(key) = names.get(&q.token).filter(|k| self.keys.contains(*k)) else {
+                        continue;
+                    };
+                    self.recorder
+                        .get_or_insert_with(|| record::KiteRecorder::new(recordings()))
+                        .quote(key, q)
+                        .map_err(|e| e.0)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn stop(&mut self, keep: impl Fn(&str) -> bool) -> Result<(), String> {
+        match &mut self.recorder {
+            Some(r) => r.stop(keep).map_err(|e| e.0),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Sources {
+    /// End every recording, joining its files. For when the app closes.
+    pub fn finish(&self) {
+        if let Ok(mut l) = self.live.lock() {
+            *l = None;
+        }
+        if let Ok(mut k) = self.kite_record.lock() {
+            let _ = k.stop(|_| false);
+        }
+        if let Ok(mut b) = self.binance_record.lock() {
+            b.clear();
+        }
+    }
+}
+
+fn recordings() -> std::path::PathBuf {
+    flow_root(&default_root())
 }
 
 #[derive(Clone, Serialize)]
@@ -34,8 +94,8 @@ fn progress(app: &AppHandle, task: &'static str, text: String) {
     let _ = app.emit("data-progress", Progress { task, text });
 }
 
-fn store() -> ParquetBarStore {
-    ParquetBarStore::new(default_root())
+fn store() -> Result<Box<dyn BarStore + Send + Sync>, String> {
+    speedycharts_store_clickhouse::open().map_err(|e| e.to_string())
 }
 
 fn ist_today() -> NaiveDate {
@@ -122,6 +182,34 @@ pub async fn kite_search(app: AppHandle, query: String) -> Result<Vec<kite::Inst
     .await
 }
 
+/// Expiries with options on an underlying, nearest first.
+#[tauri::command]
+pub async fn kite_expiries(app: AppHandle, symbol: String) -> Result<Vec<NaiveDate>, String> {
+    blocking(move || {
+        let sources = tauri::Manager::state::<Sources>(&app);
+        let list = instruments(&sources)?;
+        Ok(kite::expiries(&list, &symbol, ist_today()))
+    })
+    .await
+}
+
+/// The live option chain of one expiry.
+#[tauri::command]
+pub async fn kite_option_chain(
+    app: AppHandle,
+    exchange: String,
+    symbol: String,
+    expiry: String,
+) -> Result<kite::OptionChain, String> {
+    blocking(move || {
+        let sources = tauri::Manager::state::<Sources>(&app);
+        let list = instruments(&sources)?;
+        let mut client = kite::Client::from_keychain().map_err(|e| e.0)?;
+        kite::option_chain(&mut client, &list, &exchange, &symbol, date(&expiry)?).map_err(|e| e.0)
+    })
+    .await
+}
+
 #[derive(Serialize)]
 pub struct Fetched {
     fetched: usize,
@@ -158,7 +246,7 @@ pub async fn kite_fetch(
             .1;
         let mut client = kite::Client::from_keychain().map_err(|e| e.0)?;
         let (fetched, total) =
-            kite::fetch_into(&store(), &mut client, inst, tf, from, to, &mut |a, b| {
+            kite::fetch_into(&*store()?, &mut client, inst, tf, from, to, &mut |a, b| {
                 progress(&app, "kite", format!("{symbol}: {a} to {b}"))
             })
             .map_err(|e| e.0)?;
@@ -226,6 +314,8 @@ pub async fn kite_live_set(app: AppHandle, keys: Vec<String>) -> Result<Vec<Stri
         let sources = tauri::Manager::state::<Sources>(&app);
         if keys.is_empty() {
             *sources.live.lock().map_err(|e| e.to_string())? = None;
+            let mut rec = sources.kite_record.lock().map_err(|e| e.to_string())?;
+            rec.stop(|_| false)?;
             return Ok(Vec::new());
         }
         let list = instruments(&sources)?;
@@ -237,6 +327,11 @@ pub async fn kite_live_set(app: AppHandle, keys: Vec<String>) -> Result<Vec<Stri
             }
         }
         let tokens: BTreeSet<u32> = names.keys().copied().collect();
+        {
+            // What is no longer streamed ends its recording here, so the gap shows.
+            let mut rec = sources.kite_record.lock().map_err(|e| e.to_string())?;
+            rec.stop(|k| names.values().any(|n| n == k))?;
+        }
         let mut live = sources.live.lock().map_err(|e| e.to_string())?;
         match live.as_ref().filter(|l| l.ticker.running()) {
             _ if tokens.is_empty() => *live = None,
@@ -247,7 +342,15 @@ pub async fn kite_live_set(app: AppHandle, keys: Vec<String>) -> Result<Vec<Stri
             None => {
                 let names: Names = Arc::new(Mutex::new(names));
                 let (app, shared) = (app.clone(), names.clone());
+                let rec = sources.kite_record.clone();
                 let ticker = ticker::Ticker::start(tokens, move |e| {
+                    if let Ok(mut rec) = rec.lock()
+                        && let Err(why) = rec.event(&shared, &e)
+                    {
+                        // Once: a full disk would fail on every quote.
+                        *rec = KiteRecord::default();
+                        let _ = app.emit("flow-error", format!("Recording stopped: {why}"));
+                    }
                     if let Some(e) = live_event(&shared, e) {
                         let _ = app.emit("kite-live", e);
                     }
@@ -258,6 +361,148 @@ pub async fn kite_live_set(app: AppHandle, keys: Vec<String>) -> Result<Vec<Stri
         Ok(wanted.into_iter().collect())
     })
     .await
+}
+
+/// What is being recorded: Kite instruments ("NSE:RELIANCE", while they stream) and
+/// Binance symbols.
+#[derive(Serialize)]
+pub struct Recording {
+    kite: Vec<String>,
+    binance: Vec<String>,
+}
+
+#[tauri::command]
+pub fn flow_recording(sources: State<'_, Sources>) -> Result<Recording, String> {
+    let kite = sources.kite_record.lock().map_err(|e| e.to_string())?;
+    let binance = sources.binance_record.lock().map_err(|e| e.to_string())?;
+    Ok(Recording {
+        kite: kite.keys.iter().cloned().collect(),
+        binance: binance.keys().cloned().collect(),
+    })
+}
+
+/// Start or stop recording one instrument.
+#[tauri::command]
+pub async fn flow_record(
+    app: AppHandle,
+    source: String,
+    key: String,
+    on: bool,
+) -> Result<(), String> {
+    blocking(move || {
+        let sources = tauri::Manager::state::<Sources>(&app);
+        match source.as_str() {
+            record::KITE => {
+                let mut rec = sources.kite_record.lock().map_err(|e| e.to_string())?;
+                if on {
+                    rec.keys.insert(key);
+                    Ok(())
+                } else {
+                    rec.keys.remove(&key);
+                    rec.stop(|k| k != key)
+                }
+            }
+            record::BINANCE => {
+                let mut b = sources.binance_record.lock().map_err(|e| e.to_string())?;
+                if !on {
+                    b.remove(&key);
+                } else if let std::collections::btree_map::Entry::Vacant(slot) =
+                    b.entry(key.clone())
+                {
+                    let tell = app.clone();
+                    let r = record::BinanceRecorder::start(recordings(), &key, move |why| {
+                        let _ = tell.emit("flow-error", why);
+                    });
+                    slot.insert(r.map_err(|e| e.0)?);
+                }
+                Ok(())
+            }
+            _ => Err(format!("cannot record {source}")),
+        }
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct FlowEntry {
+    source: String,
+    instrument: String,
+    from: i64,
+    to: i64,
+}
+
+/// Every recorded instrument, with the span of its recordings (UTC ms).
+#[tauri::command]
+pub async fn flow_list() -> Result<Vec<FlowEntry>, String> {
+    blocking(|| {
+        let list = FlowStore::new(recordings()).list().map_err(|e| e.0)?;
+        Ok(list
+            .into_iter()
+            .map(|r| FlowEntry {
+                source: r.source,
+                instrument: r.instrument,
+                from: r.from_ms,
+                to: r.to_ms,
+            })
+            .collect())
+    })
+    .await
+}
+
+/// What was recorded from `from` to `to` (UTC ms), as little-endian f64 values: the
+/// numbers of trades, book rows and gaps, and 1 if the sides are estimates; then the
+/// trades (time, price, size, 1 for a buy) and the book rows (time, 1 for a bid, price,
+/// size) column by column; then each gap's start and end.
+#[tauri::command]
+pub async fn flow_load(
+    app: AppHandle,
+    source: String,
+    instrument: String,
+    from: i64,
+    to: i64,
+) -> Result<Response, String> {
+    blocking(move || {
+        if source == record::KITE {
+            let sources = tauri::Manager::state::<Sources>(&app);
+            let mut rec = sources.kite_record.lock().map_err(|e| e.to_string())?;
+            if let Some(r) = &mut rec.recorder {
+                r.flush(&instrument).map_err(|e| e.0)?;
+            }
+        }
+        let r = FlowStore::new(recordings())
+            .read(&source, &instrument, from, to)
+            .map_err(|e| e.0)?;
+        Ok(Response::new(encode_flow(&r)))
+    })
+    .await
+}
+
+fn encode_flow(r: &speedycharts_store::flow::Recorded) -> Vec<u8> {
+    let flag = |b: bool| f64::from(u8::from(b));
+    let rows: Vec<[f64; 4]> = r
+        .books
+        .iter()
+        .flat_map(|d| {
+            let t = d.time_ms as f64;
+            let bids = d.bids.iter().map(move |&(p, q)| [t, 1.0, p, q]);
+            bids.chain(d.asks.iter().map(move |&(p, q)| [t, 0.0, p, q]))
+        })
+        .collect();
+    let mut v = vec![
+        r.trades.len() as f64,
+        rows.len() as f64,
+        r.gaps.len() as f64,
+        flag(r.estimated),
+    ];
+    v.extend(r.trades.iter().map(|t| t.time_ms as f64));
+    v.extend(r.trades.iter().map(|t| t.price));
+    v.extend(r.trades.iter().map(|t| t.size));
+    v.extend(r.trades.iter().map(|t| flag(t.buy)));
+    for c in 0..4 {
+        v.extend(rows.iter().map(|r| r[c]));
+    }
+    v.extend(r.gaps.iter().flat_map(|g| [g.0 as f64, g.1 as f64]));
+    v.into_iter().flat_map(f64::to_le_bytes).collect()
 }
 
 /// Bring a stored Kite series up to now with Kite's own candles. Returns the bars
@@ -278,7 +523,7 @@ pub async fn kite_catch_up(
             .find(|i| i.exchange == exchange && i.symbol == symbol)
             .ok_or(format!("Kite has no {exchange}:{symbol} today"))?;
         let mut client = kite::Client::from_keychain().map_err(|e| e.0)?;
-        let bars = kite::catch_up(&store(), &mut client, inst, &timeframe, ist_today())
+        let bars = kite::catch_up(&*store()?, &mut client, inst, &timeframe, ist_today())
             .map_err(|e| e.0)?;
         Ok(Response::new(crate::encode_bars(&bars)))
     })
@@ -302,7 +547,7 @@ pub async fn nse_download(
                 .transpose()?
                 .unwrap_or_else(ist_today),
         );
-        nse::import_range(&store(), seg, from, to, |d, i, n| {
+        nse::import_range(&*store()?, seg, from, to, |d, i, n| {
             progress(&app, "nse", format!("{d} ({} of {n} days)", i + 1))
         })
         .map_err(|e| e.0)
@@ -321,14 +566,14 @@ pub struct Imported {
 #[tauri::command]
 pub async fn bhav_import(kind: String, files: Vec<Vec<u8>>) -> Result<Imported, String> {
     blocking(move || match kind.as_str() {
-        "nse" => nse::import_files(&store(), &files)
+        "nse" => nse::import_files(&*store()?, &files)
             .map(|s| Imported {
                 files: s.files,
                 series: s.series,
                 bars: s.bars,
             })
             .map_err(|e| e.0),
-        "mcx" => mcx::import_files(&store(), &files)
+        "mcx" => mcx::import_files(&*store()?, &files)
             .map(|(files, series, bars)| Imported {
                 files,
                 series,

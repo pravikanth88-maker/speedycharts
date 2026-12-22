@@ -1,0 +1,60 @@
+{
+  "type": "speedycharts.analysis",
+  "version": 1,
+  "id": "sample",
+  "title": "Sample",
+  "author": "",
+  "tags": [],
+  "instrument": {
+    "exchange": "DEMO",
+    "symbol": "ECHO"
+  },
+  "revisions": [
+    {
+      "at": "2026-12-18T00:00:00Z",
+      "note": "",
+      "text": "",
+      "view": {
+        "timeframe": "4h",
+        "from": 0,
+        "to": 0
+      },
+      "lastBar": {
+        "time": 1797552000,
+        "close": 400
+      },
+      "levels": [],
+      "drawings": {
+        "version": 1,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Main",
+            "visible": true,
+            "locked": false,
+            "color": "#2962ff"
+          }
+        ],
+        "drawings": [
+          {
+            "id": 1,
+            "layer": 1,
+            "kind": "trendline",
+            "color": "#ff9800",
+            "width": 2,
+            "points": [
+              {
+                "time": 1794096000,
+                "price": 385
+              },
+              {
+                "time": 1797552000,
+                "price": 425
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

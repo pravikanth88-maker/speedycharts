@@ -79,7 +79,7 @@ function localData(): Plugin {
 }
 
 /**
- * Dev-only: the local store (<repo>/data/store, git-ignored) through the
+ * Dev-only: the local store (SPEEDYCHARTS_STORE, else <repo>/data/store, git-ignored) through the
  * speedycharts-store CLI, as the desktop app reads it: /__store/list (JSON) and
  * /__store/load?source=&instrument=&timeframe= (the desktop app's binary bars).
  * Needs `cargo build --release -p speedycharts-store`; without it the routes 404.
@@ -87,7 +87,7 @@ function localData(): Plugin {
 function localStore(): Plugin {
   const exe = process.platform === "win32" ? ".exe" : "";
   const bin = ["release", "debug"].map((p) => join(repoRoot, "target", p, `speedycharts-store${exe}`)).find(existsSync);
-  const store = join(repoRoot, "data", "store");
+  const store = process.env.SPEEDYCHARTS_STORE || join(repoRoot, "data", "store");
   const run = (args: string[], done: (err: Error | null, out: Buffer) => void) =>
     execFile(bin!, ["--store", store, ...args], { encoding: "buffer", maxBuffer: 2 ** 31 - 1, windowsHide: true }, (err, out) =>
       done(err, out as Buffer),

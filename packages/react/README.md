@@ -1,6 +1,6 @@
 # @speedycharts/react
 
-Thin React wrapper around `@speedycharts/chart` (GPU financial charts running in a Web Worker by default).
+Thin React wrapper around [@speedycharts/chart](https://www.npmjs.com/package/@speedycharts/chart) (GPU financial charts running in a Web Worker by default).
 
 ## Usage
 
@@ -19,3 +19,7 @@ export function MyChart({ bars }: { bars: BarData }) {
   );
 }
 ```
+
+A `ref` gives the chart's handle (`setIndicator`, `updateLive`, `drawing`, …). With Vite, add `optimizeDeps: { exclude: ["@speedycharts/chart"] }` to the config, so the dev server finds the worker.
+
+See [Embedding](https://github.com/pravikanth88-maker/speedycharts/blob/main/docs/EMBEDDING.md). License: MIT OR Apache-2.0.

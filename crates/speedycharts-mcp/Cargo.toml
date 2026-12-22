@@ -12,6 +12,7 @@ publish = false
 speedycharts-model.workspace = true
 speedycharts-feed.workspace = true
 speedycharts-store.workspace = true
+speedycharts-store-clickhouse.workspace = true
 speedycharts-ta.workspace = true
 speedycharts-draw.workspace = true
 serde = { version = "1", features = ["derive"] }

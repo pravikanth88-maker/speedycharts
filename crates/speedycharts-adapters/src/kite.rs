@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use speedycharts_model::Bars;
 use speedycharts_store::{BarStore, SeriesKey, SeriesMeta};
+use std::collections::BTreeMap;
 use std::time::{Duration as StdDuration, Instant};
 
 const API: &str = "https://api.kite.trade";
@@ -234,6 +235,8 @@ pub struct Instrument {
     pub kind: String,
     pub segment: String,
     pub expiry: Option<NaiveDate>,
+    /// Options only; 0 otherwise.
+    pub strike: f64,
     pub tick_size: f64,
     pub lot_size: u32,
 }
@@ -258,6 +261,7 @@ pub fn parse_instruments(csv: &[u8]) -> Result<Vec<Instrument>> {
         col("tick_size")?,
         col("lot_size")?,
     );
+    let strike = h.iter().position(|x| x == "strike");
     let mut out = Vec::new();
     for rec in rdr.records() {
         let rec = rec?;
@@ -271,6 +275,7 @@ pub fn parse_instruments(csv: &[u8]) -> Result<Vec<Instrument>> {
             kind: g(kind).to_string(),
             segment: g(seg).to_string(),
             expiry: NaiveDate::parse_from_str(g(exp), "%Y-%m-%d").ok(),
+            strike: strike.map_or(0.0, |i| g(i).parse().unwrap_or(0.0)),
             tick_size: g(tick).parse().unwrap_or(0.0),
             lot_size: g(lot).parse().unwrap_or(0),
         });
@@ -454,6 +459,17 @@ impl Client {
         parse_instruments(&csv)
     }
 
+    /// Quotes of up to a few thousand instruments (`EXCHANGE:SYMBOL`), 500 a request.
+    /// Instruments Kite does not know are missing from the answer.
+    pub fn quotes(&mut self, keys: &[String]) -> Result<BTreeMap<String, OptionQuote>> {
+        let mut out = BTreeMap::new();
+        for part in keys.chunks(500) {
+            let q: Vec<(&str, String)> = part.iter().map(|k| ("i", k.clone())).collect();
+            out.extend(parse_quotes(&self.get("/quote", &q)?)?);
+        }
+        Ok(out)
+    }
+
     /// Candles for `from..=to` (IST dates), fetched in windows Kite allows.
     pub fn history(
         &mut self,
@@ -493,6 +509,150 @@ impl Client {
         }
         Ok(crate::sorted_unique(all))
     }
+}
+
+/// The latest quote of one instrument. Zero: none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionQuote {
+    pub last: f64,
+    pub bid: f64,
+    pub ask: f64,
+    pub volume: f64,
+    pub oi: f64,
+}
+
+pub fn parse_quotes(body: &[u8]) -> Result<BTreeMap<String, OptionQuote>> {
+    let v: serde_json::Value = serde_json::from_slice(body)?;
+    let data = v["data"]
+        .as_object()
+        .ok_or_else(|| Error("Kite sent no quotes".into()))?;
+    Ok(data
+        .iter()
+        .map(|(k, q)| {
+            let n = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0);
+            let quote = OptionQuote {
+                last: n(&q["last_price"]),
+                bid: n(&q["depth"]["buy"][0]["price"]),
+                ask: n(&q["depth"]["sell"][0]["price"]),
+                volume: n(&q["volume"]),
+                oi: n(&q["oi"]),
+            };
+            (k.clone(), quote)
+        })
+        .collect())
+}
+
+/// The name Kite's option list uses for a chart symbol ("NIFTY 50" trades as "NIFTY").
+pub fn option_root(symbol: &str) -> &str {
+    match symbol {
+        "NIFTY 50" => "NIFTY",
+        "NIFTY BANK" => "BANKNIFTY",
+        "NIFTY FIN SERVICE" => "FINNIFTY",
+        "NIFTY MID SELECT" => "MIDCPNIFTY",
+        "NIFTY NEXT 50" => "NIFTYNXT50",
+        s => s,
+    }
+}
+
+/// The options of an underlying that have not expired, all expiries.
+fn options<'a>(
+    list: &'a [Instrument],
+    symbol: &str,
+    today: NaiveDate,
+) -> impl Iterator<Item = &'a Instrument> {
+    let root = option_root(symbol).to_string();
+    list.iter().filter(move |i| {
+        matches!(i.kind.as_str(), "CE" | "PE")
+            && i.name == root
+            && i.expiry.is_some_and(|e| e >= today)
+    })
+}
+
+/// Expiries with options on `symbol`, nearest first.
+pub fn expiries(list: &[Instrument], symbol: &str, today: NaiveDate) -> Vec<NaiveDate> {
+    let mut e: Vec<NaiveDate> = options(list, symbol, today)
+        .filter_map(|i| i.expiry)
+        .collect();
+    e.sort();
+    e.dedup();
+    e
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainQuote {
+    pub strike: f64,
+    pub call: bool,
+    #[serde(flatten)]
+    pub quote: OptionQuote,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionChain {
+    pub underlying: String,
+    pub expiry: NaiveDate,
+    /// Units per lot.
+    pub lot: u32,
+    pub spot: f64,
+    /// Last price of the future of the same expiry, if there is one.
+    pub future: Option<f64>,
+    /// When it was fetched, UTC seconds.
+    pub as_of: i64,
+    pub quotes: Vec<ChainQuote>,
+}
+
+/// The live chain of one expiry. `exchange` is where the underlying itself trades.
+pub fn option_chain(
+    client: &mut Client,
+    list: &[Instrument],
+    exchange: &str,
+    symbol: &str,
+    expiry: NaiveDate,
+) -> Result<OptionChain> {
+    let root = option_root(symbol);
+    let legs: Vec<&Instrument> = options(list, symbol, expiry)
+        .filter(|i| i.expiry == Some(expiry))
+        .collect();
+    let Some(first) = legs.first() else {
+        return err(format!("Kite has no {root} options expiring on {expiry}"));
+    };
+    let key = |i: &Instrument| format!("{}:{}", i.exchange, i.symbol);
+    let spot_key = format!("{exchange}:{symbol}");
+    let future = list
+        .iter()
+        .find(|i| i.kind == "FUT" && i.name == root && i.expiry == Some(expiry));
+    let mut keys: Vec<String> = legs.iter().map(|i| key(i)).collect();
+    keys.push(spot_key.clone());
+    keys.extend(future.map(key));
+    let q = client.quotes(&keys)?;
+    let future = future.and_then(|i| q.get(&key(i))).map(|q| q.last);
+    let future = future.filter(|&p| p > 0.0);
+    let spot = q
+        .get(&spot_key)
+        .map(|q| q.last)
+        .filter(|&p| p > 0.0)
+        .or(future)
+        .ok_or_else(|| Error(format!("Kite has no price for {spot_key}")))?;
+    Ok(OptionChain {
+        underlying: symbol.to_string(),
+        expiry,
+        lot: first.lot_size,
+        spot,
+        future,
+        as_of: Utc::now().timestamp(),
+        quotes: legs
+            .iter()
+            .filter_map(|i| {
+                Some(ChainQuote {
+                    strike: i.strike,
+                    call: i.kind == "CE",
+                    quote: *q.get(&key(i))?,
+                })
+            })
+            .collect(),
+    })
 }
 
 /// Fetch an instrument's candles and merge them into the store as
@@ -872,6 +1032,37 @@ mod tests {
         assert_eq!(search(&list, "nifty", 5)[0].symbol, "NIFTY 50");
         assert_eq!(search(&list, "BSE:RELIANCE", 5).len(), 1);
         assert_eq!(search(&list, "RELIANCE26DEC1300CE", 5).len(), 1);
+    }
+
+    #[test]
+    fn option_lists_and_quotes() {
+        let csv = b"instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n\
+1,1,NIFTY26DEC24000CE,NIFTY,0,2026-12-29,24000,0.05,65,CE,NFO-OPT,NFO\n\
+2,1,NIFTY26DEC24000PE,NIFTY,0,2026-12-29,24000,0.05,65,PE,NFO-OPT,NFO\n\
+3,1,NIFTY27JAN24000PE,NIFTY,0,2027-01-26,24000,0.05,65,PE,NFO-OPT,NFO\n\
+4,1,NIFTY26DECFUT,NIFTY,0,2026-12-29,0,0.05,65,FUT,NFO-FUT,NFO\n\
+5,1,BANKNIFTY26DEC50000PE,BANKNIFTY,0,2026-12-29,50000,0.05,30,PE,NFO-OPT,NFO\n";
+        let list = parse_instruments(csv).unwrap();
+        assert_eq!(list[0].strike, 24_000.0);
+        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let e = expiries(&list, "NIFTY 50", d("2026-12-22"));
+        assert_eq!(e, [d("2026-12-29"), d("2027-01-26")]);
+        assert_eq!(expiries(&list, "NIFTY 50", d("2026-12-30")).len(), 1);
+        assert!(expiries(&list, "RELIANCE", d("2026-12-22")).is_empty());
+
+        let q = parse_quotes(
+            br#"{"status":"success","data":{"NFO:A":{"last_price":101.5,"volume":10,"oi":650,
+            "depth":{"buy":[{"price":101.4,"quantity":5,"orders":1}],"sell":[{"price":101.6,"quantity":5,"orders":1}]}},
+            "NSE:NIFTY 50":{"last_price":24010.2}}}"#,
+        )
+        .unwrap();
+        let a = q["NFO:A"];
+        assert_eq!(
+            (a.last, a.bid, a.ask, a.volume, a.oi),
+            (101.5, 101.4, 101.6, 10.0, 650.0)
+        );
+        assert_eq!(q["NSE:NIFTY 50"].bid, 0.0);
+        assert!(parse_quotes(b"{}").is_err());
     }
 
     #[test]

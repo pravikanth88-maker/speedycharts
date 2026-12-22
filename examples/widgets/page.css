@@ -1,0 +1,11 @@
+:root { color-scheme: light dark; }
+body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: light-dark(#f5f6f8, #0e1116); color: light-dark(#1b1f27, #d5d9e2); }
+main { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+h1, h2, p { margin: 0; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+form { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+label { display: grid; gap: 4px; }
+input, select, button, textarea { font: inherit; padding: 6px 8px; box-sizing: border-box; width: 100%; }
+textarea { font-family: ui-monospace, monospace; font-size: 13px; }
+.colors { display: flex; gap: 8px; }
+[data-for][hidden] { display: none; }

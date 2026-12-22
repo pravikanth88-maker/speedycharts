@@ -3,7 +3,8 @@
 // bars, updates only the changed tail, and shows the data state (live, replay, stale,
 // disconnected) on the chart. Trades are buffered and handed over once per frame, so a
 // burst costs one chart update.
-import type { FeedSpec, LiveUpdate } from "./protocol";
+import { missedTrades, OrderBook, pastTrades, TradeColumns, type DepthUpdate } from "./flow";
+import type { FeedSpec, FlowTape, LiveUpdate } from "./protocol";
 import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
 
 export interface FeedHandle {
@@ -14,29 +15,18 @@ export interface FeedHandle {
 
 export type FeedReport = (r: { error?: string; info?: string }) => void;
 
-/** Trades buffered between frames, as parallel columns. */
-class TickBuffer {
-  private t: number[] = [];
-  private p: number[] = [];
-  private s: number[] = [];
-
-  push(time: number, price: number, size: number) {
-    this.t.push(time);
-    this.p.push(price);
-    this.s.push(size);
-  }
-
+/** Trades buffered between frames. */
+class TickBuffer extends TradeColumns {
   flush(engine: ChartEngine, now: number) {
-    if (this.t.length === 0) return;
-    engine.pushTicks(new Float64Array(this.t), new Float64Array(this.p), new Float64Array(this.s), now);
-    this.t.length = 0;
-    this.p.length = 0;
-    this.s.length = 0;
+    if (!this.length) return;
+    const t = this.typed();
+    engine.pushTrades(t.time, t.price, t.size, t.buy, now);
+    this.clear();
   }
 }
 
-export function startFeed(engine: ChartEngine, spec: FeedSpec, report: FeedReport): FeedHandle {
-  return spec.kind === "binance" ? binance(engine, spec, report) : replay(engine, spec);
+export function startFeed(engine: ChartEngine, spec: FeedSpec, report: FeedReport, tape: (t: FlowTape) => void = () => {}): FeedHandle {
+  return spec.kind === "binance" ? binance(engine, spec, report, tape) : replay(engine, spec);
 }
 
 // ---------------------------------------------------------------------------------
@@ -46,12 +36,14 @@ export function startFeed(engine: ChartEngine, spec: FeedSpec, report: FeedRepor
 const HOST_STALE_MS = 60_000;
 
 export interface HostFeed extends FeedHandle {
+  readonly kind: string;
   update(u: LiveUpdate): void;
 }
 
-export function hostFeed(engine: ChartEngine, source: string): HostFeed {
-  engine.startFeed("live", source, undefined, "always", 0, false, HOST_STALE_MS, performance.now());
+export function hostFeed(engine: ChartEngine, source: string, kind: string): HostFeed {
+  engine.startFeed(kind, source, undefined, "always", 0, false, HOST_STALE_MS, performance.now());
   return {
+    kind,
     update: (u) => {
       if (u.bars && u.bars.time.length > 0) {
         const b = u.bars;
@@ -72,7 +64,12 @@ export function hostFeed(engine: ChartEngine, source: string): HostFeed {
 // trades from the trade stream. Both are Binance's market-data-only hosts.
 
 const REST = "https://data-api.binance.vision/api/v3/klines";
-const WS = "wss://data-stream.binance.vision/ws";
+const WS = "wss://data-stream.binance.vision/stream?streams=";
+/** How often the book goes to the chart and the panel. */
+const BOOK_MS = 250;
+/** Pages of 1000 past orders for the order-flow charts, and for bars made from trades. */
+const FLOW_PAGES = 20;
+const RULE_PAGES = 40;
 const PAGE = 1000;
 
 const INTERVAL_MS: Record<string, number> = {
@@ -152,12 +149,21 @@ function updateBars(engine: ChartEngine, c: Columns) {
   );
 }
 
-function binance(engine: ChartEngine, spec: Extract<FeedSpec, { kind: "binance" }>, report: FeedReport): FeedHandle {
+function binance(engine: ChartEngine, spec: Extract<FeedSpec, { kind: "binance" }>, report: FeedReport, tape: (t: FlowTape) => void): FeedHandle {
   const symbol = spec.symbol.toUpperCase();
   const interval = spec.interval;
   const step = INTERVAL_MS[interval];
   const buffer = new TickBuffer();
   let stopped = false;
+  const flow = !!spec.flow || !!spec.rule;
+  const book = new OrderBook();
+  let bookAt = 0;
+  const recent = new TradeColumns(); // for the panel
+  // Trade ids: the first streamed since the last connect, what those held, and the last one.
+  let firstId: number | null = null;
+  let streamed = new Map<number, number>();
+  let lastTrade: { id: number; ms: number } | null = null;
+  const gaps: Array<[number, number]> = [];
   let ws: WebSocket | null = null;
   let retry = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -171,7 +177,41 @@ function binance(engine: ChartEngine, spec: Extract<FeedSpec, { kind: "binance" 
     return { flush: () => {}, stop: () => {} };
   }
 
+  /** Trades from before the stream began, or from while it was down. */
+  const fillFlow = async (since: { id: number; ms: number } | null) => {
+    const first = firstId!;
+    let t: TradeColumns;
+    if (since) {
+      const missed = await missedTrades(symbol, since.id, since.ms, first, streamed);
+      t = missed.trades;
+      if (!missed.complete) {
+        gaps.push([t.time[t.length - 1] ?? since.ms, Date.now()]);
+        engine.setFlowGaps(Float64Array.from(gaps.flat()));
+      }
+    } else {
+      t = await pastTrades(symbol, spec.rule ? RULE_PAGES : FLOW_PAGES, first, streamed, () => stopped);
+      if (!spec.rule && t.length) {
+        // Leave out the bar the oldest ones fall into: they are only part of it.
+        const whole = Math.ceil(t.time[0]! / step!) * step!;
+        const all = t;
+        t = new TradeColumns();
+        for (let i = 0; i < all.length; i++) if (all.time[i]! >= whole) t.push(all.time[i]!, all.price[i]!, all.size[i]!, all.buy[i]!);
+      }
+    }
+    if (stopped || !t.length) return;
+    const c = t.typed();
+    engine.pushFlow(c.time, c.price, c.size, c.buy, false);
+  };
+
   const load = async () => {
+    if (spec.rule) {
+      const none = () => new Float64Array();
+      engine.setBars(symbol, `Binance · ${spec.rule.replace(":", " ")} · UTC`, 0, none(), none(), none(), none(), none(), none());
+      engine.setFlowRule(spec.rule);
+      engine.startFeed("live", "Binance", undefined, "always", 0, false, 5000, performance.now());
+      connect();
+      return;
+    }
     const want = Math.max(PAGE, spec.historyBars ?? 5000);
     let all = emptyColumns();
     let endMs: number | undefined;
@@ -186,7 +226,7 @@ function binance(engine: ChartEngine, spec: Extract<FeedSpec, { kind: "binance" 
     if (all.time.length === 0) throw new Error(`Binance: no history for ${symbol}`);
     engine.setBars(
       symbol,
-      `Binance · ${interval.toUpperCase()} · UTC`,
+      `Binance · ${/[dw]$/.test(interval) ? interval.toUpperCase() : interval} · UTC`,
       0,
       new Float64Array(all.time),
       new Float64Array(all.open),
@@ -220,21 +260,40 @@ function binance(engine: ChartEngine, spec: Extract<FeedSpec, { kind: "binance" 
 
   const connect = () => {
     if (stopped) return;
-    const sock = new WebSocket(`${WS}/${symbol.toLowerCase()}@trade`);
+    const sock = new WebSocket(`${WS}${symbol.toLowerCase()}@trade${flow ? `/${symbol.toLowerCase()}@depth@100ms` : ""}`);
     ws = sock;
     sock.onopen = () => {
       retry = 0;
       engine.setFeedConnected(true, performance.now());
-      backfill().catch((e) => report({ error: String(e) }));
+      if (!spec.rule) backfill().catch((e) => report({ error: String(e) }));
+      firstId = null;
+      streamed = new Map();
+      book.reset();
     };
     sock.onmessage = (ev) => {
-      const m = JSON.parse(ev.data as string) as { T: number; p: string; q: string };
+      const { stream, data } = JSON.parse(ev.data as string) as { stream: string; data: unknown };
+      if (!stream.endsWith("@trade")) {
+        book.update(data as DepthUpdate);
+        if (!book.ready) book.load(symbol, () => stopped || ws !== sock).catch((e) => report({ error: String(e) }));
+        return;
+      }
+      const m = data as { T: number; p: string; q: string; t: number; m: boolean };
+      if (flow) {
+        if (firstId === null) {
+          firstId = m.t;
+          fillFlow(lastTrade).catch((e) => report({ error: String(e) }));
+        }
+        // Only an order under way at the start can overlap the fetched ones.
+        if (streamed.size < 5000) streamed.set(m.t, +m.q);
+        lastTrade = { id: m.t, ms: m.T };
+        recent.push(m.T, +m.p, +m.q, m.m ? 0 : 1);
+      }
       if (repairMs !== null && m.T >= repairMs + step) {
         const bar = repairMs;
         repairMs = null;
         repair(bar).catch(() => {});
       }
-      buffer.push(m.T, +m.p, +m.q);
+      buffer.push(m.T, +m.p, +m.q, m.m ? 0 : 1);
     };
     sock.onclose = () => {
       if (ws !== sock) return;
@@ -251,7 +310,16 @@ function binance(engine: ChartEngine, spec: Extract<FeedSpec, { kind: "binance" 
   load().catch((e) => report({ error: String(e) }));
 
   return {
-    flush: (now) => buffer.flush(engine, now),
+    flush: (now) => {
+      buffer.flush(engine, now);
+      if (!flow || now - bookAt < BOOK_MS) return;
+      bookAt = now;
+      const b = book.ready ? book.top(500) : null;
+      if (b) engine.pushDepth(Date.now(), b.bidPrice, b.bidSize, b.askPrice, b.askSize);
+      const cut = (c: Float64Array) => c.slice(0, 100);
+      tape({ trades: recent.typed(), book: b && { bidPrice: cut(b.bidPrice), bidSize: cut(b.bidSize), askPrice: cut(b.askPrice), askSize: cut(b.askSize) } });
+      recent.clear();
+    },
     stop: () => {
       stopped = true;
       if (retryTimer) clearTimeout(retryTimer);
@@ -331,7 +399,7 @@ function replay(engine: ChartEngine, spec: Extract<FeedSpec, { kind: "replay" }>
       const start = until - span;
       for (let i = 0; i < count; i++) {
         price = Math.max(tickSize, price + (rand() - 0.5) * price * move);
-        buffer.push(start + (span * i) / count, Math.round(price / tickSize) * tickSize, rand() * 2 * size);
+        buffer.push(start + (span * i) / count, Math.round(price / tickSize) * tickSize, rand() * 2 * size, rand() < 0.5 ? 0 : 1);
       }
       clock = until;
       buffer.flush(engine, now);

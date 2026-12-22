@@ -18,6 +18,9 @@ export interface Quote {
   /** UTC seconds of the last trade and of this snapshot (0: not sent). */
   tradeTime: number;
   time: number;
+  /** The best five levels of the book, price and quantity; zeros where there is none. */
+  bids?: Array<[number, number]>;
+  asks?: Array<[number, number]>;
 }
 
 interface Bar {

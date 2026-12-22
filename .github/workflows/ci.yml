@@ -66,6 +66,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build WASM + app
         run: pnpm build
+      - name: Build npm packages
+        run: pnpm build:packages
+      - name: Size budgets
+        run: pnpm check:size
       - name: Typecheck
         run: pnpm typecheck
       - name: Test

@@ -4,12 +4,13 @@
 // A chart of a stored Kite series first catches up with Kite's own candles (they are saved
 // to the store too), then follows the quotes. Kite's candles are fetched again a few
 // seconds into the next minute and every five minutes, because quotes are snapshots.
-import type { BarData, ChartHandle } from "@speedycharts/chart";
+import type { BarData, ChartHandle, FlowBook } from "@speedycharts/chart";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { decodeBars, type Columns, type DataEntry, type StoreSeries } from "./data";
 import { LiveBars, type Quote } from "./liveBars";
+import { recordingNow } from "./orderflow";
 import { normTf, tfSeconds } from "./timeframe";
 
 export type LiveState =
@@ -56,7 +57,7 @@ function setStatus(state: LiveState, text = "") {
 /** What an entry's live prices are called ("NSE:RELIANCE"), or null: it has none. */
 export function liveKey(entry: DataEntry | undefined): string | null {
   const s = entry?.store;
-  return s && s.source === "kite" && s.exchange ? `${s.exchange}:${s.instrument}` : null;
+  return s && !entry?.contracts && s.source === "kite" && s.exchange ? `${s.exchange}:${s.instrument}` : null;
 }
 
 export function setLive(enabled: boolean) {
@@ -80,8 +81,10 @@ export function syncLive() {
 async function sync() {
   timer = null;
   const mine = ++run;
-  const keys = on ? [...watchers.keys()] : [];
   try {
+    // What is being recorded streams even when it is not on screen.
+    const keys = on ? [...new Set([...watchers.keys(), ...(await recordingNow()).kite])] : [];
+    if (mine !== run) return;
     if (!listening) {
       listening = true;
       await listen<LiveEvent>("kite-live", (e) => onEvent(e.payload));
@@ -130,6 +133,13 @@ function watchQuotes(key: string, fn: (q: Quote) => void): () => void {
     quotes.delete(key);
     syncLive();
   };
+}
+
+/** Called when a recording breaks off or fails. */
+export function onFlowError(fn: (m: string) => void): () => void {
+  if (!isTauri()) return () => {};
+  const off = listen<string>("flow-error", (e) => fn(e.payload));
+  return () => void off.then((f) => f());
 }
 
 function watchStatus(fn: (s: LiveStatus) => void): () => void {
@@ -183,8 +193,16 @@ export interface LiveSeed {
 
 const REFRESH_MS = 5 * 60_000;
 
+/** The book in a quote, or null (an index has none). */
+function bookOf(q: Quote): FlowBook | null {
+  const [bids, asks] = [q.bids, q.asks].map((l) => (l ?? []).filter(([p]) => p > 0));
+  if (!bids!.length && !asks!.length) return null;
+  const col = (l: Array<[number, number]>, c: 0 | 1) => Float64Array.from(l, (x) => x[c]);
+  return { bidPrice: col(bids!, 0), bidSize: col(bids!, 1), askPrice: col(asks!, 0), askSize: col(asks!, 1) };
+}
+
 /** Keep a chart of a stored Kite series live. Returns the stop function. */
-export function followLive(chart: ChartHandle, seed: LiveSeed, onMessage: (m: string) => void): () => void {
+export function followLive(chart: ChartHandle, seed: LiveSeed, onMessage: (m: string) => void, onBook: (b: FlowBook) => void = () => {}): () => void {
   const { store } = seed;
   const bars = new LiveBars(seed.recent, normTf(seed.timeframe), store.exchange);
   let stopped = false;
@@ -206,6 +224,14 @@ export function followLive(chart: ChartHandle, seed: LiveSeed, onMessage: (m: st
     const b = bars.quote(q);
     if (b) changed = true;
     send(b);
+    if (!q.time || !q.volume) return; // an index has no trades of its own
+    const book = bookOf(q);
+    const time = q.time * 1000;
+    chart.pushFlow({
+      snapshots: [{ time, last: q.last, volume: q.volume, bid: book?.bidPrice[0] ?? null, ask: book?.askPrice[0] ?? null }],
+      ...(book ? { books: [{ time, ...book }] } : {}),
+    });
+    if (book) onBook(book);
   };
 
   const refresh = async () => {

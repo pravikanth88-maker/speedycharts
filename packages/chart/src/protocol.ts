@@ -33,6 +33,8 @@ export type ThemeName = "dark" | "light";
 
 /** How the chart looks. Omitted fields keep their current value. */
 export interface ChartLook {
+  /** Order-flow charts. */
+  flow?: FlowConfig;
   style?: ChartStyle;
   scale?: ScaleName;
   volume?: VolumeMode;
@@ -41,6 +43,132 @@ export interface ChartLook {
   lastBarForming?: boolean;
   /** Mark gaps and suspect bars (outliers, broken bars, likely unadjusted splits). */
   dataHealth?: boolean;
+  /** Up and down colours (`#rrggbb`) over the theme's own; null: the theme's. */
+  barColors?: { up: string; down: string } | null;
+  /** Volume profiles and Market Profile. */
+  profiles?: ProfileConfig;
+}
+
+/** Which price profiles are drawn (docs/ARCHITECTURE.md section 18). */
+export interface ProfileConfig {
+  /** At the right edge: the bars on screen, or the last `days` sessions. */
+  edge: "off" | "visible" | "composite";
+  days: number;
+  /** Inside each session: volume, or Market Profile (TPO). */
+  sessions: "off" | "volume" | "market";
+  group: "auto" | "day" | "week" | "month";
+  /** Share inside the value area, e.g. 0.7. */
+  valueArea: number;
+  periodMinutes: number;
+  /** Market Profile periods in the initial balance. */
+  initialPeriods: number;
+  /** Extend POCs no later session has traded. */
+  naked: boolean;
+  /** POC and value area as they stood at each bar. */
+  developing: boolean;
+}
+
+/** Order-flow charts. They need trades with their side: a Binance feed with `flow`, or `pushFlow`. */
+export interface FlowConfig {
+  /** Volume by price inside each bar: sells × buys, their difference, or the total. */
+  footprint: "off" | "pair" | "delta" | "total";
+  /** Row height in price units; 0: as fine as can be read. */
+  row: number;
+  /** Diagonal ratio that counts as an imbalance, and how many in a row are "stacked". */
+  ratio: number;
+  stack: number;
+  /** Cumulative delta (buys minus sells) in its own pane, afresh each session or not. */
+  cvd: "off" | "line" | "candles";
+  cvdReset: boolean;
+  /** Delta per bar, and the bid-ask spread, in panes. */
+  delta: boolean;
+  spread: boolean;
+  /** Circle orders of at least this size; 0: off, -1: the largest 0.2%. */
+  big: number;
+  /** Resting size in the order book by price and time. */
+  heatmap: boolean;
+  /** What traded at each price in view, by side, at the left edge. */
+  profile: "off" | "split" | "delta";
+}
+
+/** Trades as columns: UTC ms, price, size, and 1 where the buyer took the offer. */
+export interface FlowTrades {
+  time: Float64Array;
+  price: Float64Array;
+  size: Float64Array;
+  buy: Float64Array;
+}
+
+export interface FlowBook {
+  bidPrice: Float64Array;
+  bidSize: Float64Array;
+  askPrice: Float64Array;
+  askSize: Float64Array;
+}
+
+/** Order flow from the host's own source or recordings. The bars stay as they are. */
+export interface FlowData {
+  /** Build the bars from these trades by a rule (see `FeedSpec`); set empty bars first. */
+  rule?: string;
+  trades?: FlowTrades;
+  /** The sides in `trades` were estimated. */
+  estimated?: boolean;
+  /** A source without single trades: sides are estimated from the quotes. */
+  snapshots?: Array<{ time: number; last: number; volume: number; bid: number | null; ask: number | null }>;
+  books?: Array<FlowBook & { time: number }>;
+  /** Everything not recorded: [from, to] in UTC ms. */
+  gaps?: Array<[number, number]>;
+}
+
+/** What just traded and what rests in the book, for a panel beside the chart. */
+export interface FlowTape {
+  trades: FlowTrades;
+  book: FlowBook | null;
+}
+
+/** Totals and order sizes of the trades a chart holds. */
+export interface FlowStats {
+  estimated: boolean;
+  trades: number;
+  buys: number;
+  sells: number;
+  /** [smallest size, orders bought, orders sold]; each step doubles. */
+  sizes: Array<[number, number, number]>;
+  fromMs: number;
+  toMs: number;
+}
+
+/** An option plan on the price chart: P&L cells to the right of the last bar. */
+export interface PlanOverlay {
+  name: string;
+  /** Column edges, UTC seconds, ascending. */
+  times: number[];
+  /** Row edges, prices, descending. */
+  prices: number[];
+  /** P&L per row and column. */
+  pnl: number[][];
+  breakevens: number[];
+  /** Where the expected-move cone starts, and its annual volatility (0: none). */
+  forward: number;
+  sigma: number;
+}
+
+/** Bar columns without a name. */
+export type BarColumns = Pick<BarData, "time" | "open" | "high" | "low" | "close" | "volume">;
+
+/** A bar in words, for keyboard use and screen readers. */
+export interface DescribedBar {
+  time: number;
+  text: string;
+}
+
+/** An event marked on the price pane: a futures roll, a price adjustment, a target hit. */
+export interface ChartMark {
+  /** UTC seconds. */
+  time: number;
+  text: string;
+  /** `#rrggbb`. */
+  color: string;
 }
 
 export interface IndicatorParamDef {
@@ -81,12 +209,19 @@ export interface IndicatorSpec {
   colors?: string[];
   /** Over the price (true) or in its own pane (false); default from the catalog. */
   overlay?: boolean;
+  /**
+   * Compute it from an output of another indicator instead of the price, e.g. an EMA of
+   * `{ kind: "rsi", params: [14] }`. It is drawn with that indicator if it is on the chart.
+   */
+  on?: { kind: string; params?: number[]; /** Which output, from 0. */ output?: number };
 }
 
 /** Newer bars for a chart whose host has its own live source (`ChartHandle.updateLive`). */
 export interface LiveUpdate {
   /** Shown on the badge, e.g. "Kite". */
   source: string;
+  /** What the badge calls the data (default "live"). */
+  kind?: "live" | "delayed" | "replay";
   connected: boolean;
   /** Age of the newest data in ms, by the source's own clock. */
   ageMs: number;
@@ -100,7 +235,11 @@ export interface LiveUpdate {
  */
 export type FeedSpec =
   /** Binance public market data (no key): history over REST, trades over WebSocket. */
-  | { kind: "binance"; symbol: string; interval: string; historyBars?: number }
+  | { kind: "binance"; symbol: string; interval: string; historyBars?: number;
+      /** Also fetch what order-flow charts need: past trades and the order book. */
+      flow?: boolean;
+      /** Close bars by "trades:N", "volume:N", "range:N", "delta:N" or "imbalance:N" instead of time. */
+      rule?: string }
   /** Synthetic trades at a fixed rate after a synthetic 1-second history (stress tests). */
   | { kind: "replay"; ticksPerSecond: number; historyBars?: number; startPrice?: number; seed?: number };
 
@@ -375,7 +514,20 @@ export type DataCommand =
   | { type: "bars"; data: BarData }
   | { type: "synthetic"; count: number; seed: number; intraday?: boolean };
 
+/** Questions to a chart; the answer's type depends on `op`. */
+export type Question =
+  /** The next frame as a picture. */
+  | { op: "capture" }
+  /** Bar positions of UTC times (null: the last bar). */
+  | { op: "indexOf"; times: Array<number | null> }
+  /** UTC times of bar positions. */
+  | { op: "timeAt"; indices: number[] }
+  | { op: "flowStats" };
+
+export type Answer = ImageBitmap | number[] | FlowStats | null;
+
 export type ToWorker =
+  | { type: "ask"; id: number; question: Question }
   | {
       type: "init";
       canvas: OffscreenCanvas;
@@ -388,6 +540,8 @@ export type ToWorker =
   /** Input fallback when SharedArrayBuffer is unavailable: latest state, coalesced per frame. */
   | { type: "input"; snapshot: InputSnapshot }
   | { type: "continuous"; on: boolean }
+  /** Stop drawing (off screen); data still arrives. */
+  | { type: "pause"; on: boolean }
   | { type: "data"; command: DataCommand }
   | { type: "look"; look: ChartLook }
   /** Add or replace indicator `id`; `spec` null removes it. */
@@ -395,6 +549,14 @@ export type ToWorker =
   | { type: "feed"; spec: FeedSpec | null }
   /** Null: the live source is gone; the bars stay. */
   | { type: "live"; update: LiveUpdate | null }
+  | { type: "marks"; marks: ChartMark[] }
+  | { type: "profileBars"; bars: BarColumns }
+  | { type: "plan"; plan: PlanOverlay | null }
+  | { type: "flow"; data: FlowData }
+  /** Send "tape" messages from now on, or stop. */
+  | { type: "tape"; on: boolean }
+  /** Ask for a bar in words; answered with "described" and the same `id`. */
+  | { type: "describe"; id: number; time: number | null; step: number }
   | { type: "drawing"; command: DrawingCommand }
   /** Linked charts: another chart's crosshair time (UTC seconds), or null. */
   | { type: "link"; time: number | null }
@@ -405,6 +567,8 @@ export type ToWorker =
 export type FromWorker =
   | { type: "ready"; info: RendererInfo; catalog: IndicatorDef[]; tools: DrawingCatalog }
   | { type: "indicatorError"; id: number; message: string }
+  | { type: "described"; id: number; bar: DescribedBar | null }
+  | { type: "answer"; id: number; value: Answer; error?: string }
   | { type: "feedReport"; error?: string; info?: string }
   | { type: "drawings"; state: DrawingState }
   | { type: "drawingError"; message: string }
@@ -412,4 +576,5 @@ export type FromWorker =
   | { type: "stats"; stats: FrameStats }
   | { type: "cursor"; cursor: string }
   | { type: "hover"; time: number | null }
+  | { type: "tape"; tape: FlowTape }
   | { type: "view"; left: number; right: number };

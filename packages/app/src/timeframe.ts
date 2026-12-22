@@ -144,7 +144,7 @@ export function resampleBars(d: BarData, target: string, exchange = ""): BarData
   const label = TIMEFRAMES.find((t) => t.tf === target)?.label ?? target;
   return {
     ...d,
-    detail: d.detail.replace(/\b(\d+[smhdwM]|[0-9]*[DWM])\b/i, label.toUpperCase()),
+    detail: d.detail.replace(/\b(\d+[smhdwM]|[0-9]*[DWM])\b/i, tfText(label)),
     time: time.slice(0, m),
     open: o.slice(0, m),
     high: h.slice(0, m),
@@ -153,6 +153,9 @@ export function resampleBars(d: BarData, target: string, exchange = ""): BarData
     volume: v.slice(0, m),
   };
 }
+
+/** "1d" reads "1D", but "1m" stays: "1M" is a month. */
+export const tfText = (tf: string) => (/[smh]$/.test(tf) ? tf : tf.toUpperCase());
 
 /** Binance kline intervals. */
 export const BINANCE_INTERVALS = ["1s", "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w", "1M"];

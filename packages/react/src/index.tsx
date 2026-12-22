@@ -81,9 +81,9 @@ export const SpeedyChart = forwardRef<ChartHandle | null, SpeedyChartProps>(
     const [chart, setChart] = useState<ChartHandle | null>(null);
     const cbRef = useRef({ onReady, onError, onStats, onHover, onView, onDrawings });
     cbRef.current = { onReady, onError, onStats, onHover, onView, onDrawings };
-    // Latest data and look, for a chart rebuilt when host or backend change.
-    const latest = useRef({ bars, look, continuous });
-    latest.current = { bars, look, continuous };
+    // Latest look, for a chart rebuilt when host or backend change.
+    const latest = useRef({ look, continuous });
+    latest.current = { look, continuous };
 
     useImperativeHandle(ref, () => chart as ChartHandle, [chart]);
 
@@ -91,7 +91,7 @@ export const SpeedyChart = forwardRef<ChartHandle | null, SpeedyChartProps>(
       const el = containerRef.current;
       if (!el) return;
       let alive = true;
-      const { bars: b, look: l, continuous: cont } = latest.current;
+      const { look: l, continuous: cont } = latest.current;
       const chart = createChart(el, {
         host,
         backend,
@@ -103,7 +103,6 @@ export const SpeedyChart = forwardRef<ChartHandle | null, SpeedyChartProps>(
         onDrawings: (d) => alive && cbRef.current.onDrawings?.(d),
       });
       chartRef.current = chart;
-      if (b) chart.setBars(b);
       setChart(chart);
       chart.ready.then(
         (info) => alive && cbRef.current.onReady?.(info),
@@ -127,8 +126,20 @@ export const SpeedyChart = forwardRef<ChartHandle | null, SpeedyChartProps>(
     }, [look]);
 
     useEffect(() => {
-      if (bars) chartRef.current?.setBars(bars);
-    }, [bars]);
+      if (!bars || !chart) return;
+      // The chart takes the arrays it is given; props must stay usable (and are sent
+      // again to a rebuilt chart), so it gets copies.
+      const { time, open, high, low, close, volume } = bars;
+      chart.setBars({
+        ...bars,
+        time: time.slice(),
+        open: open.slice(),
+        high: high.slice(),
+        low: low.slice(),
+        close: close.slice(),
+        volume: volume.slice(),
+      });
+    }, [bars, chart]);
 
     return (
       <div

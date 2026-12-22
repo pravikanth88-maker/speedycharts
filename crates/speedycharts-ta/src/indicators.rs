@@ -551,3 +551,109 @@ impl Indicator for Obv {
     }
     boxed_clone!();
 }
+
+/// The market's state as a strip: rising, falling or sideways. A trend needs a strong ADX;
+/// its direction is the fast EMA against the slow one. Each output is 1 while it applies.
+#[derive(Clone, Debug)]
+pub struct Regime {
+    fast: Smooth,
+    slow: Smooth,
+    adx: Adx,
+    strong: f64,
+    warmup: usize,
+}
+
+impl Regime {
+    pub fn new(fast: f64, slow: f64, adx_p: f64, strong: f64) -> Self {
+        let (f, s, a) = (period(fast), period(slow), period(adx_p));
+        Self {
+            fast: Smooth::ema(f),
+            slow: Smooth::ema(s),
+            adx: Adx::new(adx_p),
+            strong,
+            // The ADX is smoothed twice, after a first bar without a true range.
+            warmup: (f - 1).max(s - 1).max(2 * a - 1),
+        }
+    }
+}
+
+impl Indicator for Regime {
+    fn outputs(&self) -> usize {
+        3
+    }
+    fn warmup(&self) -> usize {
+        self.warmup
+    }
+    fn update(&mut self, bar: &Bar, out: &mut [f64]) {
+        let (f, s) = (self.fast.next(bar.close), self.slow.next(bar.close));
+        let mut adx = [f64::NAN; 3];
+        self.adx.update(bar, &mut adx);
+        out.fill(f64::NAN);
+        if f.is_nan() || s.is_nan() || adx[0].is_nan() {
+            return;
+        }
+        let state = if adx[0] < self.strong || f == s {
+            2
+        } else {
+            (f < s) as usize
+        };
+        out[state] = 1.0;
+    }
+    boxed_clone!();
+}
+
+/// An indicator computed from another one's output instead of the price: the average of an
+/// RSI, for example. The output takes the place of open, high, low and close.
+pub struct On {
+    source: Box<dyn Indicator>,
+    output: usize,
+    values: Vec<f64>,
+    ind: Box<dyn Indicator>,
+}
+
+impl On {
+    /// `output` counts from 0; one the source doesn't have means its last.
+    pub fn new(source: Box<dyn Indicator>, output: usize, ind: Box<dyn Indicator>) -> Self {
+        let n = source.outputs();
+        Self {
+            output: output.min(n - 1),
+            values: vec![f64::NAN; n],
+            source,
+            ind,
+        }
+    }
+}
+
+impl Indicator for On {
+    fn outputs(&self) -> usize {
+        self.ind.outputs()
+    }
+    /// The earliest it can be: the source's chosen output may start after its first one.
+    fn warmup(&self) -> usize {
+        self.source.warmup() + self.ind.warmup()
+    }
+    fn update(&mut self, bar: &Bar, out: &mut [f64]) {
+        self.source.update(bar, &mut self.values);
+        let v = self.values[self.output];
+        if v.is_nan() {
+            out.fill(f64::NAN);
+            return;
+        }
+        let bar = Bar {
+            open: v,
+            high: v,
+            low: v,
+            close: v,
+            ..*bar
+        };
+        self.ind.update(&bar, out);
+    }
+    fn boxed_clone(&self) -> Box<dyn Indicator> {
+        Box::new(Self {
+            source: self.source.boxed_clone(),
+            output: self.output,
+            values: self.values.clone(),
+            ind: self.ind.boxed_clone(),
+        })
+    }
+}

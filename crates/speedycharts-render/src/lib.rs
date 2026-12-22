@@ -243,6 +243,63 @@ impl std::fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
+/// A GPU device, shared by every renderer made with it. Clones are the same device.
+#[derive(Clone)]
+pub struct Gpu {
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    lost: Arc<Mutex<Option<String>>>,
+}
+
+impl Gpu {
+    pub async fn request(
+        instance: &wgpu::Instance,
+        surface: &wgpu::Surface<'static>,
+    ) -> Result<Self, RenderError> {
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(surface),
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(|e| RenderError::NoAdapter(e.to_string()))?;
+
+        // Ask only for what WebGL2 can give, so both web backends behave the same.
+        let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("SpeedyCharts"),
+                required_limits: limits,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| RenderError::Device(e.to_string()))?;
+
+        let lost: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        {
+            let lost = lost.clone();
+            device.set_device_lost_callback(move |reason, message| {
+                if let Ok(mut slot) = lost.lock() {
+                    *slot = Some(format!("{reason:?}: {message}"));
+                }
+            });
+        }
+        Ok(Self {
+            adapter,
+            device,
+            queue,
+            lost,
+        })
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.lost.lock().is_ok_and(|l| l.is_some())
+    }
+}
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -286,43 +343,30 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<Self, RenderError> {
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            })
-            .await
-            .map_err(|e| RenderError::NoAdapter(e.to_string()))?;
+        let gpu = Gpu::request(instance, &surface).await?;
+        Self::with_gpu(&gpu, surface, width, height)
+    }
 
+    /// As [`Renderer::new`], on a device other renderers may use too. The surface must
+    /// come from the instance the device does.
+    pub fn with_gpu(
+        gpu: &Gpu,
+        surface: wgpu::Surface<'static>,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, RenderError> {
+        let Gpu {
+            adapter,
+            device,
+            queue,
+            lost,
+        } = gpu.clone();
         let ainfo = adapter.get_info();
         let backend = match ainfo.backend {
             wgpu::Backend::BrowserWebGpu => "WebGPU".to_string(),
             wgpu::Backend::Gl if cfg!(target_arch = "wasm32") => "WebGL2".to_string(),
             other => format!("{other:?}"),
         };
-
-        // Ask only for what WebGL2 can give, so both web backends behave the same.
-        let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("SpeedyCharts"),
-                required_limits: limits,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| RenderError::Device(e.to_string()))?;
-
-        let lost: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        {
-            let lost = lost.clone();
-            device.set_device_lost_callback(move |reason, message| {
-                if let Ok(mut slot) = lost.lock() {
-                    *slot = Some(format!("{reason:?}: {message}"));
-                }
-            });
-        }
 
         let caps = surface.get_capabilities(&adapter);
         let format = caps

@@ -5,8 +5,10 @@
 //! price to pixels, axis tick generation, calendar dates and number formatting.
 
 pub mod bars;
+pub mod flow;
 pub mod format;
 pub mod lod;
+pub mod profile;
 pub mod scale;
 pub mod synthetic;
 pub mod time;

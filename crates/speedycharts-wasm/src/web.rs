@@ -1,6 +1,6 @@
 use speedycharts_engine::{
-    Align, ChartType, Engine, FeedKind, FrameOutcome, InputState, Interval, Renderer, ScaleMode,
-    SeriesInfo, Session, Theme, Tick, VolumeMode,
+    Align, ChartType, Engine, FeedKind, FrameOutcome, Gpu, InputState, Interval, Mark, Renderer,
+    ScaleMode, SeriesInfo, Session, Theme, Tick, VolumeMode,
 };
 use speedycharts_model::{Bars, synthetic};
 use wasm_bindgen::prelude::*;
@@ -76,8 +76,27 @@ fn err(e: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&e.to_string())
 }
 
+thread_local! {
+    /// The WebGPU device of every chart on this thread, and the instance it came from.
+    static GPU: std::cell::RefCell<Option<(wgpu::Instance, Gpu)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 async fn create(target: Target, backend: &str) -> Result<ChartEngine, JsValue> {
     let choice = BackendChoice::parse(backend)?;
+
+    let shared = GPU
+        .with_borrow(|g| g.clone())
+        .filter(|(_, gpu)| choice != BackendChoice::WebGl2 && !gpu.is_lost());
+    if let Some((instance, gpu)) = shared {
+        let surface = instance
+            .create_surface(target.surface_target())
+            .map_err(err)?;
+        let renderer = Renderer::with_gpu(&gpu, surface, 1, 1).map_err(err)?;
+        return Ok(ChartEngine {
+            engine: Engine::new(renderer),
+        });
+    }
 
     // A canvas can only ever hand out one kind of context. Probe WebGPU *without* a
     // surface first, so a failed probe still leaves the canvas free for WebGL2.
@@ -96,7 +115,9 @@ async fn create(target: Target, backend: &str) -> Result<ChartEngine, JsValue> {
             let surface = instance
                 .create_surface(target.surface_target())
                 .map_err(err)?;
-            let renderer = Renderer::new(&instance, surface, 1, 1).await.map_err(err)?;
+            let gpu = Gpu::request(&instance, &surface).await.map_err(err)?;
+            let renderer = Renderer::with_gpu(&gpu, surface, 1, 1).map_err(err)?;
+            GPU.set(Some((instance, gpu)));
             return Ok(ChartEngine {
                 engine: Engine::new(renderer),
             });
@@ -248,8 +269,10 @@ impl ChartEngine {
     }
 
     /// Show an indicator under the caller's `id` (adds it, or replaces what the id
-    /// showed). `kind` is an id from `indicatorCatalog()`.
+    /// showed). `kind` is an id from `indicatorCatalog()`. With `on_kind` it is computed
+    /// from output `on_output` of that indicator instead of the price.
     #[wasm_bindgen(js_name = setIndicator)]
+    #[allow(clippy::too_many_arguments)] // the JavaScript boundary has no structs
     pub fn set_indicator(
         &mut self,
         id: u32,
@@ -257,9 +280,17 @@ impl ChartEngine {
         params: Vec<f64>,
         colors: Vec<String>,
         overlay: Option<bool>,
+        on_kind: Option<String>,
+        on_params: Option<Vec<f64>>,
+        on_output: Option<u32>,
     ) -> Result<(), JsValue> {
+        let on = on_kind.map(|kind| speedycharts_engine::StudySource {
+            kind,
+            params: on_params.unwrap_or_default(),
+            output: on_output.unwrap_or(0) as usize,
+        });
         self.engine
-            .set_study(id, kind, &params, &colors, overlay)
+            .set_study(id, kind, &params, &colors, overlay, on.as_ref())
             .map_err(|e| JsValue::from_str(&e))
     }
 
@@ -421,6 +452,103 @@ impl ChartEngine {
         self.engine.push_ticks(&ticks, now_ms);
     }
 
+    /// Trades with their side (1: the buyer took the offer, 0: the seller hit the bid).
+    /// They build bars like `pushTicks` and feed the order-flow charts.
+    #[wasm_bindgen(js_name = pushTrades)]
+    pub fn push_trades(
+        &mut self,
+        time_ms: &[f64],
+        price: &[f64],
+        size: &[f64],
+        buy: &[f64],
+        now_ms: f64,
+    ) {
+        self.push_ticks(time_ms, price, size, now_ms);
+        self.engine
+            .push_flow(trades_of(time_ms, price, size, buy), false);
+    }
+
+    /// Past trades for the order-flow charts only: the bars stay as they are.
+    #[wasm_bindgen(js_name = pushFlow)]
+    pub fn push_flow(
+        &mut self,
+        time_ms: &[f64],
+        price: &[f64],
+        size: &[f64],
+        buy: &[f64],
+        estimated: bool,
+    ) {
+        self.engine
+            .push_flow(trades_of(time_ms, price, size, buy), estimated);
+    }
+
+    /// A snapshot of a source without single trades (Kite): the volume since the last
+    /// one becomes a trade whose side is estimated. NaN for an unknown bid or ask.
+    #[wasm_bindgen(js_name = pushSnapshot)]
+    pub fn push_snapshot(&mut self, time_ms: f64, last: f64, volume: f64, bid: f64, ask: f64) {
+        self.engine
+            .push_flow_snapshot(speedycharts_engine::Snapshot {
+                time_ms: time_ms as i64,
+                last,
+                volume,
+                bid: if bid.is_finite() { bid } else { 0.0 },
+                ask: if ask.is_finite() { ask } else { 0.0 },
+            });
+    }
+
+    /// The order book now: prices and sizes per side, best first.
+    #[wasm_bindgen(js_name = pushDepth)]
+    pub fn push_depth(
+        &mut self,
+        time_ms: f64,
+        bid_price: &[f64],
+        bid_size: &[f64],
+        ask_price: &[f64],
+        ask_size: &[f64],
+    ) {
+        let side = |p: &[f64], q: &[f64]| p.iter().copied().zip(q.iter().copied()).collect();
+        self.engine.push_depth(speedycharts_engine::Depth {
+            time_ms: time_ms as i64,
+            bids: side(bid_price, bid_size),
+            asks: side(ask_price, ask_size),
+        });
+    }
+
+    /// Order-flow charts, as JSON.
+    #[wasm_bindgen(js_name = setFlow)]
+    pub fn set_flow(&mut self, json: &str) -> Result<(), JsValue> {
+        self.engine
+            .set_flow(json)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Bars made from the trades by a rule such as "delta:50"; undefined: by the clock.
+    #[wasm_bindgen(js_name = setFlowRule)]
+    pub fn set_flow_rule(&mut self, rule: Option<String>) -> Result<(), JsValue> {
+        self.engine
+            .set_flow_rule(rule.as_deref())
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Spans without recorded trades: from, to, from, to … in ms.
+    #[wasm_bindgen(js_name = setFlowGaps)]
+    pub fn set_flow_gaps(&mut self, edges: &[f64]) {
+        self.engine.set_flow_gaps(
+            edges
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|e| (e[0] as i64, e[1] as i64))
+                .collect(),
+        );
+    }
+
+    /// Totals and a histogram of order sizes, as JSON.
+    #[wasm_bindgen(js_name = flowStats)]
+    pub fn flow_stats(&self) -> String {
+        serde_json::to_string(&self.engine.flow_stats()).unwrap_or_default()
+    }
+
     /// Trades received since the feed started.
     #[wasm_bindgen(js_name = feedTicks)]
     pub fn feed_ticks(&self) -> f64 {
@@ -518,6 +646,96 @@ impl ChartEngine {
         self.engine.set_data_health(on);
     }
 
+    /// [time, words] of the bar `step` bars from `time` (NaN: from the newest), or undefined.
+    pub fn describe(&self, time: f64, step: i32) -> Option<js_sys::Array> {
+        let (t, text) = self
+            .engine
+            .describe(time.is_finite().then_some(time), step as i64)?;
+        Some(js_sys::Array::of2(
+            &JsValue::from_f64(t as f64),
+            &JsValue::from_str(&text),
+        ))
+    }
+
+    /// Draw the next frame even if nothing changed.
+    pub fn invalidate(&mut self) {
+        self.engine.invalidate();
+    }
+
+    /// Bar positions of UTC times (not finite: the last bar).
+    #[wasm_bindgen(js_name = indicesOf)]
+    pub fn indices_of(&self, times: &[f64]) -> Vec<f64> {
+        self.engine.indices_of(times)
+    }
+
+    /// UTC times of bar positions.
+    #[wasm_bindgen(js_name = timesAt)]
+    pub fn times_at(&self, indices: &[f64]) -> Vec<f64> {
+        self.engine.times_at(indices)
+    }
+
+    /// Draw an option plan (JSON, see `PlanOverlay`), or none.
+    #[wasm_bindgen(js_name = setPlan)]
+    pub fn set_plan(&mut self, json: Option<String>) -> Result<(), JsValue> {
+        self.engine
+            .set_plan(json.as_deref())
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Volume profiles and Market Profile, as JSON (see `ProfileConfig`).
+    #[wasm_bindgen(js_name = setProfiles)]
+    pub fn set_profiles(&mut self, json: &str) -> Result<(), JsValue> {
+        self.engine
+            .set_profiles(json)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Finer bars of the same instrument for the profiles; empty: the chart's own.
+    #[wasm_bindgen(js_name = setProfileBars)]
+    pub fn set_profile_bars(
+        &mut self,
+        time: &[f64],
+        open: &[f64],
+        high: &[f64],
+        low: &[f64],
+        close: &[f64],
+        volume: &[f64],
+    ) -> Result<(), JsValue> {
+        let bars = Bars::new(
+            time.iter().map(|&t| t as i64).collect(),
+            open.to_vec(),
+            high.to_vec(),
+            low.to_vec(),
+            close.to_vec(),
+            volume.to_vec(),
+        )
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.engine.set_profile_bars(Some(bars));
+        Ok(())
+    }
+
+    /// Candle and volume colours (`#rrggbb`), over the theme's own.
+    #[wasm_bindgen(js_name = setBarColors)]
+    pub fn set_bar_colors(&mut self, up: &str, down: &str) {
+        self.engine.set_bar_colors(up, down);
+    }
+
+    /// Events to mark on the price pane: times (UTC seconds), texts and `#rrggbb` colours.
+    #[wasm_bindgen(js_name = setMarks)]
+    pub fn set_marks(&mut self, time: Vec<f64>, text: Vec<String>, color: Vec<String>) {
+        let marks = time
+            .into_iter()
+            .zip(text)
+            .zip(color)
+            .map(|((t, text), color)| Mark {
+                time: t as i64,
+                text,
+                color,
+            })
+            .collect();
+        self.engine.set_marks(marks);
+    }
+
     /// Linked charts: show another chart's crosshair at `time` (UTC seconds); NaN clears it.
     #[wasm_bindgen(js_name = setLinkedTime)]
     pub fn set_linked_time(&mut self, time: f64) {
@@ -569,4 +787,23 @@ impl ChartEngine {
     pub fn device_lost(&self) -> Option<String> {
         self.engine.device_lost()
     }
+}
+
+fn trades_of<'a>(
+    time_ms: &'a [f64],
+    price: &'a [f64],
+    size: &'a [f64],
+    buy: &'a [f64],
+) -> impl Iterator<Item = speedycharts_engine::Trade> + 'a {
+    time_ms
+        .iter()
+        .zip(price)
+        .zip(size)
+        .zip(buy)
+        .map(|(((&t, &price), &size), &buy)| speedycharts_engine::Trade {
+            time_ms: t as i64,
+            price,
+            size,
+            buy: buy > 0.0,
+        })
 }

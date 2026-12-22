@@ -3,24 +3,40 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   createChart,
+  type BarData,
+  type PlanOverlay,
   type Backend,
   type ChartHandle,
   type ChartLook,
   type DrawingCatalog,
   type DrawingState,
+  type FlowTape,
   type FrameStats,
   type HostKind,
   type IndicatorDef,
   type RendererInfo,
 } from "@speedycharts/chart";
 import { isTauri } from "@tauri-apps/api/core";
-import { drawingKey, loadDrawings, loadLocalBars, onDrawingsSaved, planTimeframe, saveDrawings, type DataEntry } from "./data";
+import { drawingKey, finerEntry, FLUSH_EVENT, loadDrawings, loadSeries, loadShown, onDrawingsSaved, planTimeframe, recordedFlow, saveDrawings, type DataEntry } from "./data";
+import { asRenko, parseRenko } from "./renko";
 import { resampleBars } from "./timeframe";
-import { askNotifyPermission, loadAlerts, makeAlert, notify, saveAlerts, triggered, type PriceAlert } from "./alerts";
+import type { AnalysisView } from "./Analyses";
+import { StoryBar } from "./StoryBar";
+import { FlowPanel } from "./FlowPanel";
+import { flowOn, listRecordings, loadRecording, parseRule } from "./orderflow";
+import { profilesOn } from "./Profiles";
+import { usePrefs } from "./prefs";
+import { ReplayBar } from "./Replay";
+import { countUpTo } from "./story";
+import { convertDrawings, toShown, toTraded, type Basis } from "./series";
+import { ALERTS_EVENT, lineAt, askNotifyPermission, loadAlerts, makeAlert, notify, saveAlerts, triggered, type PriceAlert } from "./alerts";
 import { followLive, liveKey, useLiveStatus, type LiveSeed } from "./live";
 import { recentBars } from "./liveBars";
 import { FEEDS, DEMO, DEMO_1M, DEMO_INTRADAY } from "./sources";
 import type { ActiveIndicator } from "./Indicators";
+
+/** Sent on `window` with a panel id: start or stop that chart's bar replay. */
+export const REPLAY_EVENT = "speedycharts-replay";
 
 export interface PanelEvents {
   onHandle: (h: ChartHandle | null) => void;
@@ -34,6 +50,8 @@ export interface PanelEvents {
   onView: (left: number, right: number) => void;
   /** Show or hide the data-health overlay (app-wide look). */
   onToggleDataHealth: () => void;
+  /** Back from an analysis or story to the working drawings. */
+  onExitView: () => void;
   /** The bars now shown (null while loading, or for feeds and demos). */
   onData?: (d: ShownData | null) => void;
 }
@@ -62,6 +80,13 @@ interface Props {
   continuous: boolean;
   indicators: ActiveIndicator[];
   active: boolean;
+  /** An option plan drawn to the right of the last bar. */
+  plan?: PlanOverlay | null;
+  /** An analysis to look at instead of the working drawings. */
+  view?: AnalysisView | null;
+  /** Show the order book and trades beside the chart. */
+  tape?: boolean;
+  onTape: () => void;
   onActivate: () => void;
   events: PanelEvents;
 }
@@ -76,14 +101,22 @@ export function drawKeyOf(symbol: string, entries: DataEntry[]): string {
   );
 }
 
+/** How far back recordings are loaded onto a stored chart. */
+const RECORDED_DAYS = 7;
+const NO_TRADES = { time: new Float64Array(), price: new Float64Array(), size: new Float64Array(), buy: new Float64Array() };
+
 const DRAWING_CLIP_KEY = "speedycharts.clipboard.drawing";
 
-export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend, continuous, indicators, active, onActivate, events }: Props) {
+export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend, continuous, indicators, active, plan, view, tape, onTape, onActivate, events }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ChartHandle | null>(null);
   // Callbacks change every render; the chart keeps calling the latest ones.
   const ev = useRef(events);
   ev.current = events;
+  const tapeFn = useRef<((t: FlowTape) => void) | null>(null);
+  const wantsFlow = tape || (!!look.flow && flowOn(look.flow));
+  // Only a stream starts over to fetch more.
+  const feedFlow = !!FEEDS[symbol] && wantsFlow;
   const lookRef = useRef(look);
   lookRef.current = look;
   // What the chart shows, by indicator id (as JSON), to send only changes.
@@ -105,6 +138,19 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
   // The stored Kite series shown, which live prices continue.
   const [liveSeed, setLiveSeed] = useState<LiveSeed | null>(null);
   const liveOn = useLiveStatus().state !== "off";
+  const { adjusted, rollMethod, rollDays } = usePrefs();
+  // How the shown prices differ from the traded ones; drawings are saved as traded.
+  const [basis, setBasis] = useState<Basis>([]);
+  const docBasis = useRef<Basis>([]);
+  // The stored series on the chart, to load again for a replay.
+  const [shownEntry, setShownEntry] = useState<{ entry: DataEntry; resample: string | null; at: number } | null>(null);
+  const [replay, setReplay] = useState<{ bars: BarData; start: number } | null>(null);
+  const [reload, setReload] = useStateCounter();
+  const range = useRef<[number, number] | null>(null);
+  const [story, setStory] = useState<{ bars: BarData; basis: Basis } | null>(null);
+  // Reading bars with the keyboard.
+  const readAt = useRef<number | null>(null);
+  const [spoken, setSpoken] = useState("");
 
   useEffect(() => {
     const el = hostRef.current;
@@ -129,8 +175,13 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
         scheduleSave(st);
       },
       onDrawingError: (m) => live && ev.current.onMessage(`Drawing: ${m}`),
+      onTape: (t) => tapeFn.current?.(t),
       onHover: (t) => live && ev.current.onHover(t),
-      onView: (l, r) => live && ev.current.onView(l, r),
+      onView: (l, r) => {
+        if (!live) return;
+        range.current = [l, r];
+        ev.current.onView(l, r);
+      },
     });
     chartRef.current = chart;
     applied.current = new Map();
@@ -157,8 +208,9 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
   }, [continuous]);
 
   useEffect(() => {
+    // Back to the theme's own colours: setting the theme again restores them.
     chartRef.current?.setLook(look);
-  }, [look.style, look.scale, look.volume, look.theme, look.lastBarForming, look.dataHealth]);
+  }, [look.style, look.scale, look.volume, look.theme, look.lastBarForming, look.dataHealth, look.barColors, look.profiles, look.flow]);
 
   // Send indicator changes to the chart.
   useEffect(() => {
@@ -190,15 +242,28 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     if (!changed || !st.key || st.revision === 0) return;
     if (pendingSave.current && pendingSave.current.key !== st.key) flushSave();
     if (pendingSave.current) clearTimeout(pendingSave.current.timer);
-    pendingSave.current = { key: st.key, json: JSON.stringify(st.doc), timer: window.setTimeout(flushSave, 400) };
+    pendingSave.current = { key: st.key, json: JSON.stringify(convertDrawings(st.doc, docBasis.current, toTraded)), timer: window.setTimeout(flushSave, 400) };
   };
 
+  const basisRef = useRef(basis);
+  basisRef.current = basis;
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const loadDoc = (chart: ChartHandle, key: string, isCancelled: () => boolean) => {
+    const looking = viewRef.current;
+    if (looking) {
+      // Without a key nothing is saved: the working drawings stay as they are.
+      loadedKey.current = null;
+      docBasis.current = basisRef.current;
+      chart.drawing({ op: "load", doc: JSON.stringify(convertDrawings(looking.doc, basisRef.current, toShown)) });
+      return;
+    }
     loadDrawings(key).then(
       (doc) => {
         if (isCancelled() || chartRef.current !== chart) return;
         loadedKey.current = key;
-        chart.drawing({ op: "load", doc, key });
+        docBasis.current = basisRef.current;
+        chart.drawing({ op: "load", doc: doc && basisRef.current.length ? shownDoc(doc, basisRef.current) : doc, key });
       },
       (e: unknown) => !isCancelled() && ev.current.onMessage(`Could not load drawings: ${String(e)}`),
     );
@@ -213,7 +278,7 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     return () => {
       cancelled = true;
     };
-  }, [drawKey, chartVersion]);
+  }, [drawKey, basis, chartVersion, view?.doc]);
 
   // Another chart saved this instrument's drawings: show them here too.
   useEffect(
@@ -228,8 +293,32 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
 
   useEffect(() => {
     window.addEventListener("beforeunload", flushSave);
-    return () => window.removeEventListener("beforeunload", flushSave);
+    window.addEventListener(FLUSH_EVENT, flushSave);
+    return () => {
+      window.removeEventListener("beforeunload", flushSave);
+      window.removeEventListener(FLUSH_EVENT, flushSave);
+    };
   }, []);
+
+  // A replay story shows the bars from its own start.
+  useEffect(() => {
+    if (!view?.story) {
+      if (story) {
+        setStory(null);
+        setReload(); // the whole series again
+      }
+      return;
+    }
+    if (!shownEntry) return;
+    let cancelled = false;
+    loadShown(entries, symbol, timeframe).then(
+      (s) => !cancelled && setStory({ bars: s.data, basis: s.basis }),
+      (e: unknown) => ev.current.onMessage(String(e)),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [view?.story, shownEntry]);
 
   // Load the symbol.
   useEffect(() => {
@@ -238,15 +327,25 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     ev.current.onMessage(null);
     ev.current.onData?.(null);
     setLiveSeed(null);
+    setShownEntry(null);
+    setReplay(null);
+    readAt.current = null;
+    setSpoken("");
+    chart.setMarks([]);
+    const sameBasis = (b: Basis) => setBasis((old) => (JSON.stringify(old) === JSON.stringify(b) ? old : b));
+    if (!entries.some((e) => e.symbol === symbol)) sameBasis([]);
     const feed = FEEDS[symbol];
     if (feed) {
-      chart.setFeed(feed.spec.kind === "binance" && timeframe ? { ...feed.spec, interval: timeframe } : feed.spec);
+      const rule = parseRule(timeframe);
+      chart.setFeed(feed.spec.kind === "binance" ? { ...feed.spec, flow: feedFlow, ...(rule ? { rule: timeframe } : timeframe ? { interval: timeframe } : {}) } : feed.spec);
       return;
     }
     if (symbol === DEMO) return chart.setSyntheticBars(5000, 7);
     if (symbol === DEMO_1M) return chart.setSyntheticBars(1_000_000, 7);
     if (symbol === DEMO_INTRADAY) return chart.setSyntheticBars(10 * 250 * 375, 7, true);
-    const plan = planTimeframe(entries, symbol, timeframe);
+    const recorded = entries.find((e) => e.symbol === symbol)?.recording;
+    const byTrades = !!recorded && parseRule(timeframe) !== null;
+    const plan = planTimeframe(entries, symbol, byTrades ? "" : timeframe);
     if (!plan) {
       ev.current.onMessage(`No data to build ${timeframe} bars for this symbol: fetch finer bars (e.g. 1-minute from Kite).`);
       return;
@@ -254,10 +353,17 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     const entry = entries.find((e) => e.symbol === plan.symbol);
     if (!entry) return;
     let cancelled = false;
-    loadLocalBars(entry).then(
-      (data) => {
+    loadSeries(entry).then(
+      ({ data, basis: made, marks }) => {
         if (cancelled || chartRef.current !== chart) return;
-        const shown = plan.resample ? resampleBars(data, plan.resample, entry.store?.exchange ?? "") : data;
+        if (byTrades) {
+          const none = () => new Float64Array();
+          chart.setBars({ ...data, detail: `Recorded · ${timeframe.replace(":", " ")} · UTC`, time: none(), open: none(), high: none(), low: none(), close: none(), volume: none() });
+          void recordedFlow(recorded).then((f) => !cancelled && chart.pushFlow({ ...f, rule: timeframe }));
+          return;
+        }
+        const bricks = parseRenko(timeframe) !== null;
+        const shown = asRenko(plan.resample ? resampleBars(data, plan.resample, entry.store?.exchange ?? "") : data, timeframe);
         // Read before setBars: it hands the arrays to the worker.
         const t = shown.time;
         const n = t.length;
@@ -273,25 +379,115 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
             }
           : null;
         const seed =
-          isTauri() && entry.store && liveKey(entry)
+          !bricks && isTauri() && entry.store && liveKey(entry)
             ? { store: entry.store, recent: recentBars(data), timeframe: plan.resample ?? entry.store.timeframe }
             : null;
         chart.setBars(shown);
         setLiveSeed(seed);
+        // Replay, footprints and profiles are made from time bars.
+        if (!bricks) setShownEntry({ entry, resample: plan.resample, at: Date.now() });
+        sameBasis(made);
+        chart.setMarks(marks);
         ev.current.onData?.(info);
       },
-      (e: unknown) => !cancelled && ev.current.onMessage(String(e)),
+    ).catch((e: unknown) => {
+      if (!cancelled) ev.current.onMessage(e instanceof Error ? e.message : String(e));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [symbol, timeframe, entries, chartVersion, reload, adjusted, rollMethod, rollDays, feedFlow]);
+
+  // An option plan, with room to its right for all of it.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !shownEntry) return;
+    chart.setPlan(plan ?? null);
+    if (!plan) return;
+    const [a, b] = [plan.times[0]!, plan.times[plan.times.length - 1]!];
+    chart.setViewTimes(a - (b - a) * 1.6, b + (b - a) * 0.05);
+  }, [plan, shownEntry]);
+
+  // Recorded trades and books, up to when the chart opened; live ones follow.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !shownEntry || !wantsFlow || replay || story) return;
+    const { entry, at } = shownEntry;
+    const key = liveKey(entry);
+    let cancelled = false;
+    const load = async () => {
+      if (entry.recording) return recordedFlow(entry.recording);
+      const r = key && (await listRecordings()).find((r) => r.source === "kite" && r.instrument === key);
+      return r ? loadRecording("kite", key, at - RECORDED_DAYS * 86_400_000, at) : null;
+    };
+    load().then(
+      (f) => f && !cancelled && chartRef.current === chart && chart.pushFlow(f),
+      (e: unknown) => !cancelled && ev.current.onMessage(`Recording: ${String(e)}`),
     );
     return () => {
       cancelled = true;
     };
-  }, [symbol, timeframe, entries, chartVersion]);
+  }, [shownEntry, wantsFlow, replay !== null, story !== null]);
+
+  // Profiles are more exact from finer bars than the chart's own.
+  const profiling = !!look.profiles && profilesOn(look.profiles);
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !shownEntry || !profiling || replay || story) return;
+    const fine = finerEntry(entries, shownEntry.entry.symbol, shownEntry.resample ?? shownEntry.entry.store?.timeframe ?? "1d");
+    if (!fine) return;
+    let cancelled = false;
+    loadSeries(fine).then(
+      ({ data }) => !cancelled && chartRef.current === chart && chart.setProfileBars(data),
+      () => {}, // the profile stays on the chart's own bars, and says so
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [shownEntry, profiling, entries, replay !== null, story !== null]);
+
+  // Bar replay: the app asks by event, so it needs no handle on the panel.
+  const toggleReplay = useRef(() => {});
+  toggleReplay.current = () => {
+    if (view?.story) return ev.current.onExitView();
+    if (replay) return setReload(); // loads the whole series again, which ends the replay
+    if (!shownEntry) return ev.current.onMessage(parseRenko(timeframe) ? "Replay needs time bars: choose another style than Renko" : "Replay needs a stored series on the chart");
+    const { entry, resample } = shownEntry;
+    loadSeries(entry).then(
+      ({ data }) => {
+        const bars = resample ? resampleBars(data, resample, entry.store?.exchange ?? "") : data;
+        const n = bars.time.length;
+        if (n < 2) return;
+        // Start inside the view the user is looking at, else 100 bars back.
+        const v = range.current;
+        const t = v ? v[0] + (v[1] - v[0]) * 0.6 : Infinity;
+        const at = countUpTo(bars.time, t);
+        setReplay({ bars, start: at > 1 && at < n ? at : Math.max(1, n - 100) });
+      },
+      (e: unknown) => ev.current.onMessage(String(e)),
+    );
+  };
+  useEffect(() => {
+    const on = (e: Event) => (e as CustomEvent<string>).detail === id && toggleReplay.current();
+    window.addEventListener(REPLAY_EVENT, on);
+    return () => window.removeEventListener(REPLAY_EVENT, on);
+  }, [id]);
+
+  const readBar = (step: number) => {
+    const chart = chartRef.current;
+    void chart?.describe(readAt.current, readAt.current === null ? 0 : step).then((b) => {
+      if (!b) return;
+      readAt.current = b.time;
+      chart.setLinkedTime(b.time);
+      setSpoken(b.text);
+    });
+  };
 
   useEffect(() => {
     const chart = chartRef.current;
-    if (!chart || !liveSeed || !liveOn) return;
-    return followLive(chart, liveSeed, (m) => ev.current.onMessage(m));
-  }, [liveSeed, liveOn]);
+    if (!chart || !liveSeed || !liveOn || replay || story) return;
+    return followLive(chart, liveSeed, (m) => ev.current.onMessage(m), (book) => tapeFn.current?.({ trades: NO_TRADES, book }));
+  }, [liveSeed, liveOn, replay !== null, story !== null]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -325,6 +521,9 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
   useEffect(() => {
     setAlerts(loadAlerts(drawKey));
     lastPrice.current = null;
+    const on = (e: Event) => (e as CustomEvent<string>).detail === drawKey && setAlerts(loadAlerts(drawKey));
+    window.addEventListener(ALERTS_EVENT, on);
+    return () => window.removeEventListener(ALERTS_EVENT, on);
   }, [drawKey]);
 
   function updateAlerts(next: PriceAlert[]) {
@@ -335,19 +534,46 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
 
   function checkAlerts(last: number) {
     lastPrice.current = last;
-    const hits = triggered(alertsRef.current, last);
+    const lines = alertsRef.current.filter((a) => a.line && !a.fired);
+    const chart = chartRef.current;
+    if (!lines.length || !chart) return fire(triggered(alertsRef.current, last), last);
+    // A line's price now depends on how many bars have passed since its points.
+    chart.indexOf([null, ...lines.flatMap((a) => a.line!.map((p) => p.time))]).then(
+      ([now, ...at]) => {
+        const levels = new Map(lines.map((a, i) => [a.id, lineAt(at[i * 2]!, a.line![0].price, at[i * 2 + 1]!, a.line![1].price, now!)]));
+        if (chartRef.current === chart) fire(triggered(alertsRef.current, last, levels), last);
+      },
+      () => {}, // the chart is gone
+    );
+  }
+
+  function fire(hits: PriceAlert[], last: number) {
     if (!hits.length) return;
     const now = Date.now();
     const ids = new Set(hits.map((a) => a.id));
     updateAlerts(alertsRef.current.map((a) => (ids.has(a.id) ? { ...a, fired: now } : a)));
     for (const a of hits) {
-      const text = `${symbol}: price ${a.above ? "rose to" : "fell to"} ${a.price.toFixed(2)} (${a.from}), last ${last.toFixed(2)}`;
+      const text = a.line ? `${symbol}: price ${a.above ? "rose to" : "fell to"} your ${a.from.replace(/_/g, " ")}, last ${last.toFixed(2)}` : `${symbol}: price ${a.above ? "rose to" : "fell to"} ${a.price.toFixed(2)} (${a.from}), last ${last.toFixed(2)}`;
       ev.current.onMessage(`Alert: ${text}`);
       notify("SpeedyCharts alert", text);
     }
   }
 
-  const addAlert = () => {
+  /** Alert on the selected sloped line, wherever it is by then. */
+  const addLineAlert = async () => {
+    setCtxMenu(null);
+    const chart = chartRef.current;
+    const last = lastPrice.current;
+    const [a, b] = sel?.points ?? [];
+    if (!chart || !sel || !a || !b || last === null) return;
+    const [now, i0, i1] = await chart.indexOf([null, a.time, b.time]);
+    const level = lineAt(i0!, a.price, i1!, b.price, now!);
+    askNotifyPermission();
+    updateAlerts([...alertsRef.current, { ...makeAlert(level, last, sel.kind), line: [a, b] }]);
+    ev.current.onMessage(`Alert set on the line, now at ${level.toFixed(2)} (last ${last.toFixed(2)})`);
+  };
+
+  const addPriceAlert = () => {
     const anchor = sel?.points[0];
     const last = lastPrice.current;
     if (anchor && last !== null) {
@@ -409,6 +635,13 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
       className={active ? "panel active" : "panel"}
       onPointerDownCapture={onActivate}
       onFocusCapture={onActivate}
+      onKeyDownCapture={(e) => {
+        if (!e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+        if ((e.target as HTMLElement).tagName === "INPUT") return;
+        e.preventDefault();
+        e.stopPropagation();
+        readBar(e.key === "ArrowLeft" ? -1 : 1);
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         onActivate();
@@ -419,7 +652,41 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
         setCtxMenu({ x: Math.max(4, x), y: Math.max(4, y) });
       }}
     >
-      <div className="panel-chart" ref={hostRef} />
+      <div className={tape ? "panel-chart with-flow" : "panel-chart"} ref={hostRef} />
+      {tape && chartRef.current && (
+        <FlowPanel
+          key={`${chartVersion}/${symbol}`}
+          chart={chartRef.current}
+          listen={(fn) => (tapeFn.current = fn)}
+          note={FEEDS[symbol] ? "Waiting for the order book." : "Nothing live: open a Binance stream, or a Kite series with live prices on."}
+          onClose={onTape}
+        />
+      )}
+      <div className="sr-only" aria-live="polite">
+        {spoken}
+      </div>
+      {replay && chartRef.current && (
+        <ReplayBar key={chartVersion} chart={chartRef.current} bars={replay.bars} start={replay.start} onExit={() => setReload()} />
+      )}
+      {view && !view.story && (
+        <div className="view-banner" onPointerDown={(e) => e.stopPropagation()}>
+          <span>{view.label}</span>
+          <button onClick={() => ev.current.onExitView()}>Back to my drawings</button>
+        </div>
+      )}
+      {view?.story && story && chartRef.current && (
+        <StoryBar
+          key={`${chartVersion}/${view.story.analysis.id}/${view.story.at}`}
+          chart={chartRef.current}
+          bars={story.bars}
+          basis={story.basis}
+          analysis={view.story.analysis}
+          at={view.story.at}
+          dark={look.theme !== "light"}
+          onExit={() => ev.current.onExitView()}
+          onMessage={(m) => ev.current.onMessage(m)}
+        />
+      )}
       <div className="zoom-controls" aria-label="Chart zoom controls" onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}>
         <button type="button" title="Zoom out (−)" onClick={() => chartRef.current?.zoom(-2)}>
           −
@@ -452,7 +719,12 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
                 );
               })()}
               <button onClick={() => copyJson(sel, "drawing")}>Copy drawing JSON</button>
-              <button onClick={addAlert}>Add alert at anchor price</button>
+              <button onClick={addPriceAlert}>Add alert at anchor price</button>
+              {["trendline", "ray", "extended_line", "info_line", "trend_angle"].includes(sel.kind) && (
+                <button title="Follows the line as it moves on, also past its end" onClick={() => void addLineAlert()}>
+                  Add alert on this line
+                </button>
+              )}
               <button className="danger" onClick={() => runDrawing({ op: "delete" })}>
                 Delete drawing
               </button>
@@ -481,6 +753,14 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
             </button>
           )}
           <div className="ctx-sep" />
+          <button
+            onClick={() => {
+              toggleReplay.current();
+              setCtxMenu(null);
+            }}
+          >
+            {replay ? "End bar replay" : "Bar replay from here"}
+          </button>
           <button onClick={() => copyJson(ds?.doc ?? { version: 1, layers: [], drawings: [] }, "drawings")}>
             Copy all drawings JSON
           </button>
@@ -498,6 +778,15 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
       )}
     </div>
   );
+}
+
+/** Saved drawings (traded prices) as they belong on the prices shown. */
+function shownDoc(json: string, basis: Basis): string {
+  try {
+    return JSON.stringify(convertDrawings(JSON.parse(json), basis, toShown));
+  } catch {
+    return json; // the chart reports a damaged document
+  }
 }
 
 function useStateCounter(): [number, () => void] {

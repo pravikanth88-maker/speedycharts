@@ -15,8 +15,10 @@ import {
   emptySnapshot,
   type InputSnapshot,
 } from "./control-block";
-import { applyData, applyIndicator, applyLook, catalogOf, runLoop, toolCatalogOf, type LoopHandle } from "./loop";
+import { applyData, applyIndicator, describeBar, applyLook, catalogOf, runLoop, toolCatalogOf, type LoopHandle } from "./loop";
 import type {
+  Answer,
+  Question,
   Backend,
   BarData,
   ChartLook,
@@ -36,7 +38,18 @@ import type {
   DrawingToolDef,
   LineCap,
   LineStyle,
+  BarColumns,
+  PlanOverlay,
+  ChartMark,
+  ProfileConfig,
+  DescribedBar,
   FeedSpec,
+  FlowBook,
+  FlowConfig,
+  FlowData,
+  FlowStats,
+  FlowTape,
+  FlowTrades,
   LiveUpdate,
   FromWorker,
   MagnetMode,
@@ -52,7 +65,7 @@ import type { FrameStats } from "./stats";
 import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
 export { TOOL_CAPS } from "./protocol";
 export { loadOptions } from "./options";
-export type { OptionGreeks, OptionsAnalysis, OptionsApi, OptionsRequest, OptionStrategy } from "./options";
+export type { ChainAnalysis, ChainQuote, ChainRow, ChainSide, OptionGreeks, PlanAnalysis, PlanLeg, PlanRequest, StrikePick, TemplateRequest, OptionsAnalysis, OptionsApi, OptionsRequest, OptionStrategy } from "./options";
 
 export type {
   Backend,
@@ -73,7 +86,18 @@ export type {
   DrawingToolDef,
   LineCap,
   LineStyle,
+  BarColumns,
+  PlanOverlay,
+  ChartMark,
+  ProfileConfig,
+  DescribedBar,
   FeedSpec,
+  FlowBook,
+  FlowConfig,
+  FlowData,
+  FlowStats,
+  FlowTape,
+  FlowTrades,
   LiveUpdate,
   FrameStats,
   IndicatorDef,
@@ -88,6 +112,8 @@ export type HostKind = "worker" | "main";
 
 export interface ChartOptions {
   host?: HostKind;
+  /** Charts with this set share one worker and one GPU device: for pages with many. */
+  shareWorker?: boolean;
   backend?: Backend;
   /** Render every frame instead of only when something changes (for measuring frame pacing). */
   continuous?: boolean;
@@ -106,6 +132,8 @@ export interface ChartOptions {
   onHover?: (time: number | null) => void;
   /** Linked charts: the user panned or zoomed; the times at the plot's edges. */
   onView?: (left: number, right: number) => void;
+  /** Trades and the order book of a Binance feed with `flow`, a few times a second, after `setTape(true)`. */
+  onTape?: (tape: FlowTape) => void;
 }
 
 export interface ChartHandle {
@@ -116,6 +144,12 @@ export interface ChartHandle {
   readonly sharedInput: boolean;
   /** Show these bars. The arrays are transferred to the chart and become unusable here. */
   setBars(data: BarData): void;
+  /** Order flow from the host's own source; send it after the bars it belongs to. */
+  pushFlow(data: FlowData): void;
+  /** Start or stop `onTape`. */
+  setTape(on: boolean): void;
+  /** Totals and order sizes of the trades held. */
+  flowStats(): Promise<FlowStats>;
   /** Show a reproducible synthetic series: daily bars, or 1-minute bars with `intraday`. */
   setSyntheticBars(count: number, seed?: number, intraday?: boolean): void;
   /**
@@ -128,6 +162,27 @@ export interface ChartHandle {
    * how old the data is, which the chart's badge shows. Null ends it; the bars stay.
    */
   updateLive(update: LiveUpdate | null): void;
+  /**
+   * The bar `step` bars from the one at `time` (null: the newest) in words: date, prices,
+   * volume and indicator values.
+   */
+  describe(time: number | null, step?: number): Promise<DescribedBar | null>;
+  /** Mark events on the price pane, replacing earlier marks. */
+  setMarks(marks: ChartMark[]): void;
+  /** The next frame as a picture, at the canvas's own resolution. Close it when done. */
+  capture(): Promise<ImageBitmap>;
+  /** Bar positions of UTC times: fractional between bars, running on past the last one, which null stands for. */
+  indexOf(times: Array<number | null>): Promise<number[]>;
+  /** UTC times of bar positions. */
+  timeAt(indices: number[]): Promise<number[]>;
+  /** Draw an option plan to the right of the last bar; null removes it. */
+  setPlan(plan: PlanOverlay | null): void;
+  /**
+   * Finer bars of the instrument on the chart (1-minute bars under a daily chart), for
+   * more exact profiles. Call it after `setBars`, which clears them; the arrays move to
+   * the worker.
+   */
+  setProfileBars(bars: BarColumns): void;
   /** Change chart style, price scale, volume placement and/or theme. */
   setLook(look: ChartLook): void;
   /** The built-in indicators; resolves with `ready`. */
@@ -148,12 +203,27 @@ export interface ChartHandle {
   /** Reset the view to fit / latest bar. */
   resetView(): void;
   setContinuous(on: boolean): void;
+  /** Stop drawing while the chart can't be seen. */
+  setPaused(on: boolean): void;
   destroy(): void;
 }
 
 /** True when the page may use SharedArrayBuffer (needs COOP/COEP headers). */
 export function sharedMemoryAvailable(): boolean {
   return typeof SharedArrayBuffer !== "undefined" && globalThis.crossOriginIsolated === true;
+}
+
+function questions(ask: (q: Question) => Promise<Answer>): Pick<ChartHandle, "capture" | "indexOf" | "timeAt" | "flowStats"> {
+  return {
+    capture: async () => {
+      const b = await ask({ op: "capture" });
+      if (!(b instanceof ImageBitmap)) throw new Error("the chart could not be captured");
+      return b;
+    },
+    flowStats: async () => (await ask({ op: "flowStats" })) as FlowStats,
+    indexOf: async (times) => (await ask({ op: "indexOf", times })) as number[],
+    timeAt: async (indices) => (await ask({ op: "timeAt", indices })) as number[],
+  };
 }
 
 /** Tracks DOM input and canvas size, and publishes snapshots to the host. */
@@ -345,6 +415,70 @@ function transferables(d: BarData): Transferable[] {
   return [d.time, d.open, d.high, d.low, d.close, d.volume].map((a) => a.buffer as ArrayBuffer);
 }
 
+/**
+ * The chart's worker. Browsers refuse a worker script from another origin (a CDN), so
+ * there a small script of this page's own imports it.
+ */
+function startWorker(): Worker {
+  // Bundlers look for exactly this expression, so it is written out in both places.
+  try {
+    return new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "SpeedyCharts" });
+  } catch (e) {
+    let url = "";
+    const Address = class {
+      constructor(u: URL) {
+        url = u.href;
+      }
+    };
+    ((Worker) => new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "SpeedyCharts" }))(Address as unknown as typeof Worker);
+    if (new URL(url).origin === location.origin) throw e;
+    const blob = URL.createObjectURL(new Blob([`import ${JSON.stringify(url)};`], { type: "text/javascript" }));
+    return new Worker(blob, { type: "module", name: "SpeedyCharts" });
+  }
+}
+
+let common: { worker: Worker; charts: number } | null = null;
+
+/** What a chart needs of its worker, own or shared. */
+interface Line {
+  post(m: ToWorker, transfer: Transferable[]): void;
+  onMessage(fn: (m: FromWorker) => void): void;
+  onError(fn: (message: string) => void): void;
+  end(): void;
+}
+
+function openLine(share: boolean): Line {
+  if (!share) {
+    const worker = startWorker();
+    return {
+      post: (m, transfer) => worker.postMessage(m, transfer),
+      onMessage: (fn) => (worker.onmessage = (ev: MessageEvent<FromWorker>) => fn(ev.data)),
+      onError: (fn) => (worker.onerror = (e) => fn(e.message || "worker failed to start")),
+      // Give the worker a moment to stop its loop, then make sure it is gone.
+      end: () => void setTimeout(() => worker.terminate(), 100),
+    };
+  }
+  common ??= { worker: startWorker(), charts: 0 };
+  const own = common;
+  own.charts++;
+  const { port1, port2 } = new MessageChannel();
+  own.worker.postMessage({ type: "connect", port: port2 }, [port2]);
+  return {
+    post: (m, transfer) => port1.postMessage(m, transfer),
+    onMessage: (fn) => (port1.onmessage = (ev: MessageEvent<FromWorker>) => fn(ev.data)),
+    onError: (fn) =>
+      own.worker.addEventListener("error", (e) => {
+        if (common === own) common = null; // the next chart tries a new one
+        fn(e.message || "worker failed to start");
+      }),
+    end: () => {
+      if (--own.charts) return;
+      if (common === own) common = null;
+      setTimeout(() => own.worker.terminate(), 100);
+    },
+  };
+}
+
 function workerHost(
   wrap: HTMLElement,
   canvas: HTMLCanvasElement,
@@ -352,8 +486,11 @@ function workerHost(
   backend: Backend,
   opts: ChartOptions,
 ): ChartHandle {
-  const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "SpeedyCharts" });
-  const send = (m: ToWorker, transfer: Transferable[] = []) => worker.postMessage(m, transfer);
+  const line = openLine(opts.shareWorker ?? false);
+  const send = (m: ToWorker, transfer: Transferable[] = []) => line.post(m, transfer);
+  let asked = 0;
+  const answers = new Map<number, (bar: DescribedBar | null) => void>();
+  const asks = new Map<number, (value: Answer, error?: string) => void>();
 
   const shared = sharedMemoryAvailable();
   const control = shared ? new SharedArrayBuffer(CONTROL_BLOCK_BYTES) : null;
@@ -389,8 +526,7 @@ function workerHost(
   let resolveTools: (c: DrawingCatalog) => void = () => {};
   const drawingCatalog = new Promise<DrawingCatalog>((r) => (resolveTools = r));
   const ready = new Promise<RendererInfo>((resolve, reject) => {
-    worker.onmessage = (ev: MessageEvent<FromWorker>) => {
-      const m = ev.data;
+    line.onMessage((m) => {
       if (m.type === "ready") {
         resolveCatalog(m.catalog);
         resolveTools(m.tools);
@@ -402,10 +538,17 @@ function workerHost(
       else if (m.type === "cursor") canvas.style.cursor = m.cursor;
       else if (m.type === "drawings") opts.onDrawings?.(m.state);
       else if (m.type === "drawingError") opts.onDrawingError?.(m.message);
-      else if (m.type === "hover") opts.onHover?.(m.time);
+      else if (m.type === "described") {
+        answers.get(m.id)?.(m.bar);
+        answers.delete(m.id);
+      } else if (m.type === "answer") {
+        asks.get(m.id)?.(m.value, m.error);
+        asks.delete(m.id);
+      } else if (m.type === "hover") opts.onHover?.(m.time);
+      else if (m.type === "tape") opts.onTape?.(m.tape);
       else if (m.type === "view") opts.onView?.(m.left, m.right);
-    };
-    worker.onerror = (e) => reject(new Error(e.message || "worker failed to start"));
+    });
+    line.onError((message) => reject(new Error(message)));
   });
   send({ type: "init", canvas: offscreen, text: offText, backend, control, initial }, [offscreen, offText]);
   if (opts.continuous) send({ type: "continuous", on: true });
@@ -422,6 +565,26 @@ function workerHost(
     setSyntheticBars: (count, seed = 1, intraday = false) => data({ type: "synthetic", count, seed, intraday }),
     setFeed: (spec) => send({ type: "feed", spec }),
     updateLive: (update) => send({ type: "live", update }),
+    describe: (time, step = 0) =>
+      new Promise((resolve) => {
+        const id = ++asked;
+        answers.set(id, resolve);
+        send({ type: "describe", id, time, step });
+      }),
+    setPlan: (plan) => send({ type: "plan", plan }),
+    pushFlow: (d) => send({ type: "flow", data: d }),
+    setTape: (on) => send({ type: "tape", on }),
+    ...questions(
+      (question) =>
+        new Promise((resolve, reject) => {
+          const id = ++asked;
+          asks.set(id, (value, error) => (error ? reject(new Error(error)) : resolve(value)));
+          send({ type: "ask", id, question });
+        }),
+    ),
+    setMarks: (marks) => send({ type: "marks", marks }),
+    setProfileBars: ({ time, open, high, low, close, volume }) =>
+      send({ type: "profileBars", bars: { time, open, high, low, close, volume } }, [time, open, high, low, close, volume].map((c) => c.buffer as ArrayBuffer)),
     setLook: (look) => send({ type: "look", look }),
     indicatorCatalog,
     drawingCatalog,
@@ -433,12 +596,12 @@ function workerHost(
     zoom: (steps) => tracker.zoom(steps),
     resetView: () => tracker.resetView(),
     setContinuous: (on) => send({ type: "continuous", on }),
+    setPaused: (on) => send({ type: "pause", on }),
     destroy: () => {
       send({ type: "dispose" });
       tracker.dispose();
       wrap.remove();
-      // Give the worker a moment to stop its loop, then make sure it is gone.
-      setTimeout(() => worker.terminate(), 100);
+      line.end();
     },
   };
 }
@@ -478,8 +641,14 @@ function mainThreadHost(
   writer?.write(latest);
 
   let continuous = opts.continuous ?? false;
+  let paused = false;
   let pendingData: DataCommand | null = null;
   let pendingFeed: FeedSpec | null = null;
+  let pendingPlan: PlanOverlay | null = null;
+  let pendingProfileBars: BarColumns | null = null;
+  let pendingMarks: ChartMark[] | null = null;
+  const pendingFlow: FlowData[] = [];
+  let tapeOn = false;
   let look: ChartLook = opts.look ?? {};
   let destroyed = false;
   let engineRef: ChartEngine | null = null;
@@ -521,12 +690,23 @@ function mainThreadHost(
       (r) => opts.onFeedReport?.(r),
       (st) => opts.onDrawings?.(st),
       { onHover: (t) => opts.onHover?.(t), onView: (l, r) => opts.onView?.(l, r) },
+      canvas,
+      (t) => opts.onTape?.(t),
     );
+    loop.tape(tapeOn);
     loop.setContinuous(continuous);
+    loop.setPaused(paused);
     if (linked !== null) loop.link(linked);
     const pv = pendingView as [number, number] | null;
     if (pv) loop.view(pv[0], pv[1]);
     for (const c of pendingDrawing.splice(0)) drawing(c);
+    if (pendingPlan) loop.plan(pendingPlan);
+    pendingPlan = null;
+    if (pendingProfileBars) loop.profileBars(pendingProfileBars);
+    pendingProfileBars = null;
+    for (const d of pendingFlow.splice(0)) loop.flow(d);
+    if (pendingMarks) loop.marks(pendingMarks);
+    pendingMarks = null;
     if (pendingFeed) loop.feed(pendingFeed);
     pendingFeed = null;
     return engine.info() as RendererInfo;
@@ -552,6 +732,31 @@ function mainThreadHost(
       }
     },
     updateLive: (update) => loop?.live(update),
+    describe: async (time, step = 0) => (engineRef ? describeBar(engineRef, time, step) : null),
+    ...questions(async (q) => {
+      await ready;
+      return loop!.ask(q);
+    }),
+    pushFlow: (d) => {
+      if (loop) loop.flow(d);
+      else pendingFlow.push(d);
+    },
+    setTape: (on) => {
+      tapeOn = on;
+      loop?.tape(on);
+    },
+    setPlan: (plan) => {
+      if (loop) loop.plan(plan);
+      else pendingPlan = plan;
+    },
+    setProfileBars: (bars) => {
+      if (loop) loop.profileBars(bars);
+      else pendingProfileBars = bars;
+    },
+    setMarks: (marks) => {
+      if (loop) loop.marks(marks);
+      else pendingMarks = marks;
+    },
     setLook: (l) => {
       look = { ...look, ...l };
       loop?.options(l);
@@ -580,6 +785,10 @@ function mainThreadHost(
     setContinuous: (on) => {
       continuous = on;
       loop?.setContinuous(on);
+    },
+    setPaused: (on) => {
+      paused = on;
+      loop?.setPaused(on);
     },
     destroy: () => {
       destroyed = true;

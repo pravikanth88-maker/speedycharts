@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SpeedyCharts comparison bench</title>
+    <style>
+      body { margin: 0; padding: 12px; font: 14px system-ui, sans-serif; background: #131722; color: #d5d9e2; }
+      #chart { position: relative; width: 1000px; height: 560px; }
+      table { border-collapse: collapse; margin-top: 12px; }
+      td, th { padding: 4px 10px; border: 1px solid #2b303b; text-align: right; }
+      td:first-child, th:first-child { text-align: left; }
+    </style>
+  </head>
+  <body>
+    <p id="status" role="status">Starting…</p>
+    <div id="chart"></div>
+    <table id="table"></table>
+    <pre id="json"></pre>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

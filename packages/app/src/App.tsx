@@ -11,19 +11,27 @@ import {
   type HostKind,
   type DrawingCatalog,
   type IndicatorDef,
+  type PlanOverlay,
   type RendererInfo,
   type ScaleName,
   type ThemeName,
   type VolumeMode,
 } from "@speedycharts/chart";
-import { ChartPanel, type PanelEvents, type ShownData } from "./ChartPanel";
+import { ChartPanel, drawKeyOf, REPLAY_EVENT, type PanelEvents, type ShownData } from "./ChartPanel";
 import { bridgePort, fmtBridgeTime, parseBridgeTime, rememberBridge, startBridge, type BridgeHandler, type BridgeStatus } from "./mcpBridge";
 import { DataSources, type OnImported } from "./DataSources";
-import { setLive, useLiveStatus } from "./live";
+import { liveKey, onFlowError, setLive, useLiveStatus } from "./live";
+import { OrderFlowMenu } from "./FlowPanel";
+import { flowOn, FLOW_OFF, parseFlow, type Recording } from "./orderflow";
+import { parseProfiles, PROFILES_OFF, ProfilesMenu, profilesOn } from "./Profiles";
+import { SettingsModal } from "./Settings";
+import { usePrefs } from "./prefs";
+import { AnalysesPanel, type AnalysisView } from "./Analyses";
 import { DebugOverlay } from "./DebugOverlay";
 import { OptionsModal } from "./OptionsModal";
 import { isTauri } from "@tauri-apps/api/core";
 import { docGet, exportBars, exportJson, listLocalData, nativeTimeframe, timeframeChoices, type DataEntry } from "./data";
+import { baseTimeframe, parseRenko, renkoTimeframe } from "./renko";
 import { normTf, TIMEFRAMES } from "./timeframe";
 import { DrawingProperties, DrawingToolbar, LayersPanel } from "./Drawings";
 import { IndicatorChips, IndicatorMenu, newIndicator, parseIndicators, type ActiveIndicator } from "./Indicators";
@@ -78,6 +86,10 @@ export function App() {
   // Debug: draw the last bar as forming, to see provisional indicator values without live data.
   const [forming, setForming] = useState(params.get("forming") === "1");
   const [dataHealth, setDataHealth] = useState(params.get("health") === "1");
+  const [profiles, setProfiles] = useState(PROFILES_OFF);
+  const [flow, setFlow] = useState(FLOW_OFF);
+  /** The chart with the order book and trades beside it. */
+  const [tapePanel, setTapePanel] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<IndicatorDef[]>([]);
   const [tools, setTools] = useState<DrawingCatalog | null>(null);
 
@@ -98,6 +110,17 @@ export function App() {
   const [watchOpen, setWatchOpen] = useState(params.get("watchlist") === "1");
   const [dataOpen, setDataOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [optionPlan, setOptionPlan] = useState<{ symbol: string; overlay: PlanOverlay } | null>(null);
+  const [analysesOpen, setAnalysesOpen] = useState(false);
+  const [analysisView, setView] = useState<AnalysisView | null>(null);
+  /** The chart the analysis is looked at on. */
+  const viewPanel = useRef<string | null>(null);
+  const setAnalysisView = useCallback((v: AnalysisView | null) => {
+    viewPanel.current = activeRef.current;
+    setView(v);
+  }, []);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const prefs = usePrefs();
   const desktop = isTauri();
   const live = useLiveStatus();
   const [palette, setPalette] = useState<{ kind: "symbol" | "command"; query: string } | null>(null);
@@ -113,8 +136,8 @@ export function App() {
 
   const active = panels.find((p) => p.id === activeId) ?? panels[0]!;
   const look: ChartLook = useMemo(
-    () => ({ style, scale, volume, theme, lastBarForming: forming, dataHealth }),
-    [style, scale, volume, theme, forming, dataHealth],
+    () => ({ style, scale, volume, theme, lastBarForming: forming, dataHealth, barColors: prefs.barColors, profiles, flow }),
+    [style, scale, volume, theme, forming, dataHealth, prefs.barColors, profiles, flow],
   );
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -144,6 +167,8 @@ export function App() {
     setVolume(w.look.volume);
     setTheme(w.look.theme);
     setDataHealth(w.look.dataHealth ?? false);
+    setProfiles(parseProfiles(w.look.profiles));
+    setFlow(parseFlow(w.look.flow));
   };
   useEffect(() => {
     if (urlDriven) return;
@@ -188,14 +213,26 @@ export function App() {
       ps.map((p) =>
         p.id === active.id || link.symbol
           ? // Keep the timeframe if the new symbol has it.
-            { ...p, symbol, timeframe: p.timeframe && timeframeChoices(entries, symbol).includes(p.timeframe) ? p.timeframe : "" }
+            { ...p, symbol, timeframe: p.timeframe && timeframeChoices(entries, symbol).includes(baseTimeframe(p.timeframe) || nativeTimeframe(entries, symbol) || "") ? p.timeframe : "" }
           : p,
       ),
     );
 
   /** The active chart (and, when linked, the others) shows `tf`; "" = as stored. */
   const setTimeframe = (tf: string) =>
-    setPanels((ps) => ps.map((p) => (p.id === active.id || link.interval ? { ...p, timeframe: tf } : p)));
+    setPanels((ps) => ps.map((p) => (p.id === active.id || (link.interval && !tf.includes(":")) ? { ...p, timeframe: tf } : p)));
+
+  const renko = parseRenko(active.timeframe);
+  /** Another base timeframe, keeping the bricks if the chart shows them. */
+  const setBase = (tf: string) => setTimeframe(renko ? renkoTimeframe({ ...renko, base: tf }) : tf);
+  const canRenko = !FEEDS[active.symbol] && !entries.find((e) => e.symbol === active.symbol)?.recording && timeframeChoices(entries, active.symbol).length > 0;
+  /** Renko bricks on the active chart (a set height, or null to choose one), or time bars. */
+  const setRenko = (on: { size: number | null } | null) => setTimeframe(on ? renkoTimeframe({ ...on, base: baseTimeframe(active.timeframe) }) : baseTimeframe(active.timeframe));
+  const chooseStyle = (v: string) => {
+    if (v === "renko") return setRenko({ size: null });
+    if (renko) setRenko(null);
+    setStyle(v as ChartStyle);
+  };
 
   const setIndicators = (items: ActiveIndicator[]) => updatePanel(active.id, { indicators: items });
 
@@ -223,6 +260,7 @@ export function App() {
       onMessage: (msg) => setMessages((m) => (m[id] === msg ? m : { ...m, [id]: msg })),
       onDrawings: (st) => setDrawStates((m) => ({ ...m, [id]: st })),
       onToggleDataHealth: () => setDataHealth((h) => !h),
+      onExitView: () => setAnalysisView(null),
       onHover: (t) => {
         if (!linkRef.current.crosshair) return;
         for (const [other, h] of handles.current) if (other !== id) h.setLinkedTime(t);
@@ -258,17 +296,46 @@ export function App() {
       active: Math.max(0, panels.findIndex((p) => p.id === activeId)),
       panels: panels.map((p) => ({ symbol: p.symbol, timeframe: p.timeframe, indicators: p.indicators })),
       link,
-      look: { style, scale, volume, theme, dataHealth },
+      look: { style, scale, volume, theme, dataHealth, profiles, flow },
     }),
-    [count, panels, activeId, link, style, scale, volume, theme, dataHealth],
+    [count, panels, activeId, link, style, scale, volume, theme, dataHealth, profiles, flow],
   );
   useAutoSave(restored && panels.every((p) => p.symbol) ? workspace : null);
 
+  // The side holds one panel at a time.
+  const toggleAnalyses = () => {
+    setWatchOpen(false);
+    if (analysesOpen) setAnalysisView(null);
+    setAnalysesOpen(!analysesOpen);
+  };
+  const toggleWatch = () => {
+    if (analysesOpen) toggleAnalyses();
+    setWatchOpen(!watchOpen);
+  };
+  /** Show an analysis's symbol, timeframe and dates on the active chart. */
+  const openAnalysis = (symbol: string, tf: string, range: [number, number] | null) => {
+    const id = active.id;
+    shown.current.set(id, null);
+    updatePanel(id, { symbol, timeframe: tf === nativeTimeframe(entries, symbol) || !timeframeChoices(entries, symbol).includes(baseTimeframe(tf)) ? "" : tf });
+    if (!range) return;
+    const end = Date.now() + 10_000;
+    const wait = () => {
+      if (shown.current.get(id)?.symbol === symbol) handles.current.get(id)?.setViewTimes(...range);
+      else if (Date.now() < end) setTimeout(wait, 100);
+    };
+    wait();
+  };
+
   const activeEntry = entries.find((e) => e.symbol === active.symbol);
+  useEffect(() => onFlowError(setNotice), []);
+  const activeFeed = FEEDS[active.symbol];
+  const activeLive = liveKey(activeEntry);
+  const recordable: { source: Recording["source"]; key: string } | null =
+    activeFeed?.spec.kind === "binance" ? { source: "binance", key: activeFeed.spec.symbol } : activeLive ? { source: "kite", key: activeLive } : null;
   const fail = (e: unknown) => setNotice(String(e instanceof Error ? e.message : e));
   const exports: ExportAction[] = [
     { label: "Bars as CSV", run: () => activeEntry && exportBars(activeEntry, "csv").catch(fail), disabled: !activeEntry },
-    { label: "Bars as Parquet", run: () => activeEntry && exportBars(activeEntry, "parquet").catch(fail), disabled: !activeEntry?.store },
+    { label: "Bars as Parquet", run: () => activeEntry && exportBars(activeEntry, "parquet").catch(fail), disabled: !activeEntry?.store || !!activeEntry.contracts },
     {
       label: "Drawings (JSON)",
       run: () => {
@@ -298,6 +365,7 @@ export function App() {
     const i = panels.findIndex((p) => p.id === active.id);
     setActiveId(panels[(i + step + panels.length) % panels.length]!.id);
   };
+  const toggleReplay = () => window.dispatchEvent(new CustomEvent(REPLAY_EVENT, { detail: active.id }));
   type Command = PaletteItem & { run: () => void };
   const commands: Command[] = [
     { id: "symbol", label: "Change symbol…", detail: "type on the chart", group: "Chart", run: () => setPalette({ kind: "symbol", query: "" }) },
@@ -309,9 +377,10 @@ export function App() {
       label: `Timeframe: ${TIMEFRAMES.find((t) => t.tf === tf)?.title ?? tf}`,
       group: "Timeframe",
       keywords: tf,
-      run: () => setTimeframe(tf === nativeTimeframe(entries, active.symbol) ? "" : tf),
+      run: () => setBase(tf === nativeTimeframe(entries, active.symbol) ? "" : tf),
     })),
-    { id: "watch", label: watchOpen ? "Hide watchlist" : "Show watchlist", detail: "Alt+W", group: "Chart", run: () => setWatchOpen((o) => !o) },
+    { id: "watch", label: watchOpen ? "Hide watchlist" : "Show watchlist", detail: "Alt+W", group: "Chart", run: () => toggleWatch() },
+    { id: "analyses", label: analysesOpen ? "Hide analyses" : "Analyses: save, look back, share", group: "Drawings", keywords: "template pattern target publish png", run: () => toggleAnalyses() },
     ...LAYOUTS.map((l) => ({
       id: `layout-${l.count}`,
       label: `Layout: ${l.count} chart${l.count > 1 ? "s" : ""}`,
@@ -334,10 +403,20 @@ export function App() {
         ["area", "Area"],
         ["baseline", "Baseline"],
       ] as Array<[ChartStyle, string]>
-    ).map(([v, n]) => ({ id: `style-${v}`, label: `Style: ${n}`, group: "Look", run: () => setStyle(v) })),
+    ).map(([v, n]) => ({ id: `style-${v}`, label: `Style: ${n}`, group: "Look", run: () => chooseStyle(v) })),
+    ...(canRenko ? [{ id: "style-renko", label: "Style: Renko", group: "Look", keywords: "bricks", run: () => chooseStyle("renko") }] : []),
     ...(["linear", "log", "percent"] as ScaleName[]).map((v) => ({ id: `scale-${v}`, label: `Scale: ${v}`, group: "Look", run: () => setScale(v) })),
     ...(["overlay", "pane", "hidden"] as VolumeMode[]).map((v) => ({ id: `volume-${v}`, label: `Volume: ${v === "pane" ? "own pane" : v}`, group: "Look", run: () => setVolume(v) })),
     { id: "health", label: dataHealth ? "Hide data health" : "Show data health (gaps, suspect bars)", group: "Look", run: () => setDataHealth((h) => !h) },
+    { id: "profile-visible", label: profiles.edge === "visible" ? "Hide visible-range volume profile" : "Volume profile of the visible range", group: "Look", keywords: "vrvp poc", run: () => setProfiles((p) => ({ ...p, edge: p.edge === "visible" ? "off" : "visible" })) },
+    { id: "profile-market", label: profiles.sessions === "market" ? "Hide Market Profile" : "Market Profile (TPO)", group: "Look", keywords: "tpo letters", run: () => setProfiles((p) => ({ ...p, sessions: p.sessions === "market" ? "off" : "market" })) },
+    { id: "flow-footprint", label: flow.footprint === "off" ? "Footprint chart" : "Hide footprint", group: "Look", keywords: "order flow bid ask cluster", run: () => setFlow((f) => ({ ...f, footprint: f.footprint === "off" ? "pair" : "off" })) },
+    { id: "flow-cvd", label: flow.cvd === "off" ? "Cumulative delta" : "Hide cumulative delta", group: "Look", keywords: "order flow cvd", run: () => setFlow((f) => ({ ...f, cvd: f.cvd === "off" ? "line" : "off" })) },
+    { id: "flow-panel", label: tapePanel ? "Hide order book and trades" : "Order book and trades", group: "Look", keywords: "dom ladder time and sales tape depth", run: () => setTapePanel((t) => (t ? null : active.id)) },
+    ...(flowOn(flow) ? [{ id: "flow-off", label: "Hide all order flow", group: "Look", run: () => setFlow(FLOW_OFF) }] : []),
+    ...(profilesOn(profiles) ? [{ id: "profile-off", label: "Hide all profiles", group: "Look", run: () => setProfiles((p) => ({ ...p, edge: "off" as const, sessions: "off" as const, naked: false, developing: false })) }] : []),
+    { id: "settings", label: "Settings…", group: "Look", run: () => setSettingsOpen(true) },
+    { id: "replay", label: "Bar replay: start or stop", detail: "Alt+R", group: "Chart", keywords: "playback history step", run: () => toggleReplay() },
     { id: "theme", label: `Theme: ${theme === "dark" ? "light" : "dark"}`, group: "Look", run: () => setTheme((t) => (t === "dark" ? "light" : "dark")) },
     ...catalog.map((d) => ({
       id: `ind-${d.id}`,
@@ -515,6 +594,9 @@ export function App() {
     } else if (e.altKey && !e.ctrlKey && e.key.toLowerCase() === "w") {
       e.preventDefault();
       setWatchOpen((o) => !o);
+    } else if (e.altKey && !e.ctrlKey && e.key.toLowerCase() === "r" && !e.shiftKey) {
+      e.preventDefault();
+      toggleReplay();
     } else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && !e.defaultPrevented && /^[a-z0-9]$/i.test(e.key)) {
       e.preventDefault();
       setPalette({ kind: "symbol", query: e.key });
@@ -531,7 +613,7 @@ export function App() {
   const message = messages[active.id] ?? null;
   const { info, error } = infos[active.id] ?? { info: null, error: null };
   const tfChoices = timeframeChoices(entries, active.symbol);
-  const currentTf = active.timeframe || nativeTimeframe(entries, active.symbol) || "";
+  const currentTf = baseTimeframe(active.timeframe) || nativeTimeframe(entries, active.symbol) || "";
   const layout = LAYOUTS.find((l) => l.count === count) ?? LAYOUTS[0]!;
 
   return (
@@ -553,7 +635,7 @@ export function App() {
                 className={currentTf === t.tf ? "on" : ""}
                 title={t.title}
                 aria-pressed={currentTf === t.tf}
-                onClick={() => setTimeframe(t.tf === nativeTimeframe(entries, active.symbol) ? "" : t.tf)}
+                onClick={() => setBase(t.tf === nativeTimeframe(entries, active.symbol) ? "" : t.tf)}
               >
                 {t.label}
               </button>
@@ -562,7 +644,7 @@ export function App() {
         )}
         <label>
           Style
-          <select value={style} onChange={(e) => setStyle(e.target.value as ChartStyle)}>
+          <select value={renko ? "renko" : style} onChange={(e) => chooseStyle(e.target.value)}>
             <option value="candles">Candles</option>
             <option value="hollow">Hollow candles</option>
             <option value="ohlc">OHLC bars</option>
@@ -570,8 +652,28 @@ export function App() {
             <option value="line">Line</option>
             <option value="area">Area</option>
             <option value="baseline">Baseline</option>
+            {(canRenko || renko) && <option value="renko">Renko</option>}
           </select>
         </label>
+        {renko && (
+          <label title="Height of a brick, in price">
+            Brick
+            <input
+              key={active.timeframe}
+              type="number"
+              min="0"
+              step="any"
+              placeholder="auto"
+              defaultValue={renko.size ?? ""}
+              style={{ width: "5em" }}
+              onBlur={(e) => {
+                const size = Number(e.target.value) > 0 ? Number(e.target.value) : null;
+                if (size !== renko.size) setRenko({ size });
+              }}
+              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+            />
+          </label>
+        )}
         <label>
           Scale
           <select value={scale} onChange={(e) => setScale(e.target.value as ScaleName)}>
@@ -589,6 +691,18 @@ export function App() {
           </select>
         </label>
         <IndicatorMenu catalog={catalog} items={active.indicators} onChange={setIndicators} />
+        <ProfilesMenu value={profiles} onChange={setProfiles} />
+        <OrderFlowMenu
+          value={flow}
+          onChange={setFlow}
+          panel={tapePanel === active.id}
+          onPanel={(on) => setTapePanel(on ? active.id : null)}
+          timeframe={activeFeed?.spec.kind === "binance" || activeEntry?.recording ? active.timeframe : null}
+          onTimeframe={setTimeframe}
+          record={recordable}
+          onRecorded={() => onImported()}
+          onMessage={setNotice}
+        />
         <LayoutPicker count={count} onChange={setCount} />
         {count > 1 && <LinkMenu link={link} onChange={setLink} />}
         <LayoutsMenu current={workspace} onLoad={applyWorkspace} onMessage={setNotice} />
@@ -601,7 +715,10 @@ export function App() {
             AI {mcpStatus === "connected" ? "linked" : "waiting"}
           </span>
         )}
-        <button className={watchOpen ? "on" : ""} title="Watchlist (Alt+W)" onClick={() => setWatchOpen((o) => !o)}>
+        <button className={analysesOpen ? "on" : ""} title="Save drawings as analyses, look back, follow targets, share" onClick={() => toggleAnalyses()}>
+          Analyses
+        </button>
+        <button className={watchOpen ? "on" : ""} title="Watchlist (Alt+W)" onClick={() => toggleWatch()}>
           Watchlist
         </button>
         {desktop && (
@@ -639,6 +756,9 @@ export function App() {
           </span>
         )}
         <span className="spacer" />
+        <button title="Settings" onClick={() => setSettingsOpen(true)}>
+          Settings
+        </button>
         <button onClick={() => setOptionsOpen(true)}>Options</button>
         <label>
           <input type="checkbox" checked={debug} onChange={(e) => setDebug(e.target.checked)} />
@@ -677,7 +797,7 @@ export function App() {
         )}
       </header>
       <IndicatorChips catalog={catalog} items={active.indicators} onChange={setIndicators} />
-      <main className={watchOpen ? "stage with-watchlist" : "stage"}>
+      <main className={watchOpen ? "stage with-watchlist" : analysesOpen ? "stage with-analyses" : "stage"}>
         <DrawingToolbar state={drawState} catalog={tools} send={sendDrawing} layersOpen={layersOpen} onLayers={() => setLayersOpen((o) => !o)} />
         <div className="grid" style={{ gridTemplateColumns: `repeat(${layout.cols}, 1fr)`, gridTemplateRows: `repeat(${layout.rows}, 1fr)` }}>
           {panels.map((p) => (
@@ -693,13 +813,55 @@ export function App() {
               continuous={continuous}
               indicators={p.indicators}
               active={count > 1 && p.id === active.id}
+              view={analysisView?.symbol === p.symbol && p.id === viewPanel.current ? analysisView : null}
+              plan={optionPlan?.symbol === p.symbol ? optionPlan.overlay : null}
+              tape={tapePanel === p.id}
+              onTape={() => setTapePanel(null)}
               onActivate={() => setActiveId(p.id)}
               events={eventsOf(p.id)}
             />
           ))}
         </div>
         {dataOpen && <DataSources onClose={() => setDataOpen(false)} onImported={onImported} />}
-        {optionsOpen && <OptionsModal onClose={() => setOptionsOpen(false)} symbol={active.symbol} price={stats?.last} />}
+        {settingsOpen && <SettingsModal theme={theme} onTheme={setTheme} onClose={() => setSettingsOpen(false)} />}
+        {optionsOpen && (
+          <OptionsModal
+            onClose={() => setOptionsOpen(false)}
+            symbol={active.symbol}
+            price={stats?.last}
+            entry={activeEntry}
+            shown={optionPlan?.symbol === active.symbol}
+            onShow={(overlay) => setOptionPlan(overlay && { symbol: active.symbol, overlay })}
+          />
+        )}
+        {analysesOpen && (
+          <AnalysesPanel
+            entries={entries}
+            symbol={active.symbol}
+            timeframe={active.timeframe}
+            drawKey={drawKeyOf(active.symbol, entries)}
+            selected={analysisView ? null : (drawState?.selected ?? null)}
+            chart={() => handles.current.get(active.id) ?? null}
+            visible={() => views.current.get(active.id) ?? null}
+            last={stats?.last}
+            view={analysisView}
+            onView={setAnalysisView}
+            onOpen={openAnalysis}
+            style={{ look: { style, scale, volume, theme }, indicators: active.indicators.map((i) => i.spec) }}
+            onStyle={(s) => {
+              if (s.look.style) setStyle(s.look.style);
+              if (s.look.scale) setScale(s.look.scale);
+              if (s.look.volume) setVolume(s.look.volume);
+              if (s.look.theme) setTheme(s.look.theme);
+              setIndicators(s.indicators.map((spec, i) => ({ id: i + 1, spec })));
+            }}
+            onMessage={setNotice}
+            onClose={() => {
+              setAnalysisView(null);
+              setAnalysesOpen(false);
+            }}
+          />
+        )}
         {watchOpen && <WatchlistPanel entries={entries} current={active.symbol} onPick={setSymbol} onClose={() => setWatchOpen(false)} />}
         {palette?.kind === "symbol" && (
           <Palette

@@ -212,7 +212,9 @@ impl Engine {
         let x_scale = 2.0 * self.time.spacing / pw;
         let x_offset = 1.0 - 2.0 * self.time.right * self.time.spacing / pw;
         let snap = |css: f64| ((css * dpr).round() / dpr).max(1.0 / dpr);
-        let body_css = snap(self.time.spacing * k as f64 * 0.72);
+        // Footprints stand to the right of a narrow candle.
+        let beside = self.flow.candle(self.time.spacing).filter(|_| k == 1);
+        let body_css = snap(beside.map_or(self.time.spacing * k as f64 * 0.72, |b| b.0));
         let line_css = snap(body_css * 0.14);
         let base_view = ViewUniform {
             xform: [0.0; 4],
@@ -364,6 +366,10 @@ impl Engine {
                             }
                         }
                     } else {
+                        let cam = Camera {
+                            xo: cam.xo + beside.map_or(0.0, |b| 2.0 * b.1 / pw),
+                            ..cam
+                        };
                         for (c, s0, s1) in visible_chunks(&self.bar_chunks[level], gf, gt) {
                             self.draws.push(Draw {
                                 kind: DrawKind::Bars,
@@ -480,10 +486,15 @@ impl Engine {
                         scales.push(None);
                         continue;
                     };
-                    let (lo, hi, pad) = match s.def.range {
+                    let guests = || self.studies.iter().filter(|g| g.host == Some(id));
+                    let (lo, hi, pad) = match s.scale_def().range {
                         Some((lo, hi)) => (lo, hi, 0.04),
                         None => {
-                            let (lo, hi) = s.full_range(k, gf, gt).unwrap_or((0.0, 1.0));
+                            let (lo, hi) = std::iter::once(s)
+                                .chain(guests())
+                                .filter_map(|s| s.full_range(k, gf, gt))
+                                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+                                .unwrap_or((0.0, 1.0));
                             (lo, hi, 0.08)
                         }
                     };
@@ -498,13 +509,48 @@ impl Engine {
                     );
                     ps.stretch(pane.zoom);
                     let cam = camera_for(&ps);
-                    for &lv in s.def.levels {
+                    for &lv in s.scale_def().levels {
                         let y = ps.y_of(lv);
                         if (top..top + height).contains(&y) {
                             self.back.push(hline(y, 0.0, pw, t.border));
                         }
                     }
-                    study_draws(&mut self.draws, s, &study_frame, &cam, &study_view);
+                    for s in std::iter::once(s).chain(guests()) {
+                        study_draws(&mut self.draws, s, &study_frame, &cam, &study_view);
+                    }
+                    if s.def.id == crate::flow::CVD_CANDLES.id {
+                        // Candles of the running delta.
+                        let cols = s.columns();
+                        let w = (self.time.spacing * k as f64 * 0.7).max(1.0);
+                        for g in gf..gt.min(n.div_ceil(k)) {
+                            let (a, b) = (g * k, ((g + 1) * k).min(n) - 1);
+                            let fold = |c: usize, f: fn(f64, f64) -> f64| {
+                                cols[c][a..=b].iter().copied().fold(f64::NAN, f)
+                            };
+                            let (o, c) = (cols[0][a], cols[3][b]);
+                            if !o.is_finite() || !c.is_finite() {
+                                continue;
+                            }
+                            let x = self.time.x_of((a + b) as f64 * 0.5);
+                            let color = if c >= o { t.up } else { t.down };
+                            let mut bar = |x0: f64, x1: f64, v0: f64, v1: f64| {
+                                let (y0, y1) = (ps.y_of(v0.max(v1)), ps.y_of(v0.min(v1)));
+                                let (y0, y1) = (y0.max(top), y1.min(top + height));
+                                let (x0, x1) = (x0.max(0.0), x1.min(pw));
+                                if y1 >= y0 && x1 > x0 {
+                                    self.front.push(Rect {
+                                        x: px(x0),
+                                        y: px(y0),
+                                        w: (px(x1) - px(x0)).max(1.0),
+                                        h: (px(y1) - px(y0)).max(1.0),
+                                        color,
+                                    });
+                                }
+                            };
+                            bar(x - 0.5, x + 0.5, fold(2, f64::min), fold(1, f64::max));
+                            bar(x - w * 0.5, x + w * 0.5, o, c);
+                        }
+                    }
                     let grid = ps.grid(36.0, |p, step| {
                         if step >= 1e4 {
                             format::volume(p)
@@ -524,6 +570,56 @@ impl Engine {
                     scales.push(Some(PaneScale::Study(ps)));
                 }
             }
+        }
+
+        if let (Some(mp), Some(ps)) = (
+            self.panes.iter().position(|p| p.kind == PaneKind::Price),
+            self.drawings.scale,
+        ) && n > 0
+        {
+            if let Some(plan) = &self.plan {
+                crate::plan::draw(
+                    plan,
+                    &crate::plan::PlanFrame {
+                        bars: &self.source.bars.time,
+                        axis: &self.drawings.axis,
+                        time: self.time,
+                        price: ps,
+                        top: rects[mp].0,
+                        height: rects[mp].1,
+                        width: pw,
+                        dpr,
+                        decimals: price_decimals,
+                        up: t.up,
+                        down: t.down,
+                        text: t.text,
+                    },
+                    &mut self.back,
+                    &mut self.labels,
+                );
+            }
+            let frame = crate::profiles::ProfileFrame {
+                source: &self.source.bars,
+                time: self.time,
+                from,
+                to,
+                price: ps,
+                top: rects[mp].0,
+                height: rects[mp].1,
+                width: pw,
+                dpr,
+                offset: self.info.utc_offset_secs,
+                decimals: price_decimals,
+                text: t.text,
+            };
+            self.profiles.draw(&frame, &mut self.back, &mut self.labels);
+            self.flow.draw(
+                &frame,
+                self.now_ms,
+                &mut self.back,
+                &mut self.front,
+                &mut self.labels,
+            );
         }
 
         // Separators between visible panes.
@@ -708,6 +804,56 @@ impl Engine {
             }
         }
 
+        // Events: a faint line through the price pane and a flag at its foot.
+        if !self.marks.is_empty()
+            && let Some(mp) = self.panes.iter().position(|p| p.kind == PaneKind::Price)
+            && rects[mp].1 > 0.0
+        {
+            let (top, h) = rects[mp];
+            let times = &self.source.bars.time;
+            let (from, to) = self.time.visible(n);
+            let end = times.get(to).copied().unwrap_or(i64::MAX);
+            let a = self
+                .marks
+                .partition_point(|m| m.time < times[from.min(n - 1)]);
+            let shown: Vec<(f64, &crate::Mark)> = self.marks[a..]
+                .iter()
+                .take_while(|m| m.time < end)
+                .filter_map(|m| {
+                    let i = times.partition_point(|&t| t <= m.time).checked_sub(1)?;
+                    Some((self.time.x_of(i as f64), m))
+                })
+                .filter(|(x, _)| *x >= 0.0 && *x <= pw)
+                .collect();
+            // Text where it has room; always for the bar under the crosshair.
+            let mut free = f64::NEG_INFINITY;
+            for (x, m) in shown {
+                let c = crate::theme::rgb(&m.color).unwrap_or(t.crosshair);
+                self.back.push(vline(x, top, h, [c[0], c[1], c[2], 0.35]));
+                self.front.push(Rect {
+                    x: px(x - 3.0),
+                    y: px(top + h - 9.0),
+                    w: px(6.0),
+                    h: px(6.0),
+                    color: c,
+                });
+                let hovered = hover.is_some_and(|i| (self.time.x_of(i as f64) - x).abs() < 0.5);
+                if hovered || x > free {
+                    self.labels.push(Label {
+                        background: hovered.then(|| t.tag_bg.into()),
+                        ..label(
+                            x + 6.0,
+                            top + h - 16.0,
+                            m.text.clone(),
+                            Align::Left,
+                            t.text_strong,
+                        )
+                    });
+                    free = x + 14.0 + m.text.chars().count() as f64 * 7.0;
+                }
+            }
+        }
+
         // Legend.
         let i = hover.or(linked).unwrap_or(n - 1);
         let b = &drawn.bars;
@@ -837,8 +983,11 @@ impl Engine {
                     t.text,
                 )),
                 PaneKind::Study(id) => {
-                    if let Some(s) = self.studies.iter().find(|s| s.id == id) {
-                        study_legend(&mut self.labels, s, top + 12.0, 2);
+                    let own = self.studies.iter().filter(|s| s.id == id);
+                    let guests = self.studies.iter().filter(|s| s.host == Some(id));
+                    for (row, s) in own.chain(guests).enumerate() {
+                        let y = top + 12.0 + LEGEND_ROW * row as f64;
+                        study_legend(&mut self.labels, s, y, 2);
                     }
                 }
                 PaneKind::Price => {}

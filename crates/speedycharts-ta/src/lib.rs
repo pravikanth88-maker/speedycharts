@@ -385,6 +385,42 @@ static CATALOG: &[Def] = &[
         range: None,
     },
     Def {
+        id: "regime",
+        name: "Regime",
+        overlay: false,
+        params: &[
+            period("Fast EMA", 20.0),
+            period("Slow EMA", 50.0),
+            period("ADX period", 14.0),
+            ParamDef {
+                name: "Trend from ADX",
+                default: 20.0,
+                min: 0.0,
+                max: 100.0,
+                integer: false,
+            },
+        ],
+        outputs: &[
+            OutputDef {
+                name: "Bullish",
+                plot: Plot::Histogram,
+                color: TEAL,
+            },
+            OutputDef {
+                name: "Bearish",
+                plot: Plot::Histogram,
+                color: RED,
+            },
+            OutputDef {
+                name: "Sideways",
+                plot: Plot::Histogram,
+                color: GREY,
+            },
+        ],
+        levels: &[],
+        range: Some((0.0, 1.0)),
+    },
+    Def {
         id: "obv",
         name: "On-Balance Volume",
         overlay: false,
@@ -446,6 +482,7 @@ pub fn create(id: &str, params: &[f64]) -> Result<Box<dyn Indicator>, String> {
         "stochastic" => Box::new(Stochastic::new(p[0], p[1], p[2])),
         "atr" => Box::new(AtrInd::new(p[0])),
         "adx" => Box::new(Adx::new(p[0])),
+        "regime" => Box::new(Regime::new(p[0], p[1], p[2], p[3])),
         "obv" => Box::new(Obv::default()),
         _ => unreachable!("catalog and create disagree on '{id}'"),
     })

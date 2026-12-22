@@ -32,7 +32,7 @@ function GridIcon({ cols, rows }: { cols: number; rows: number }) {
   );
 }
 
-function usePopover() {
+export function usePopover() {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {

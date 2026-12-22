@@ -3,13 +3,28 @@
   "version": "0.0.1",
   "description": "React wrapper for SpeedyCharts GPU financial charts",
   "license": "MIT OR Apache-2.0",
+  "repository": "github:pravikanth88-maker/speedycharts",
   "type": "module",
-  "private": true,
   "main": "src/index.tsx",
   "types": "src/index.tsx",
   "exports": {
     ".": "./src/index.tsx"
   },
+  "publishConfig": {
+    "access": "public",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
   "scripts": {
     "typecheck": "tsc --noEmit -p ."
   },

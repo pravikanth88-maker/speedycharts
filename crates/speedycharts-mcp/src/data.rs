@@ -81,25 +81,40 @@ pub fn parse_time(s: &str, utc_offset: i64, end_of_day: bool) -> Result<i64, Str
 }
 
 pub struct Store {
-    inner: ParquetBarStore,
+    inner: Box<dyn BarStore + Send + Sync>,
+    /// Where it is, for messages.
+    place: String,
 }
 
 impl Store {
+    /// The Parquet files in a folder.
     pub fn new(root: std::path::PathBuf) -> Self {
         Self {
-            inner: ParquetBarStore::new(root),
+            place: root.display().to_string(),
+            inner: Box::new(ParquetBarStore::new(root)),
         }
     }
 
-    pub fn root(&self) -> &std::path::Path {
-        self.inner.root()
+    /// Wherever this computer keeps its bars.
+    pub fn open() -> Result<Self, String> {
+        if !speedycharts_store_clickhouse::configured() {
+            return Ok(Self::new(speedycharts_store::default_root()));
+        }
+        Ok(Self {
+            place: "the ClickHouse server".into(),
+            inner: speedycharts_store_clickhouse::open().map_err(|e| e.to_string())?,
+        })
+    }
+
+    pub fn place(&self) -> &str {
+        &self.place
     }
 
     pub fn list(&self) -> Result<Vec<SeriesSummary>, String> {
         let mut l = self
             .inner
             .list()
-            .map_err(|e| format!("could not list the store at {}: {e}", self.root().display()))?;
+            .map_err(|e| format!("could not list the store at {}: {e}", self.place))?;
         l.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(l)
     }

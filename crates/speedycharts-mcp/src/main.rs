@@ -52,21 +52,24 @@ fn main() {
             }
         }
     }
-    let root = store.unwrap_or_else(speedycharts_store::default_root);
+    let store = match store.map_or_else(data::Store::open, |dir| Ok(data::Store::new(dir))) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("speedycharts-mcp: {e}");
+            std::process::exit(1);
+        }
+    };
     eprintln!(
         "speedycharts-mcp {}: store {}",
         env!("CARGO_PKG_VERSION"),
-        root.display()
+        store.place()
     );
     let bridge = match port {
         Some(p) => bridge::Bridge::start(p),
         None => bridge::Bridge::default(),
     };
     let server = Server {
-        tools: tools::Tools {
-            store: data::Store::new(root),
-            bridge,
-        },
+        tools: tools::Tools { store, bridge },
     };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();

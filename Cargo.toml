@@ -18,6 +18,7 @@ speedycharts-engine = { path = "crates/speedycharts-engine" }
 speedycharts-feed = { path = "crates/speedycharts-feed" }
 speedycharts-draw = { path = "crates/speedycharts-draw" }
 speedycharts-store = { path = "crates/speedycharts-store" }
+speedycharts-store-clickhouse = { path = "crates/speedycharts-store-clickhouse" }
 speedycharts-adapters = { path = "crates/speedycharts-adapters" }
 speedycharts-options = { path = "crates/speedycharts-options" }
 wgpu = { version = "31", features = ["webgl"] }
@@ -34,6 +35,23 @@ console_log = "1"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# Light optimisation for the number crunching, so the long soak test stays quick. Debug
+# assertions and overflow checks stay on.
+[profile.dev.package.speedycharts-model]
+opt-level = 1
+
+[profile.dev.package.speedycharts-ta]
+opt-level = 1
+
+[profile.dev.package.speedycharts-feed]
+opt-level = 1
+
+[profile.dev.package.speedycharts-render]
+opt-level = 1
+
+[profile.dev.package.speedycharts-engine]
+opt-level = 1
 
 # Small, fast WASM builds.
 [profile.release-wasm]

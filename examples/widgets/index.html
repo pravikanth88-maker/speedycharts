@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SpeedyCharts widgets</title>
+    <link rel="stylesheet" href="/page.css" />
+    <script type="module" src="/dist/widgets.js"></script>
+  </head>
+  <body>
+    <fc-ticker-tape data-src="/api" symbols="DEMO:ALPHA,DEMO:BRAVO,DEMO:CHARLIE,DEMO:DELTA,DEMO:ECHO,DEMO:FOXTROT,BINANCE:BTCUSDT,BINANCE:ETHUSDT">Prices load here.</fc-ticker-tape>
+    <main>
+      <h1>SpeedyCharts widgets</h1>
+      <p>Twenty widgets on one page. DEMO symbols have made-up prices; the others are live from Binance.</p>
+      <fc-ticker symbols="BINANCE:BTCUSDT,BINANCE:ETHUSDT"></fc-ticker>
+      <h2>Charts</h2>
+      <fc-chart data-src="/api" symbol="DEMO:ALPHA" interval="1h" indicators="ema:20,rsi:14">Hourly chart of ALPHA.</fc-chart>
+      <h2>Small charts</h2>
+      <div class="cards">
+        <fc-mini-chart data-src="/api" symbol="DEMO:BRAVO" range="1D"></fc-mini-chart>
+        <fc-mini-chart data-src="/api" symbol="DEMO:CHARLIE" range="1W"></fc-mini-chart>
+        <fc-mini-chart data-src="/api" symbol="DEMO:DELTA" range="1M"></fc-mini-chart>
+        <fc-mini-chart data-src="/api" symbol="DEMO:ECHO" range="3M"></fc-mini-chart>
+        <fc-mini-chart data-src="/api" symbol="DEMO:FOXTROT" range="1Y"></fc-mini-chart>
+        <fc-mini-chart symbol="BINANCE:BTCUSDT" range="1M"></fc-mini-chart>
+      </div>
+      <h2>Overviews</h2>
+      <div class="cards">
+        <fc-overview data-src="/api" symbol="DEMO:GOLF" range="1Y"></fc-overview>
+        <fc-overview data-src="/api" symbol="DEMO:HOTEL" range="1Y"></fc-overview>
+        <fc-overview symbol="BINANCE:ETHUSDT" range="1Y"></fc-overview>
+      </div>
+      <h2>Boards</h2>
+      <fc-heatmap data-src="/api" symbols="DEMO:ALPHA,DEMO:BRAVO,DEMO:CHARLIE,DEMO:DELTA,DEMO:ECHO,DEMO:FOXTROT,DEMO:GOLF,DEMO:HOTEL,DEMO:INDIA,DEMO:JULIET,DEMO:KILO,DEMO:LIMA"></fc-heatmap>
+      <fc-market-table data-src="/api" symbols="DEMO:ALPHA,DEMO:BRAVO,DEMO:CHARLIE,DEMO:DELTA,DEMO:ECHO,DEMO:FOXTROT"></fc-market-table>
+      <h2>More charts</h2>
+      <div class="cards">
+        <fc-chart symbol="BINANCE:BTCUSDT" interval="1m"></fc-chart>
+        <fc-chart data-src="/api" symbol="DEMO:BRAVO" interval="1d" chart-style="area"></fc-chart>
+        <fc-chart data-src="/api" symbol="DEMO:CHARLIE" interval="1d" chart-style="heikin-ashi" theme="dark"></fc-chart>
+        <fc-chart data-src="/api" symbol="DEMO:DELTA" interval="1w" chart-style="line"></fc-chart>
+        <fc-chart data-src="/api" symbol="DEMO:ECHO" interval="4h" analysis="/sample.fcanalysis"></fc-chart>
+        <fc-chart data-src="/api" symbol="DEMO:NOBODY" interval="1d"></fc-chart>
+      </div>
+    </main>
+  </body>
+</html>
