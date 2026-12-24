@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 // WorkerHost: the engine and its frame loop live here, away from the page's main thread.
 import { ControlBlockReader, type InputSnapshot } from "./control-block";
-import { applyIndicator, describeBar, catalogOf, runLoop, toolCatalogOf, type InputSource, type LoopHandle } from "./loop";
+import { applyIndicator, applySymbol, describeBar, catalogOf, runLoop, toolCatalogOf, type InputSource, type LoopHandle } from "./loop";
 import type {
   ChartLook,
   DataCommand,
@@ -55,6 +55,7 @@ function serve(port: Port) {
   const pendingDrawing: DrawingCommand[] = [];
   let tapeOn = false;
   let pendingFlow: FlowData[] = [];
+  const pendingSymbols: Array<[string, BarColumns, boolean]> = [];
   let pendingLink: number | null = null;
   let pendingView: [number, number] | null = null;
 
@@ -120,6 +121,7 @@ function serve(port: Port) {
           for (const d of pendingFlow.splice(0)) loop.flow(d);
           if (pendingMarks) loop.marks(pendingMarks);
           pendingMarks = null;
+          for (const [name, bars, tail] of pendingSymbols.splice(0)) applySymbol(engine, name, bars, tail);
           for (const [id, spec] of indicators) indicator(id, spec);
           for (const c of pendingDrawing.splice(0)) drawing(c);
           post({ type: "ready", info: engine.info() as RendererInfo, catalog: catalogOf(engine), tools: toolCatalogOf(engine) });
@@ -193,6 +195,10 @@ function serve(port: Port) {
         if (msg.spec) indicators.set(msg.id, msg.spec);
         else indicators.delete(msg.id);
         indicator(msg.id, msg.spec);
+        break;
+      case "symbol":
+        if (engineRef) applySymbol(engineRef, msg.name, msg.bars, msg.tail);
+        else pendingSymbols.push([msg.name, msg.bars, msg.tail]);
         break;
       case "drawing":
         if (loop) drawing(msg.command);

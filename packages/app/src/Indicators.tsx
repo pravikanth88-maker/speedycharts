@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { IndicatorDef, IndicatorSpec } from "@speedycharts/chart";
+import { checkFormula } from "./formulas";
+import { Palette } from "./Palette";
 import { replaceIndicator, type ActiveIndicator, type FullSpec } from "./indicatorLinks";
 
 export type { ActiveIndicator, FullSpec } from "./indicatorLinks";
@@ -37,8 +39,43 @@ export function parseIndicators(text: string | null, catalog: IndicatorDef[]): A
   return out;
 }
 
-function title(catalog: IndicatorDef[], spec: Pick<IndicatorSpec, "kind" | "params" | "on">): string {
-  const own = [catalog.find((d) => d.id === spec.kind)?.name ?? spec.kind, ...(spec.params ?? [])].join(" ");
+/** A formula (`ema(9) - ema(21)`), or another symbol to compare with, as an indicator. */
+export function newFormula(text: string, info: { names: string[]; onPrice: boolean }, existing: ActiveIndicator[], scale?: "compare" | "own"): ActiveIndicator {
+  const used = new Set(existing.flatMap((a) => a.spec.colors));
+  const free = [...PALETTE.filter((c) => !used.has(c)), ...PALETTE];
+  return {
+    id: existing.reduce((m, a) => Math.max(m, a.id), 0) + 1,
+    spec: {
+      kind: "formula",
+      formula: text,
+      params: [],
+      colors: info.names.map((_, i) => free[i % free.length]!),
+      overlay: scale ? true : info.onPrice,
+      ...(scale ? { scale } : {}),
+    },
+  };
+}
+
+/** What an indicator is: from the catalogue, or made from its formula. */
+function defOf(catalog: IndicatorDef[], spec: IndicatorSpec): IndicatorDef | null {
+  if (!spec.formula) return catalog.find((d) => d.id === spec.kind) ?? null;
+  const known = checkFormula(spec.formula);
+  const names = known && "names" in known ? known.names : [];
+  return {
+    id: "formula",
+    name: spec.formula.replace(/^"([^"]*)"$/, "$1"),
+    group: "Formulas",
+    levels: [],
+    range: null,
+    formula: spec.formula,
+    overlay: spec.overlay ?? false,
+    params: [],
+    outputs: (spec.colors ?? []).map((color, i) => ({ name: names[i]?.replace(/"/g, "") ?? `Line ${i + 1}`, plot: "line" as const, color })),
+  };
+}
+
+function title(catalog: IndicatorDef[], spec: Pick<IndicatorSpec, "kind" | "params" | "on" | "formula">): string {
+  const own = [defOf(catalog, spec)?.name ?? spec.kind, ...(spec.params ?? [])].join(" ");
   if (!spec.on) return own;
   const outputs = catalog.find((d) => d.id === spec.on!.kind)?.outputs ?? [];
   return `${own} of ${title(catalog, { kind: spec.on.kind, params: spec.on.params })}${outputs.length > 1 ? ` ${outputs[spec.on.output ?? 0]?.name ?? ""}` : ""}`;
@@ -50,51 +87,33 @@ interface Props {
   onChange: (items: ActiveIndicator[]) => void;
 }
 
-/** "Indicators" toolbar button with its add menu. */
+/** "Indicators" toolbar button: a searchable list, by group. */
 export function IndicatorMenu({ catalog, items, onChange }: Props) {
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    window.addEventListener("pointerdown", close);
-    return () => window.removeEventListener("pointerdown", close);
-  }, [open]);
-  const group = (overlay: boolean) => catalog.filter((d) => d.overlay === overlay);
+  const rows = useMemo(() => {
+    const groups = [...new Set(catalog.map((d) => d.group))];
+    return groups.flatMap((g) =>
+      catalog
+        .filter((d) => d.group === g)
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((d) => ({ id: d.id, label: d.name, detail: d.overlay ? "over the price" : "own pane", group: g, keywords: `${d.id} ${g}` })),
+    );
+  }, [catalog]);
   return (
-    <div className="menu-anchor" ref={ref}>
-      <button type="button" onClick={() => setOpen(!open)} disabled={catalog.length === 0}>
-        Indicators ▾
+    <>
+      <button type="button" onClick={() => setOpen(true)} disabled={catalog.length === 0} title={`${catalog.length} indicators`}>
+        Indicators
       </button>
       {open && (
-        <div className="menu" role="menu">
-          {[
-            ["Over the price", group(true)],
-            ["In their own pane", group(false)],
-          ].map(([heading, defs]) => (
-            <div key={heading as string}>
-              <div className="menu-heading">{heading as string}</div>
-              {(defs as IndicatorDef[]).map((d) => (
-                <button
-                  type="button"
-                  role="menuitem"
-                  key={d.id}
-                  className="menu-item"
-                  onClick={() => {
-                    onChange([...items, newIndicator(d, items)]);
-                    setOpen(false);
-                  }}
-                >
-                  {d.name}
-                </button>
-              ))}
-            </div>
-          ))}
-        </div>
+        <Palette
+          title="Indicators"
+          placeholder={`Search ${catalog.length} indicators`}
+          items={rows}
+          onPick={(id) => onChange([...items, newIndicator(catalog.find((d) => d.id === id)!, items)])}
+          onClose={() => setOpen(false)}
+        />
       )}
-    </div>
+    </>
   );
 }
 
@@ -103,6 +122,7 @@ export function IndicatorChips({ catalog, items, onChange }: Props) {
   const [editing, setEditing] = useState<number | null>(null);
   if (items.length === 0) return null;
   const edited = items.find((a) => a.id === editing);
+  const editedDef = edited && defOf(catalog, edited.spec);
   return (
     <div className="chips">
       {items.map((a) => {
@@ -131,12 +151,12 @@ export function IndicatorChips({ catalog, items, onChange }: Props) {
           </span>
         );
       })}
-      {edited && (
+      {edited && editedDef && (
         <IndicatorDialog
-          def={catalog.find((d) => d.id === edited.spec.kind)!}
+          def={editedDef}
           item={edited}
           catalog={catalog}
-          others={items.filter((a) => a.id !== edited.id && !a.spec.on)}
+          others={edited.spec.formula ? [] : items.filter((a) => a.id !== edited.id && !a.spec.on && !a.spec.formula)}
           onChange={(next) => onChange(replaceIndicator(items, next))}
           onRemove={() => {
             onChange(items.filter((a) => a.id !== edited.id));
@@ -190,6 +210,7 @@ function IndicatorDialog({
     <div className="dialog-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog" role="dialog" aria-label={`${def.name} settings`}>
         <h2>{def.name}</h2>
+        {item.spec.formula && <FormulaField item={item} onChange={onChange} />}
         {def.params.map((p, i) => (
           <label key={p.name} className="field">
             <span>{p.name}</span>
@@ -234,7 +255,7 @@ function IndicatorDialog({
           </label>
         )}
         {def.outputs.map((o, i) => (
-          <label key={o.name} className="field">
+          <label key={i} className="field">
             <span>{o.name} colour</span>
             <input
               type="color"
@@ -254,6 +275,16 @@ function IndicatorDialog({
             <option value="pane">In its own pane</option>
           </select>
         </label>
+        {item.spec.formula && item.spec.overlay && (
+          <label className="field">
+            <span>Scale</span>
+            <select value={item.spec.scale ?? "price"} onChange={(e) => set({ scale: e.target.value as "price" | "compare" | "own" })}>
+              <option value="price">The chart's prices</option>
+              <option value="compare">The chart's; percent from its own start</option>
+              <option value="own">Its own</option>
+            </select>
+          </label>
+        )}
         <div className="dialog-actions">
           <button type="button" onClick={onRemove}>
             Remove
@@ -265,5 +296,24 @@ function IndicatorDialog({
         </div>
       </div>
     </div>
+  );
+}
+
+/** The text of a formula; it applies when it is right and done. */
+function FormulaField({ item, onChange }: { item: ActiveIndicator; onChange: (a: ActiveIndicator) => void }) {
+  const [text, setText] = useState(item.spec.formula ?? "");
+  const r = checkFormula(text.trim());
+  const wrong = r && "error" in r ? r.error : null;
+  const apply = () => {
+    if (!r || "error" in r || text.trim() === item.spec.formula) return;
+    const colors = r.names.map((_, i) => item.spec.colors[i] ?? PALETTE[i % PALETTE.length]!);
+    onChange({ ...item, spec: { ...item.spec, formula: text.trim(), colors } });
+  };
+  return (
+    <label className="field formula-field">
+      <span>Formula</span>
+      <input value={text} spellCheck={false} aria-invalid={wrong !== null} onChange={(e) => setText(e.target.value)} onBlur={apply} onKeyDown={(e) => e.key === "Enter" && apply()} />
+      {wrong && <small className="error-text">{wrong}</small>}
+    </label>
   );
 }

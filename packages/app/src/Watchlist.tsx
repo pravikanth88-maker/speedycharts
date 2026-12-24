@@ -32,7 +32,7 @@ function quoteOf(entry: DataEntry | undefined): Promise<Quote | null> {
 }
 
 export function labelOf(symbol: string): string {
-  return FEEDS[symbol]?.label ?? DEMOS[symbol] ?? symbol;
+  return FEEDS[symbol]?.label ?? DEMOS[symbol] ?? (symbol.startsWith("=") ? symbol.slice(1).replace(/"/g, "") : symbol);
 }
 
 const fmt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: v < 10 ? 4 : 2, minimumFractionDigits: 2 });

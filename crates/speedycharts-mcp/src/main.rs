@@ -27,7 +27,7 @@ use std::io::{BufRead, Write};
 /// Protocol versions this server speaks, newest first.
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "SpeedyCharts is a local charting app. Use list_series to see the stored symbols, get_bars and indicator for numbers, and snapshot to look at a price chart (it returns a PNG and needs no app). chart draws over a hundred other types (bar, pie, treemap, sankey, box, heatmap, 3D surface, renko, drawdown, efficient frontier and more) from data you give or from stored symbols; list_chart_types says what each needs. The live tools (open_chart, add_indicator, draw_level, draw_trendline, draw, list_drawings, clear_drawings, set_visible_range, show_chart) act on the user's open SpeedyCharts window; call app_status first to see whether one is connected. Everything is view-only: there is no trading.";
+const INSTRUCTIONS: &str = "SpeedyCharts is a local charting app. Use list_series to see the stored symbols, get_bars, indicator and formula for numbers, find_patterns for candlestick patterns, and snapshot to look at a price chart (it returns a PNG and needs no app). chart draws over a hundred other types (bar, pie, treemap, sankey, box, heatmap, 3D surface, renko, drawdown, efficient frontier and more) from data you give or from stored symbols; list_chart_types says what each needs. The live tools (open_chart, add_indicator, add_formula, show_patterns, draw_level, draw_trendline, draw, list_drawings, clear_drawings, set_visible_range, show_chart) act on the user's open SpeedyCharts window; call app_status first to see whether one is connected. Everything is view-only: there is no trading.";
 
 fn main() {
     let mut store = None;

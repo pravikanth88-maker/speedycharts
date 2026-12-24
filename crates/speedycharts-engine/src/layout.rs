@@ -3,7 +3,7 @@
 
 use crate::data::{Chunk, Series};
 use crate::health;
-use crate::studies::{Study, split_forming, value_text};
+use crate::studies::{Study, StudyScale, split_forming, value_text};
 use crate::{AXIS_H, AXIS_W, Align, ChartType, Engine, LOD_MIN_PX, Label, PaneKind, VolumeMode};
 use speedycharts_model::{PriceScale, ScaleMode, format, scale, time::Date};
 use speedycharts_render::{Draw, DrawKind, Rect, ViewUniform};
@@ -47,12 +47,16 @@ fn label(x: f64, y: f64, text: String, align: Align, color: impl Into<Cow<'stati
 
 /// Text for a price on a pane's axis: % change in percent mode, the price otherwise.
 fn axis_text(ps: &PriceScale, price: f64, decimals: usize) -> String {
-    if ps.mode == ScaleMode::Percent {
-        let q = (price / ps.reference - 1.0) * 100.0;
-        format!("{}{:.2}%", if q >= 0.0 { "+" } else { "" }, q)
-    } else {
-        format::price(price, decimals)
+    match ps.mode {
+        ScaleMode::Percent => percent_text(price, ps.reference),
+        ScaleMode::Indexed => format!("{:.2}", price / ps.reference * 100.0),
+        _ => format::price(price, decimals),
     }
+}
+
+fn percent_text(value: f64, base: f64) -> String {
+    let q = (value / base - 1.0) * 100.0;
+    format!("{}{:.2}%", if q >= 0.0 { "+" } else { "" }, q)
 }
 
 /// Chunks of a level that overlap groups `[gf, gt)`, with the local instance range.
@@ -244,6 +248,17 @@ impl Engine {
             0.0
         };
         let (_, vol_max) = drawn.range(level, gf, gt, false);
+        // A compared symbol's first value in view, and what brings it to the price's.
+        let relative = self.scale_mode.relative();
+        let base_of = |s: &Study| -> Option<f64> {
+            let col = s.columns().first()?;
+            let v = col.get(from..to)?.iter().copied().find(|v| v.is_finite())?;
+            (v > 0.0 && reference > 0.0).then_some(v)
+        };
+        let factor = |s: &Study| match base_of(s) {
+            Some(b) if relative && s.scale == StudyScale::Compare => reference / b,
+            _ => 1.0,
+        };
         let mut scales: Vec<Option<PaneScale>> = Vec::with_capacity(self.panes.len());
         let mut price_decimals = 2;
 
@@ -295,8 +310,10 @@ impl Engine {
                         })
                     .max(area_top + 10.0);
                     let (mut range, _) = drawn.range(level, gf, gt, is_line);
-                    for s in &overlays {
-                        if let Some((lo, hi)) = s.full_range(k, gf, gt) {
+                    for s in overlays.iter().filter(|s| s.scale != StudyScale::Own) {
+                        let f = factor(s);
+                        if let Some((lo, hi)) = s.full_range(k, gf, gt).map(|r| (r.0 * f, r.1 * f))
+                        {
                             range = Some(range.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
                         }
                     }
@@ -380,7 +397,19 @@ impl Engine {
                             });
                         }
                     }
+                    let own_scale = |s: &Study| {
+                        let (lo, hi) = s.full_range(k, gf, gt).unwrap_or((0.0, 1.0));
+                        PriceScale::fit(lo, hi, area_top, area_bottom, 0.04)
+                    };
                     for s in &overlays {
+                        let cam = if s.scale == StudyScale::Own {
+                            camera_for(&own_scale(s))
+                        } else {
+                            Camera {
+                                ys: cam.ys * factor(s),
+                                ..cam
+                            }
+                        };
                         study_draws(&mut self.draws, s, &study_frame, &cam, &study_view);
                     }
                     if self.chart_type == ChartType::Baseline {
@@ -435,6 +464,37 @@ impl Engine {
                                 Align::Left,
                                 t.tag_text,
                             )
+                        });
+                    }
+                    // The newest value of each compared symbol, clear of the price's tag.
+                    let mut taken = vec![ly];
+                    for s in &overlays {
+                        let last = s.columns().first().and_then(|c| c.last()).copied();
+                        let Some(v) = last.filter(|v| v.is_finite()) else {
+                            continue;
+                        };
+                        let (y, text) = match s.scale {
+                            StudyScale::Price => continue,
+                            StudyScale::Compare => {
+                                let v = v * factor(s);
+                                (ps.y_of(v), axis_text(&ps, v, price_decimals))
+                            }
+                            StudyScale::Own => {
+                                (own_scale(s).y_of(v), value_text(v, price_decimals.min(4)))
+                            }
+                        };
+                        if !(top..=top + height).contains(&y) {
+                            continue;
+                        }
+                        let step = if y >= ly { 18.0 } else { -18.0 };
+                        let mut at = y;
+                        while let Some(&t) = taken.iter().find(|&&t| (t - at).abs() < 17.9) {
+                            at = t + step;
+                        }
+                        taken.push(at);
+                        self.labels.push(Label {
+                            background: Some(s.colors[0].clone().into()),
+                            ..label(pw + 4.0, at, text, Align::Left, "#ffffff")
                         });
                     }
                     self.drawings.scale = Some(ps);
@@ -804,6 +864,29 @@ impl Engine {
             }
         }
 
+        if let Some(mp) = self.panes.iter().position(|p| p.kind == PaneKind::Price)
+            && let Some(price) = self.drawings.scale
+            && rects[mp].1 > 0.0
+        {
+            let frame = crate::patterns::PatternFrame {
+                bars: &self.source.bars,
+                time: self.time,
+                from,
+                to,
+                price,
+                top: rects[mp].0,
+                height: rects[mp].1,
+                width: pw,
+                dpr,
+                hover: hover.or(linked),
+                up: (t.up, t.up_css),
+                down: (t.down, t.down_css),
+                text: t.text,
+            };
+            self.patterns
+                .draw(&frame, &mut self.back, &mut self.front, &mut self.labels);
+        }
+
         // Events: a faint line through the price pane and a flag at its foot.
         if !self.marks.is_empty()
             && let Some(mp) = self.panes.iter().position(|p| p.kind == PaneKind::Price)
@@ -956,13 +1039,13 @@ impl Engine {
                 if any && !col[i].is_finite() {
                     continue;
                 }
-                labels.push(label(
-                    8.0,
-                    y,
-                    value_text(col[i], decimals),
-                    Align::After,
-                    s.colors[o].clone(),
-                ));
+                let mut text = value_text(col[i], decimals);
+                if s.scale == StudyScale::Compare
+                    && let Some(b) = base_of(s)
+                {
+                    text = format!("{text}  {}", percent_text(col[i], b));
+                }
+                labels.push(label(8.0, y, text, Align::After, s.colors[o].clone()));
             }
         };
         for (row, s) in overlays.iter().enumerate() {

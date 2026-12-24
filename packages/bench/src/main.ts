@@ -44,19 +44,34 @@ interface Running {
   /** Where input events go. */
   target: () => Element;
   stats: FrameStats[];
+  /** Bars across the plot now. */
+  across: () => number;
   destroy: () => void;
 }
 
-const frame = () => new Promise<number>((r) => requestAnimationFrame(r));
+// The libraries' own frame callbacks are timed: lightweight-charts draws in one.
+const nativeFrame = window.requestAnimationFrame.bind(window);
+let inCallbacks = 0;
+window.requestAnimationFrame = (callback) =>
+  nativeFrame((t) => {
+    const began = performance.now();
+    try {
+      callback(t);
+    } finally {
+      inCallbacks += performance.now() - began;
+    }
+  });
+const frame = () => new Promise<number>((r) => nativeFrame(r));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const LIBRARIES: Record<string, (el: HTMLElement, b: Columns) => Running> = {
   SpeedyCharts(el, b) {
     const stats: FrameStats[] = [];
-    const chart = speedy(el, { look: { theme: "dark", volume: "overlay" }, onStats: (s) => stats.push(s) });
+    let across = 0;
+    const chart = speedy(el, { look: { theme: "dark", volume: "overlay" }, onStats: (s) => stats.push(s), onView: (l, r) => (across = (r - l) / 60) });
     chart.setBars({ symbol: "BENCH", detail: "1m", utcOffsetSecs: 0, ...b });
     // The worker answers in order: once it has answered, the bars are in.
-    return { shown: chart.ready.then(() => chart.flowStats()), target: () => el.querySelector("canvas") ?? el, stats, destroy: () => chart.destroy() };
+    return { shown: chart.ready.then(() => chart.flowStats()), target: () => el.querySelector("canvas") ?? el, stats, across: () => across, destroy: () => chart.destroy() };
   },
   "lightweight-charts"(el, b) {
     const chart = lightweight(el, { autoSize: true, layout: { background: { color: "#131722" }, textColor: "#d5d9e2" } });
@@ -66,7 +81,10 @@ const LIBRARIES: Record<string, (el: HTMLElement, b: Columns) => Running> = {
     const volume = chart.addSeries(HistogramSeries, { priceScaleId: "" });
     volume.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
     volume.setData(rows.map((r, i) => ({ time: r.time, value: b.volume[i]! })));
-    return { shown: Promise.resolve(), target: () => el.querySelector("canvas") ?? el, stats: [], destroy: () => chart.remove() };
+    return { shown: Promise.resolve(), target: () => el.querySelector("canvas") ?? el, stats: [], across: () => {
+      const v = chart.timeScale().getVisibleLogicalRange();
+      return v ? v.to - v.from : 0;
+    }, destroy: () => chart.remove() };
   },
 };
 
@@ -82,7 +100,9 @@ interface Row {
   openMs: number;
   intervalP50: number;
   intervalP99: number;
-  /** Time the page itself is busy in each frame. */
+  /** The most bars across the plot while zooming. */
+  widest: number;
+  /** Time the page is busy with the library in each frame: input handlers and frame callbacks. */
   pageP50: number;
   pageP99: number;
   /** Time the engine works on each frame, in its worker. */
@@ -105,23 +125,24 @@ async function measure(library: string, bars: number, el: HTMLElement): Promise<
   const r = target.getBoundingClientRect();
   const intervals: number[] = [];
   const page: number[] = [];
-  const { port1, port2 } = new MessageChannel();
-  let began = 0;
-  // Delivered once the frame's work, drawing included, is done.
-  port2.onmessage = () => page.push(performance.now() - began);
+  let widest = 0;
   run.stats.length = 0;
   const start = await frame();
   let last = start;
   for (let i = 0; last - start < SECONDS * 1000; i++) {
     const [clientX, clientY] = [r.left + r.width * (0.5 + 0.3 * Math.cos(i / 20)), r.top + r.height * (0.4 + 0.2 * Math.sin(i / 20))];
-    began = performance.now();
-    port1.postMessage(0);
+    inCallbacks = 0;
+    const began = performance.now();
     target.dispatchEvent(new PointerEvent("pointermove", { clientX, clientY, bubbles: true }));
     target.dispatchEvent(new MouseEvent("mousemove", { clientX, clientY, bubbles: true }));
     // Out for 1.25 s, in for 1.25 s, with a sideways push.
     const out = Math.floor((last - start) / 1250) % 2 === 0;
     target.dispatchEvent(new WheelEvent("wheel", { deltaY: out ? 60 : -60, deltaX: 8, clientX, clientY, bubbles: true, cancelable: true }));
+    const handlers = performance.now() - began;
     const now = await frame();
+    // Whatever the input asked for has been drawn by now, or runs in the callbacks just timed.
+    page.push(handlers + inCallbacks);
+    widest = Math.max(widest, run.across());
     intervals.push(now - last);
     last = now;
   }
@@ -135,6 +156,7 @@ async function measure(library: string, bars: number, el: HTMLElement): Promise<
     library,
     bars,
     openMs,
+    widest: Math.round(widest),
     intervalP50: at(intervals, 0.5),
     intervalP99: at(intervals, 0.99),
     pageP50: at(page, 0.5),
@@ -153,7 +175,7 @@ const cells = (tag: "th" | "td", texts: string[]) => {
 };
 const ms = (v?: number) => (v === undefined ? "" : v.toFixed(2));
 
-cells("th", ["Library", "Bars", "Open, ms", "Frame p50", "Frame p99", "Page p50", "Page p99", "Engine p50", "Engine p99"]);
+cells("th", ["Library", "Bars", "Open, ms", "Widest view, bars", "Frame p50", "Frame p99", "Page p50", "Page p99", "Engine p50", "Engine p99"]);
 const rows: Row[] = [];
 // One of each first, unmeasured, so that nobody pays for loading code.
 for (const lib of Object.keys(LIBRARIES)) {
@@ -168,7 +190,7 @@ for (const bars of SIZES) {
     status.textContent = `${lib}, ${bars.toLocaleString()} bars…`;
     const row = await measure(lib, bars, box);
     rows.push(row);
-    cells("td", [lib, bars.toLocaleString(), row.openMs.toFixed(0), ms(row.intervalP50), ms(row.intervalP99), ms(row.pageP50), ms(row.pageP99), ms(row.engineP50), ms(row.engineP99)]);
+    cells("td", [lib, bars.toLocaleString(), row.openMs.toFixed(0), row.widest.toLocaleString(), ms(row.intervalP50), ms(row.intervalP99), ms(row.pageP50), ms(row.pageP99), ms(row.engineP50), ms(row.engineP99)]);
   }
 }
 document.getElementById("json")!.textContent = JSON.stringify({ at: new Date().toISOString(), dpr: devicePixelRatio, isolated: crossOriginIsolated, rows }, null, 1);

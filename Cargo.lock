@@ -4455,7 +4455,9 @@ name = "speedycharts-plot-wasm"
 version = "0.0.1"
 dependencies = [
  "serde_json",
+ "speedycharts-model",
  "speedycharts-plot",
+ "speedycharts-ta",
  "wasm-bindgen",
 ]
 

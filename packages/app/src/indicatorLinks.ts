@@ -7,7 +7,7 @@ export interface ActiveIndicator {
   spec: FullSpec;
 }
 
-export type FullSpec = Required<Omit<IndicatorSpec, "on">> & Pick<IndicatorSpec, "on">;
+export type FullSpec = Required<Omit<IndicatorSpec, "on" | "formula" | "scale">> & Pick<IndicatorSpec, "on" | "formula" | "scale">;
 
 const sameNumbers = (a: number[] = [], b: number[] = []) => a.length === b.length && a.every((v, i) => v === b[i]);
 /** Whether `a` is computed from `source`. */

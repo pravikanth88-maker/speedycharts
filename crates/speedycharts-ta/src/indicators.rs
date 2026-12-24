@@ -7,6 +7,7 @@
 
 use crate::primitives::{Atr, Extremes, Sma, Smooth, Window, Wma, true_range};
 use crate::{Bar, Indicator};
+use speedycharts_model::time::Date;
 
 macro_rules! boxed_clone {
     () => {
@@ -656,4 +657,224 @@ impl Indicator for On {
             ind: self.ind.boxed_clone(),
         })
     }
+}
+
+/// Parabolic SAR (Wilder): a stop that closes in on the price, below it (output 0) while
+/// long and above it (output 1) while short.
+#[derive(Clone, Debug)]
+pub struct Sar {
+    step: f64,
+    max: f64,
+    prev: Option<(f64, f64)>,
+    started: bool,
+    long: bool,
+    sar: f64,
+    /// The furthest price since the last turn.
+    extreme: f64,
+    speed: f64,
+}
+
+impl Sar {
+    pub fn new(step: f64, max: f64) -> Self {
+        Self {
+            step: step.min(max),
+            max,
+            prev: None,
+            started: false,
+            long: true,
+            sar: 0.0,
+            extreme: 0.0,
+            speed: step.min(max),
+        }
+    }
+}
+
+impl Indicator for Sar {
+    fn outputs(&self) -> usize {
+        2
+    }
+    fn warmup(&self) -> usize {
+        1
+    }
+    fn update(&mut self, bar: &Bar, out: &mut [f64]) {
+        out.fill(f64::NAN);
+        let (h, l) = (bar.high, bar.low);
+        let Some((mut ph, mut pl)) = self.prev.replace((h, l)) else {
+            return;
+        };
+        if !self.started {
+            self.started = true;
+            // It starts in the direction of the first move.
+            self.long = !(pl - l > 0.0 && pl - l > h - ph);
+            (self.sar, self.extreme) = if self.long { (pl, h) } else { (ph, l) };
+            (ph, pl) = (h, l);
+        }
+        // Work as if long; mirrored when short.
+        let s = if self.long { 1.0 } else { -1.0 };
+        let (near, far) = if self.long { (l, h) } else { (h, l) };
+        let near_before = if self.long { pl } else { ph };
+        let far_before = if self.long { ph } else { pl };
+        let shown;
+        if near * s <= self.sar * s {
+            // Touched: it turns, and starts from the furthest price.
+            self.long = !self.long;
+            shown = (self.extreme * s).max(far_before * s).max(far * s) * s;
+            self.speed = self.step;
+            self.extreme = near;
+            let next = shown + self.speed * (self.extreme - shown);
+            self.sar = (next * s).max(far_before * s).max(far * s) * s;
+        } else {
+            shown = self.sar;
+            if far * s > self.extreme * s {
+                self.extreme = far;
+                self.speed = (self.speed + self.step).min(self.max);
+            }
+            let next = self.sar + self.speed * (self.extreme - self.sar);
+            self.sar = (next * s).min(near_before * s).min(near * s) * s;
+        }
+        out[usize::from(!self.long)] = shown;
+    }
+    boxed_clone!();
+}
+
+/// A stretch of the calendar that something starts over with.
+#[derive(Clone, Copy, Debug)]
+struct Calendar {
+    offset_secs: i64,
+    /// 1 day, 2 week (from Monday), 3 month, 4 year.
+    unit: u8,
+}
+
+impl Calendar {
+    fn new(offset_hours: f64, unit: f64) -> Self {
+        Self {
+            offset_secs: (offset_hours * 3600.0).round() as i64,
+            unit: unit as u8,
+        }
+    }
+    /// Which day, week, month or year a time falls in.
+    fn of(&self, time: i64) -> i64 {
+        let day = (time + self.offset_secs).div_euclid(86_400);
+        if self.unit <= 1 {
+            return day;
+        }
+        if self.unit == 2 {
+            return (day + 3).div_euclid(7);
+        }
+        let d = Date::from_unix(time, self.offset_secs);
+        if self.unit == 3 {
+            i64::from(d.year) * 12 + i64::from(d.month)
+        } else {
+            i64::from(d.year)
+        }
+    }
+}
+
+/// Pivot points from the previous day, week, month or year: the pivot, then resistance and
+/// support 1 to 3.
+#[derive(Clone, Debug)]
+pub struct Pivots {
+    calendar: Calendar,
+    fibonacci: bool,
+    now: Option<(i64, f64, f64, f64)>,
+    levels: [f64; 7],
+}
+
+impl Pivots {
+    pub fn new(offset_hours: f64, unit: f64, method: f64) -> Self {
+        Self {
+            calendar: Calendar::new(offset_hours, unit),
+            fibonacci: method >= 2.0,
+            now: None,
+            levels: [f64::NAN; 7],
+        }
+    }
+}
+
+impl Indicator for Pivots {
+    fn outputs(&self) -> usize {
+        7
+    }
+    fn warmup(&self) -> usize {
+        1
+    }
+    fn update(&mut self, bar: &Bar, out: &mut [f64]) {
+        let key = self.calendar.of(bar.time);
+        self.now = Some(match self.now {
+            Some((k, h, l, _)) if k == key => (k, h.max(bar.high), l.min(bar.low), bar.close),
+            before => {
+                if let Some((_, h, l, c)) = before {
+                    let (p, r) = ((h + l + c) / 3.0, h - l);
+                    self.levels = if self.fibonacci {
+                        let (a, b) = (0.382 * r, 0.618 * r);
+                        [p, p + a, p - a, p + b, p - b, p + r, p - r]
+                    } else {
+                        let (r1, s1) = (2.0 * p - l, 2.0 * p - h);
+                        [p, r1, s1, p + r, p - r, r1 + r, s1 - r]
+                    };
+                }
+                (key, bar.high, bar.low, bar.close)
+            }
+        });
+        out.copy_from_slice(&self.levels);
+    }
+    boxed_clone!();
+}
+
+/// VWAP of the day, week, month or year with bands at `mult` volume-weighted standard
+/// deviations.
+#[derive(Clone, Debug)]
+pub struct VwapBands {
+    calendar: Calendar,
+    mult: f64,
+    key: Option<i64>,
+    volume: f64,
+    mean: f64,
+    /// Volume times squared distance from the mean.
+    spread: f64,
+}
+
+impl VwapBands {
+    pub fn new(offset_hours: f64, unit: f64, mult: f64) -> Self {
+        Self {
+            calendar: Calendar::new(offset_hours, unit),
+            mult,
+            key: None,
+            volume: 0.0,
+            mean: f64::NAN,
+            spread: 0.0,
+        }
+    }
+}
+
+impl Indicator for VwapBands {
+    fn outputs(&self) -> usize {
+        3
+    }
+    fn warmup(&self) -> usize {
+        0
+    }
+    fn update(&mut self, bar: &Bar, out: &mut [f64]) {
+        let key = self.calendar.of(bar.time);
+        let tp = (bar.high + bar.low + bar.close) / 3.0;
+        if self.key != Some(key) {
+            self.key = Some(key);
+            (self.volume, self.mean, self.spread) = (0.0, tp, 0.0);
+        }
+        if bar.volume.is_finite() && bar.volume > 0.0 {
+            self.volume += bar.volume;
+            let d = tp - self.mean;
+            self.mean += d * bar.volume / self.volume;
+            self.spread += bar.volume * d * (tp - self.mean);
+        }
+        let sd = if self.volume > 0.0 {
+            (self.spread.max(0.0) / self.volume).sqrt()
+        } else {
+            0.0
+        };
+        out[0] = self.mean;
+        out[1] = self.mean + self.mult * sd;
+        out[2] = self.mean - self.mult * sd;
+    }
+    boxed_clone!();
 }

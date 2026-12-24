@@ -96,6 +96,19 @@ interface Columns {
 
 const emptyColumns = (): Columns => ({ time: [], open: [], high: [], low: [], close: [], volume: [] });
 
+/** One request, given up after 10 seconds; tried again when the line or the server fails. */
+async function get(url: URL): Promise<Response> {
+  for (let left = 3; ; left--) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+      if (res.status < 500 || !left) return res;
+    } catch (e) {
+      if (!left) throw e;
+    }
+    await new Promise((r) => setTimeout(r, 1000 * (4 - left)));
+  }
+}
+
 /** Klines from `startMs` (or ending before `endMs`), closed ones only. */
 async function klines(
   symbol: string,
@@ -108,7 +121,7 @@ async function klines(
   url.searchParams.set("limit", String(q.limit ?? PAGE));
   if (q.startMs !== undefined) url.searchParams.set("startTime", String(q.startMs));
   if (q.endMs !== undefined) url.searchParams.set("endTime", String(q.endMs));
-  const res = await fetch(url);
+  const res = await get(url);
   if (!res.ok) throw new Error(`Binance history: HTTP ${res.status}`);
   const rows = (await res.json()) as Array<[number, string, string, string, string, string, number]>;
   const out = emptyColumns();

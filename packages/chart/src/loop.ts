@@ -362,11 +362,16 @@ export function applyIndicator(engine: ChartEngine, id: number, spec: IndicatorS
   }
   try {
     const on = spec.on;
-    engine.setIndicator(id, spec.kind, new Float64Array(spec.params ?? []), spec.colors ?? [], spec.overlay, on?.kind, on && new Float64Array(on.params ?? []), on?.output);
+    engine.setIndicator(id, spec.kind, new Float64Array(spec.params ?? []), spec.colors ?? [], spec.overlay, on?.kind, on && new Float64Array(on.params ?? []), on?.output, spec.formula, spec.scale);
     return null;
   } catch (e) {
     return String(e);
   }
+}
+
+/** Another symbol's bars, or only its newer ones. */
+export function applySymbol(engine: ChartEngine, name: string, b: BarColumns, tail: boolean) {
+  engine.setSymbol(name, tail, b.time, b.open, b.high, b.low, b.close, b.volume);
 }
 
 export function toolCatalogOf(engine: ChartEngine): DrawingCatalog {
@@ -386,6 +391,7 @@ export function applyLook(engine: ChartEngine, o: ChartLook) {
   if (o.barColors) engine.setBarColors(o.barColors.up, o.barColors.down);
   if (o.lastBarForming !== undefined) engine.setLastBarForming(o.lastBarForming);
   if (o.profiles) engine.setProfiles(JSON.stringify(o.profiles));
+  if (o.patterns) engine.setPatterns(JSON.stringify(o.patterns));
   if (o.flow) engine.setFlow(JSON.stringify(o.flow));
   if (o.dataHealth !== undefined) engine.setDataHealth(o.dataHealth);
 }

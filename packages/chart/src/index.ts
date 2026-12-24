@@ -15,7 +15,7 @@ import {
   emptySnapshot,
   type InputSnapshot,
 } from "./control-block";
-import { applyData, applyIndicator, describeBar, applyLook, catalogOf, runLoop, toolCatalogOf, type LoopHandle } from "./loop";
+import { applyData, applyIndicator, applySymbol, describeBar, applyLook, catalogOf, runLoop, toolCatalogOf, type LoopHandle } from "./loop";
 import type {
   Answer,
   Question,
@@ -55,6 +55,7 @@ import type {
   MagnetMode,
   IndicatorDef,
   IndicatorSpec,
+  PatternConfig,
   RendererInfo,
   ScaleName,
   ThemeName,
@@ -65,6 +66,8 @@ import type { FrameStats } from "./stats";
 import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
 export { TOOL_CAPS } from "./protocol";
 export { loadOptions } from "./options";
+export { loadFormulas } from "./formula";
+export type { FormulaError, FormulaInfo, FormulasApi, SymbolBook } from "./formula";
 export { loadPlots, paintPlot, plotTip } from "./plots";
 export type { PlotData, PlotMark, PlotsApi, PlotScene, PlotSpec, PlotType } from "./plots";
 export type { ChainAnalysis, ChainQuote, ChainRow, ChainSide, OptionGreeks, PlanAnalysis, PlanLeg, PlanRequest, StrikePick, TemplateRequest, OptionsAnalysis, OptionsApi, OptionsRequest, OptionStrategy } from "./options";
@@ -104,6 +107,7 @@ export type {
   FrameStats,
   IndicatorDef,
   IndicatorSpec,
+  PatternConfig,
   MagnetMode,
   RendererInfo,
   ScaleName,
@@ -194,6 +198,11 @@ export interface ChartHandle {
   /** Show an indicator under your own `id` (adds it, or replaces what `id` showed). */
   setIndicator(id: number, spec: IndicatorSpec): void;
   removeIndicator(id: number): void;
+  /**
+   * Another symbol's bars, for the `formula` indicators that name it; with `tail`, only its
+   * newer bars, which replace what it had from `time[0]` on. The arrays move to the worker.
+   */
+  setSymbol(name: string, bars: BarColumns, tail?: boolean): void;
   /** Drawing tools: pick a tool, load or edit drawings, undo and redo. */
   drawing(command: DrawingCommand): void;
   /** Linked charts: show another chart's crosshair at `time` (UTC seconds); null hides it. */
@@ -592,6 +601,8 @@ function workerHost(
     drawingCatalog,
     setIndicator: (id, spec) => send({ type: "indicator", id, spec }),
     removeIndicator: (id) => send({ type: "indicator", id, spec: null }),
+    setSymbol: (name, { time, open, high, low, close, volume }, tail = false) =>
+      send({ type: "symbol", name, tail, bars: { time, open, high, low, close, volume } }, [time, open, high, low, close, volume].map((c) => c.buffer as ArrayBuffer)),
     drawing: (command) => send({ type: "drawing", command }),
     setLinkedTime: (time) => send({ type: "link", time }),
     setViewTimes: (left, right) => send({ type: "view", left, right }),
@@ -655,6 +666,7 @@ function mainThreadHost(
   let destroyed = false;
   let engineRef: ChartEngine | null = null;
   const indicators = new Map<number, IndicatorSpec>();
+  const pendingSymbols: Array<[string, BarColumns, boolean]> = [];
   let linked: number | null = null;
   let pendingView: [number, number] | null = null;
   const indicator = (id: number, spec: IndicatorSpec | null) => {
@@ -679,6 +691,7 @@ function mainThreadHost(
     engineRef = engine;
     if (pendingData) applyData(engine, pendingData);
     pendingData = null;
+    for (const [name, bars, tail] of pendingSymbols.splice(0)) applySymbol(engine, name, bars, tail);
     for (const [id, spec] of indicators) indicator(id, spec);
     resolveCatalog(catalogOf(engine));
     resolveTools(toolCatalogOf(engine));
@@ -772,6 +785,10 @@ function mainThreadHost(
     removeIndicator: (id) => {
       indicators.delete(id);
       indicator(id, null);
+    },
+    setSymbol: (name, bars, tail = false) => {
+      if (engineRef) applySymbol(engineRef, name, bars, tail);
+      else pendingSymbols.push([name, bars, tail]);
     },
     drawing,
     setLinkedTime: (time) => {

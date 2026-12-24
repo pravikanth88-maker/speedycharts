@@ -1,5 +1,5 @@
 // A searchable list in a dialog: symbol search and the command palette.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 export interface PaletteItem {
   id: string;
@@ -10,6 +10,8 @@ export interface PaletteItem {
   group?: string;
   /** Extra words that match but aren't shown. */
   keywords?: string;
+  /** Text only: it cannot be picked. */
+  note?: boolean;
 }
 
 /**
@@ -55,12 +57,18 @@ interface Props {
   initialQuery?: string;
   onPick: (id: string) => void;
   onClose: () => void;
+  /** Rows made from what is typed, shown first (the formula bar). */
+  extra?: (query: string) => PaletteItem[];
+  /** A second thing to do with a row (Shift+Enter, or its button). */
+  second?: { label: string; can: (id: string) => boolean; run: (id: string) => void };
+  /** Shown under the list. */
+  help?: (query: string) => ReactNode;
 }
 
-export function Palette({ title, placeholder, items, initialQuery = "", onPick, onClose }: Props) {
+export function Palette({ title, placeholder, items, initialQuery = "", onPick, onClose, extra, second, help }: Props) {
   const [query, setQuery] = useState(initialQuery);
   const [index, setIndex] = useState(0);
-  const list = useMemo(() => filterItems(items, query), [items, query]);
+  const list = [...(extra?.(query) ?? []), ...useMemo(() => filterItems(items, query), [items, query])];
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -76,9 +84,14 @@ export function Palette({ title, placeholder, items, initialQuery = "", onPick, 
   }, [index]);
 
   const pick = (it: PaletteItem | undefined) => {
-    if (!it) return;
+    if (!it || it.note) return;
     onClose();
     onPick(it.id);
+  };
+  const pickSecond = (it: PaletteItem | undefined) => {
+    if (!it || it.note || !second?.can(it.id)) return;
+    onClose();
+    second.run(it.id);
   };
 
   let lastGroup: string | undefined;
@@ -98,6 +111,7 @@ export function Palette({ title, placeholder, items, initialQuery = "", onPick, 
             else if (e.key === "ArrowUp") setIndex((i) => Math.max(i - 1, 0));
             else if (e.key === "PageDown") setIndex((i) => Math.min(i + 10, list.length - 1));
             else if (e.key === "PageUp") setIndex((i) => Math.max(i - 10, 0));
+            else if (e.key === "Enter" && e.shiftKey && second) pickSecond(list[index]);
             else if (e.key === "Enter") pick(list[index]);
             else if (e.key === "Escape") onClose();
             else return;
@@ -116,17 +130,31 @@ export function Palette({ title, placeholder, items, initialQuery = "", onPick, 
                   data-i={i}
                   role="option"
                   aria-selected={i === index}
-                  className={i === index ? "palette-item on" : "palette-item"}
+                  aria-disabled={it.note}
+                  className={`palette-item${i === index && !it.note ? " on" : ""}${it.note ? " note" : ""}`}
                   onPointerMove={() => setIndex(i)}
                   onClick={() => pick(it)}
                 >
                   <span>{it.label}</span>
                   {it.detail && <span className="muted small">{it.detail}</span>}
+                  {i === index && !it.note && second?.can(it.id) && (
+                    <button
+                      type="button"
+                      title="Shift+Enter"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        pickSecond(it);
+                      }}
+                    >
+                      {second.label}
+                    </button>
+                  )}
                 </div>
               </div>
             );
           })}
         </div>
+        {help?.(query)}
       </div>
     </div>
   );

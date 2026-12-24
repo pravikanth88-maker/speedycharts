@@ -6,8 +6,10 @@ A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rend
 
 ## What it does
 
-- **Charts:** candles, hollow candles, OHLC, Heikin-Ashi, Renko, line, area and baseline, on linear, log or percent scales, from one second to ten years of 1-minute bars. Up to 8 linked charts, saved layouts, watchlists, symbol search and a command palette (Ctrl+K).
-- **Indicators:** 16, tested against independent references, never repainting, and usable on each other (an EMA of an RSI).
+- **Charts:** candles, hollow candles, OHLC, Heikin-Ashi, Renko, line, area and baseline, on linear, log, percent or indexed scales, from one second to ten years of 1-minute bars. Up to 8 linked charts, saved layouts, watchlists, symbol search and a command palette (Ctrl+K).
+- **Indicators:** 143, never repainting, and usable on each other (an EMA of an RSI).
+- **Formulas and comparisons:** type `TCS / INFY` or `ema(9) - ema(21)` where you type a symbol; compare symbols by price, percent or indexed to 100 ([how](docs/FORMULAS.md)).
+- **Candlestick patterns:** one click finds and names 61 of them on the chart.
 - **Drawing:** 93 tools anchored in time and price, with magnet, undo, layers and alerts.
 - **Analyses:** save drawings with notes and revisions, follow their targets, replay what happened next as a GIF or video, and share one HTML file that opens offline.
 - **Volume and order flow:** volume profiles, Market Profile, footprints, cumulative delta, order book and liquidity heatmap.
@@ -148,6 +150,6 @@ Licensed under either of
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
 
-at your option.
+at your option. The candlestick patterns follow TA-Lib's rules: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

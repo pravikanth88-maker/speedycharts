@@ -98,11 +98,13 @@ const fn def(id: &'static str, name: &'static str, outputs: &'static [OutputDef]
     Def {
         id,
         name,
+        group: "Order flow",
         overlay: false,
         params: &[],
         outputs,
         levels: &[0.0],
         range: None,
+        formula: "",
     }
 }
 

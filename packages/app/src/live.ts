@@ -202,7 +202,7 @@ function bookOf(q: Quote): FlowBook | null {
 }
 
 /** Keep a chart of a stored Kite series live. Returns the stop function. */
-export function followLive(chart: ChartHandle, seed: LiveSeed, onMessage: (m: string) => void, onBook: (b: FlowBook) => void = () => {}): () => void {
+export function followLive(chart: Pick<ChartHandle, "ready" | "updateLive" | "pushFlow">, seed: LiveSeed, onMessage: (m: string) => void, onBook: (b: FlowBook) => void = () => {}): () => void {
   const { store } = seed;
   const bars = new LiveBars(seed.recent, normTf(seed.timeframe), store.exchange);
   let stopped = false;

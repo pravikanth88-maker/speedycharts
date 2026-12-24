@@ -291,7 +291,11 @@ pub trait Indicator: Send {
 - **Catalog:** `catalog()` describes every indicator (parameters with ranges, outputs as line or histogram with default colours, guide levels, fixed pane range); the UI builds its menus and dialogs from it.
 - **On the GPU:** each output is uploaded once per pyramid level as one f32 per point (the value at each group's last bar), in chunks with their own origin. Zooming never recomputes or re-uploads.
 
-v1 set: SMA, EMA, WMA, RSI, MACD, ATR, Bollinger Bands, Donchian, Keltner, VWAP (session), Supertrend, Stochastic, ADX, OBV, volume MA. Since then: Regime, a strip of the market's state.
+v1 set: SMA, EMA, WMA, RSI, MACD, ATR, Bollinger Bands, Donchian, Keltner, VWAP (session), Supertrend, Stochastic, ADX, OBV, volume MA. Since then: Regime, a strip of the market's state, and 127 more, most of them written as formulas.
+
+**Formulas** (`formula.rs`, [FORMULAS.md](FORMULAS.md)) are compiled into a flat list of steps that run once per bar, each with its own state, so a formula is an `Indicator` like any other. Other symbols' bars are shared by name and matched by time. The parser limits size, depth and period, so typed text cannot freeze the chart.
+
+**Candlestick patterns** (`patterns.rs`) are 61 rules after TA-Lib's. The engine scans the bars in view and names what it finds; they are a chart option, not an indicator.
 
 **On another indicator.** `On` feeds one output of an indicator into another in place of the price; it is an `Indicator` itself, so history, live ticks and the tests treat it like any other. The engine draws it in its source's pane when that indicator is on the chart.
 

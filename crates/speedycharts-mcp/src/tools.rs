@@ -11,7 +11,9 @@ use base64::Engine;
 use serde_json::{Value, json};
 use speedycharts_draw::model::Kind;
 use speedycharts_draw::registry::{self, Placement};
-use speedycharts_ta::{Plot, batch, catalog, create, def};
+use speedycharts_ta::{Plot, batch, catalog, create, def, formula, patterns};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A tool's answer: content blocks (text and images) and optional structured data.
@@ -92,8 +94,8 @@ fn own_definitions() -> Value {
         {
             "name": "list_indicators",
             "title": "List indicators",
-            "description": "The built-in indicators: id, parameters with defaults and ranges, outputs, and whether each is drawn over price or in its own pane.",
-            "inputSchema": { "type": "object", "properties": {} },
+            "description": "The built-in indicators by group: id, parameters with defaults and ranges, outputs, and whether each is drawn over price or in its own pane. Candlestick patterns are not here: see find_patterns.",
+            "inputSchema": { "type": "object", "properties": { "search": { "type": "string", "description": "Only those whose id, name or group contains this" } } },
             "annotations": ro
         },
         {
@@ -103,6 +105,23 @@ fn own_definitions() -> Value {
             "inputSchema": series(r#""id": { "type": "string", "description": "Indicator id from list_indicators, e.g. sma, ema, rsi, macd, bollinger, atr, supertrend" },
   "params": { "type": "array", "items": { "type": "number" }, "description": "Parameters in list_indicators order; missing ones take defaults" },
   "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 30 }"#, &["symbol", "id"]),
+            "annotations": ro
+        },
+        {
+            "name": "formula",
+            "title": "Compute a formula",
+            "description": "Compute a formula over a stored series and return its latest values. Prices (close, high, hl2, volume), other stored symbols by name (TCS, \"NIFTY 50\", also \"NIFTY 50\".high), x[3] for three bars ago, + - * / ^ comparisons and ?:, functions (sma, ema, highest, stdev, crossover, correlation, …) and any indicator (rsi(14), macd(12, 26, 9).signal). Several lines: separate with ;. An error says what is wrong.",
+            "inputSchema": series(r#""formula": { "type": "string", "description": "e.g. close / \"NIFTY 50\" or ema(9) - ema(21)" },
+    "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 30 }"#, &["symbol", "formula"]),
+            "annotations": ro
+        },
+        {
+            "name": "find_patterns",
+            "title": "Find candlestick patterns",
+            "description": "The candlestick patterns in a stored series, newest first: 61 kinds, by TA-Lib's rules. They describe shapes of candles; they are not predictions.",
+            "inputSchema": series(r#""which": { "type": "string", "enum": ["all", "bullish", "bearish"], "default": "all" },
+  "everyday": { "type": "boolean", "default": false, "description": "Also shapes that every few candles have (long lines, spinning tops)" },
+  "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 30, "description": "Bars to look through (the latest of the range)" }"#, &["symbol"]),
             "annotations": ro
         },
         {
@@ -150,6 +169,28 @@ fn own_definitions() -> Value {
                 "id": { "type": "string", "description": "Indicator id from list_indicators" },
                 "params": { "type": "array", "items": { "type": "number" } }
             }, "required": ["id"] },
+            "annotations": live
+        },
+        {
+            "name": "add_formula",
+            "title": "Add a formula or a comparison",
+            "description": "Put a formula (see the formula tool) on the app's active chart: as an indicator, as another symbol to compare with, or as the chart's main series (a ratio or spread of symbols).",
+            "inputSchema": { "type": "object", "properties": {
+                "formula": { "type": "string", "description": "e.g. ema(9) - ema(21), or a symbol to compare with such as \"NIFTY 50\" or BINANCE:ETHUSDT" },
+                "as": { "type": "string", "enum": ["indicator", "compare", "own_scale", "chart"], "default": "indicator", "description": "compare: from the same start, in percent; own_scale: over the price on its own scale; chart: the main series" },
+                "scale": { "type": "string", "enum": ["linear", "log", "percent", "indexed"], "description": "Also set the chart's price scale (linear compares prices as they are)" }
+            }, "required": ["formula"] },
+            "annotations": live
+        },
+        {
+            "name": "show_patterns",
+            "title": "Name candlestick patterns",
+            "description": "Name the candlestick patterns on the app's charts, or stop doing so.",
+            "inputSchema": { "type": "object", "properties": {
+                "on": { "type": "boolean", "default": true },
+                "which": { "type": "string", "enum": ["all", "bullish", "bearish"], "default": "all" },
+                "everyday": { "type": "boolean", "default": false }
+            } },
             "annotations": live
         },
         {
@@ -247,7 +288,9 @@ impl Tools {
         match name {
             "list_series" => self.list_series(a),
             "get_bars" => self.get_bars(a),
-            "list_indicators" => Ok(list_indicators()),
+            "list_indicators" => Ok(list_indicators(s(a, "search"))),
+            "formula" => self.formula(a),
+            "find_patterns" => self.find_patterns(a),
             "indicator" => self.indicator(a),
             "snapshot" => self.snapshot(a),
             "list_chart_types" => crate::plots::list(a),
@@ -261,6 +304,12 @@ impl Tools {
                 def(id).ok_or_else(|| format!("unknown indicator '{id}' (see list_indicators)"))?;
                 self.live("add_indicator", json!({ "id": id, "params": nums(a, "params") }))
             }
+            "add_formula" => {
+                let text = s(a, "formula").ok_or("formula is required")?;
+                formula::compile(text, &[], &|_| None).map_err(|e| e.to_string())?;
+                self.live("add_formula", json!({ "formula": text, "as": s(a, "as"), "scale": s(a, "scale") }))
+            }
+            "show_patterns" => self.live("patterns", json!({ "on": a.get("on"), "which": s(a, "which"), "everyday": a.get("everyday") })),
             "remove_indicators" => self.live("remove_indicators", json!({ "id": s(a, "id") })),
             "draw_level" => {
                 let price = a.get("price").and_then(Value::as_f64).ok_or("price is required")?;
@@ -422,6 +471,93 @@ impl Tools {
             t,
             json!({ "summary": summary, "columns": ["time", "open", "high", "low", "close", "volume"], "bars": rows }),
         ))
+    }
+
+    /// A formula over the series, reading other symbols from the store.
+    fn formula(&self, a: &Value) -> Result<Reply, String> {
+        let text = s(a, "formula").ok_or("formula is required")?;
+        let (ser, from, to) = self.load(a)?;
+        let look = |p: &formula::Program| -> Result<HashMap<String, Arc<formula::Other>>, String> {
+            p.symbols
+                .iter()
+                .map(|name| {
+                    let plain = name.split_once(':').map_or(name.as_str(), |(_, n)| n);
+                    let other = self
+                        .store
+                        .load(plain, Some(&ser.timeframe), None)
+                        .map_err(|e| format!("'{name}' in the formula: {e}"))?;
+                    Ok((name.clone(), Arc::new(formula::Other::new(other.bars))))
+                })
+                .collect()
+        };
+        let p = formula::compile(text, &[], &|_| None).map_err(|e| e.to_string())?;
+        let others = look(&p)?;
+        let p =
+            formula::compile(text, &[], &|n| others.get(n).cloned()).map_err(|e| e.to_string())?;
+        let cols = batch(Box::new(p.formula), &ser.bars);
+        let (a0, b0) = ser.window(from, to, n(a, "limit", 30, 1000));
+        if a0 == b0 {
+            return Err("no bars in that date range".into());
+        }
+        let mut t = format!(
+            "{text} on {} {}, last {} bars:\ntime,{}\n",
+            ser.symbol,
+            ser.timeframe,
+            b0 - a0,
+            p.names.join(",")
+        );
+        let mut rows = Vec::new();
+        for i in a0..b0 {
+            let tm = ser.fmt_time(ser.bars.time[i]);
+            let vals: Vec<String> = cols.iter().map(|c| fmt_num(c[i])).collect();
+            t += &format!("{tm},{}\n", vals.join(","));
+            let vals: Vec<Option<f64>> = cols
+                .iter()
+                .map(|c| Some(c[i]).filter(|v| v.is_finite()))
+                .collect();
+            rows.push(json!({ "time": tm, "values": vals }));
+        }
+        Ok(Reply::data(
+            t,
+            json!({ "formula": text, "lines": p.names, "rows": rows }),
+        ))
+    }
+
+    fn find_patterns(&self, a: &Value) -> Result<Reply, String> {
+        let (ser, from, to) = self.load(a)?;
+        let which = s(a, "which").unwrap_or("all");
+        let everyday = a.get("everyday").and_then(Value::as_bool) == Some(true);
+        let (a0, b0) = ser.window(from, to, n(a, "limit", 30, 1000));
+        let mut t = format!(
+            "Candlestick patterns in the last {} bars of {} {}, newest first:\n",
+            b0 - a0,
+            ser.symbol,
+            ser.timeframe
+        );
+        let mut out = Vec::new();
+        for h in patterns::scan(&ser.bars, a0, b0).iter().rev() {
+            let k = h.kind();
+            let way = match h.value {
+                _ if k.neutral => "neutral",
+                1.. => "bullish",
+                _ => "bearish",
+            };
+            if (k.everyday && !everyday) || (which != "all" && which != way) {
+                continue;
+            }
+            let tm = ser.fmt_time(ser.bars.time[h.index]);
+            t += &format!(
+                "{tm}: {}, {way}, {} candle{}\n",
+                k.name,
+                k.candles,
+                if k.candles == 1 { "" } else { "s" }
+            );
+            out.push(json!({ "time": tm, "id": k.id, "name": k.name, "direction": way, "candles": k.candles, "close": ser.bars.close[h.index] }));
+        }
+        if out.is_empty() {
+            t += "none\n";
+        }
+        Ok(Reply::data(t, json!({ "patterns": out })))
     }
 
     fn indicator(&self, a: &Value) -> Result<Reply, String> {
@@ -728,7 +864,10 @@ fn short_state(st: &Value) -> String {
         .as_array()
         .map(|v| {
             v.iter()
-                .map(|i| format!("{} {}", i["id"].as_str().unwrap_or("?"), i["params"]))
+                .map(|i| match i["formula"].as_str() {
+                    Some(f) => f.to_string(),
+                    None => format!("{} {}", i["id"].as_str().unwrap_or("?"), i["params"]),
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -749,10 +888,25 @@ fn short_state(st: &Value) -> String {
     )
 }
 
-fn list_indicators() -> Reply {
+fn list_indicators(search: Option<&str>) -> Reply {
+    let search = search.unwrap_or("").to_lowercase();
     let mut t = String::from("Indicators (id: name; parameters; outputs; overlay or pane):\n");
     let mut out = Vec::new();
-    for d in catalog() {
+    let mut group = "";
+    let mut defs: Vec<_> = catalog()
+        .iter()
+        .filter(|d| {
+            [d.id, d.name, d.group]
+                .iter()
+                .any(|t| t.to_lowercase().contains(&search))
+        })
+        .collect();
+    defs.sort_by_key(|d| d.group);
+    for d in defs {
+        if d.group != group {
+            group = d.group;
+            t += &format!("{group}\n");
+        }
         let params: Vec<String> = d
             .params
             .iter()
@@ -772,7 +926,7 @@ fn list_indicators() -> Reply {
             if d.overlay { "over price" } else { "own pane" }
         );
         out.push(json!({
-            "id": d.id, "name": d.name, "overlay": d.overlay, "outputs": outs, "levels": d.levels,
+            "id": d.id, "name": d.name, "group": d.group, "overlay": d.overlay, "outputs": outs, "levels": d.levels,
             "params": d.params.iter().map(|p| json!({ "name": p.name, "default": p.default, "min": p.min, "max": p.max, "integer": p.integer })).collect::<Vec<_>>()
         }));
     }
@@ -837,6 +991,38 @@ mod tests {
                 assert!(!e.contains("unknown tool"), "{e}");
             }
         }
+    }
+
+    #[test]
+    fn formulas_and_patterns_from_the_store() {
+        let (_d, t) = tools();
+        let r = t
+            .call(
+                "formula",
+                &json!({ "symbol": "RELIANCE", "formula": "close / NSE:RELIANCE; sma(10)", "limit": 3 }),
+            )
+            .unwrap();
+        let st = r.structured.unwrap();
+        assert_eq!(st["rows"][2]["values"][0], 1.0);
+        assert_eq!(st["lines"].as_array().unwrap().len(), 2);
+        let err = |f: &str| {
+            t.call("formula", &json!({ "symbol": "RELIANCE", "formula": f }))
+                .err()
+                .unwrap()
+        };
+        assert!(err("close / NOPE").contains("NOPE"));
+        assert!(!err("close +").is_empty());
+        let all = |a: Value| {
+            let r = t.call("find_patterns", &a).unwrap();
+            r.structured.unwrap()["patterns"].as_array().unwrap().len()
+        };
+        let every = all(json!({ "symbol": "RELIANCE", "limit": 300, "everyday": true }));
+        let bull = all(json!({ "symbol": "RELIANCE", "limit": 300, "which": "bullish" }));
+        assert!(bull <= every, "{bull} {every}");
+        let r = t
+            .call("list_indicators", &json!({ "search": "hull" }))
+            .unwrap();
+        assert_eq!(r.structured.unwrap()["indicators"][0]["id"], "hma");
     }
 
     #[test]

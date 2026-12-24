@@ -31,11 +31,13 @@ import { DebugOverlay } from "./DebugOverlay";
 import { OptionsModal } from "./OptionsModal";
 import { PlotsWindow } from "./Plots";
 import { isTauri } from "@tauri-apps/api/core";
-import { docGet, exportBars, exportJson, listLocalData, nativeTimeframe, timeframeChoices, type DataEntry } from "./data";
+import { docGet, exportBars, exportJson, listLocalData, type DataEntry } from "./data";
 import { baseTimeframe, parseRenko, renkoTimeframe } from "./renko";
 import { normTf, TIMEFRAMES } from "./timeframe";
 import { DrawingProperties, DrawingToolbar, LayersPanel } from "./Drawings";
-import { IndicatorChips, IndicatorMenu, newIndicator, parseIndicators, type ActiveIndicator } from "./Indicators";
+import { choicesFor, checkFormula, comparable, formulasReady, formulaFunctions, formulaOf, isFormula, looksLikeFormula, nameOf, nativeFor, problemWith, useFormulas } from "./formulas";
+import { parsePatterns, PATTERNS_OFF, PatternsButton } from "./Patterns";
+import { IndicatorChips, IndicatorMenu, newFormula, newIndicator, parseIndicators, type ActiveIndicator } from "./Indicators";
 import { LAYOUTS, LayoutPicker, LinkMenu, type Link } from "./Layout";
 import { Palette, type PaletteItem } from "./Palette";
 import { DEMO, DEMOS, FEEDS } from "./sources";
@@ -89,6 +91,7 @@ export function App() {
   const [dataHealth, setDataHealth] = useState(params.get("health") === "1");
   const [profiles, setProfiles] = useState(PROFILES_OFF);
   const [flow, setFlow] = useState(FLOW_OFF);
+  const [patterns, setPatterns] = useState(PATTERNS_OFF);
   /** The chart with the order book and trades beside it. */
   const [tapePanel, setTapePanel] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<IndicatorDef[]>([]);
@@ -127,7 +130,7 @@ export function App() {
   const prefs = usePrefs();
   const desktop = isTauri();
   const live = useLiveStatus();
-  const [palette, setPalette] = useState<{ kind: "symbol" | "command"; query: string } | null>(null);
+  const [palette, setPalette] = useState<{ kind: "symbol" | "compare" | "command"; query: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const handles = useRef(new Map<string, ChartHandle>());
   // Per panel, for the MCP bridge: the bars shown and the visible time range.
@@ -140,8 +143,8 @@ export function App() {
 
   const active = panels.find((p) => p.id === activeId) ?? panels[0]!;
   const look: ChartLook = useMemo(
-    () => ({ style, scale, volume, theme, lastBarForming: forming, dataHealth, barColors: prefs.barColors, profiles, flow }),
-    [style, scale, volume, theme, forming, dataHealth, prefs.barColors, profiles, flow],
+    () => ({ style, scale, volume, theme, lastBarForming: forming, dataHealth, barColors: prefs.barColors, profiles, flow, patterns }),
+    [style, scale, volume, theme, forming, dataHealth, prefs.barColors, profiles, flow, patterns],
   );
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -173,6 +176,7 @@ export function App() {
     setDataHealth(w.look.dataHealth ?? false);
     setProfiles(parseProfiles(w.look.profiles));
     setFlow(parseFlow(w.look.flow));
+    setPatterns(parsePatterns(w.look.patterns));
   };
   useEffect(() => {
     if (urlDriven) return;
@@ -217,7 +221,7 @@ export function App() {
       ps.map((p) =>
         p.id === active.id || link.symbol
           ? // Keep the timeframe if the new symbol has it.
-            { ...p, symbol, timeframe: p.timeframe && timeframeChoices(entries, symbol).includes(baseTimeframe(p.timeframe) || nativeTimeframe(entries, symbol) || "") ? p.timeframe : "" }
+            { ...p, symbol, timeframe: p.timeframe && choicesFor(entries, symbol).includes(baseTimeframe(p.timeframe) || nativeFor(entries, symbol) || "") ? p.timeframe : "" }
           : p,
       ),
     );
@@ -229,7 +233,7 @@ export function App() {
   const renko = parseRenko(active.timeframe);
   /** Another base timeframe, keeping the bricks if the chart shows them. */
   const setBase = (tf: string) => setTimeframe(renko ? renkoTimeframe({ ...renko, base: tf }) : tf);
-  const canRenko = !FEEDS[active.symbol] && !entries.find((e) => e.symbol === active.symbol)?.recording && timeframeChoices(entries, active.symbol).length > 0;
+  const canRenko = !isFormula(active.symbol) && !FEEDS[active.symbol] && !entries.find((e) => e.symbol === active.symbol)?.recording && choicesFor(entries, active.symbol).length > 0;
   /** Renko bricks on the active chart (a set height, or null to choose one), or time bars. */
   const setRenko = (on: { size: number | null } | null) => setTimeframe(on ? renkoTimeframe({ ...on, base: baseTimeframe(active.timeframe) }) : baseTimeframe(active.timeframe));
   const chooseStyle = (v: string) => {
@@ -239,6 +243,59 @@ export function App() {
   };
 
   const setIndicators = (items: ActiveIndicator[]) => updatePanel(active.id, { indicators: items });
+
+  // Formulas are read by a module of their own, loaded when first needed.
+  useFormulas(palette !== null || panels.some((p) => isFormula(p.symbol) || p.indicators.some((i) => i.spec.formula)));
+  /** Add a formula to the active chart. */
+  const addFormula = (text: string) => {
+    const info = checkFormula(text);
+    if (info && "names" in info) setIndicators([...active.indicators, newFormula(text, info, active.indicators)]);
+  };
+  /** Draw another symbol over the active chart, from the same start. */
+  const compareWith = (symbol: string) => {
+    const text = isFormula(symbol) ? formulaOf(symbol) : nameOf(symbol);
+    setIndicators([...active.indicators, newFormula(text, { names: [text], onPrice: true }, active.indicators, "compare")]);
+    // Prices of two symbols seldom share a scale: change since the left edge does.
+    if (scale === "linear" || scale === "log") setScale("percent");
+  };
+  const formulaRows = (query: string, compare: boolean): PaletteItem[] => {
+    const text = query.trim().replace(/^=/, "").trim();
+    if (!text || !looksLikeFormula(query)) return [];
+    const wrong = problemWith(entries, text);
+    if (wrong) return [{ id: "wrong", label: wrong, note: true }];
+    const info = checkFormula(text);
+    if (!info || !("names" in info)) return [];
+    if (compare) return [{ id: `=${text}`, label: `Compare with ${text}` }];
+    return [
+      ...(info.symbols.length && info.names.length === 1 ? [{ id: `=${text}`, label: `Chart ${text}`, detail: "as the main series" }] : []),
+      { id: `add:${text}`, label: `Add ${text}`, detail: info.onPrice ? "over the price" : "in its own pane" },
+    ];
+  };
+  const pickSymbol = (id: string) => (id.startsWith("add:") ? addFormula(id.slice(4)) : setSymbol(id));
+  const formulaHelp = (query: string) => {
+    // The function being typed, else what formulas can do.
+    const word = /([a-z_][a-z0-9_]*)\(?[^()]*$/i.exec(query)?.[1]?.toLowerCase();
+    const all = formulaFunctions();
+    const fits = word && looksLikeFormula(query) ? all.filter(([n]) => n.startsWith(word)).slice(0, 4) : [];
+    return (
+      <div className="palette-help muted small">
+        {fits.length ? (
+          fits.map(([n, args, about]) => (
+            <div key={n}>
+              <code>
+                {n}({args})
+              </code>{" "}
+              {about}
+            </div>
+          ))
+        ) : (
+          <div>
+            Formulas work here too: <code>TCS / INFY</code>, <code>"NIFTY 50" * 2</code>, <code>ema(9) - ema(21)</code>, <code>BINANCE:SOLUSDT</code>. Shift+Enter compares.
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // The `ind` URL parameter applies to the first chart once the catalog is known.
   const indApplied = useRef(false);
@@ -300,9 +357,9 @@ export function App() {
       active: Math.max(0, panels.findIndex((p) => p.id === activeId)),
       panels: panels.map((p) => ({ symbol: p.symbol, timeframe: p.timeframe, indicators: p.indicators })),
       link,
-      look: { style, scale, volume, theme, dataHealth, profiles, flow },
+      look: { style, scale, volume, theme, dataHealth, profiles, flow, patterns },
     }),
-    [count, panels, activeId, link, style, scale, volume, theme, dataHealth, profiles, flow],
+    [count, panels, activeId, link, style, scale, volume, theme, dataHealth, profiles, flow, patterns],
   );
   useAutoSave(restored && panels.every((p) => p.symbol) ? workspace : null);
 
@@ -320,7 +377,7 @@ export function App() {
   const openAnalysis = (symbol: string, tf: string, range: [number, number] | null) => {
     const id = active.id;
     shown.current.set(id, null);
-    updatePanel(id, { symbol, timeframe: tf === nativeTimeframe(entries, symbol) || !timeframeChoices(entries, symbol).includes(baseTimeframe(tf)) ? "" : tf });
+    updatePanel(id, { symbol, timeframe: tf === nativeFor(entries, symbol) || !choicesFor(entries, symbol).includes(baseTimeframe(tf)) ? "" : tf });
     if (!range) return;
     const end = Date.now() + 10_000;
     const wait = () => {
@@ -376,12 +433,12 @@ export function App() {
     { id: "next", label: "Next chart", detail: "Alt+→", group: "Chart", run: () => activate(1) },
     { id: "prev", label: "Previous chart", detail: "Alt+←", group: "Chart", run: () => activate(-1) },
     ...(desktop ? [{ id: "data", label: "Data sources: Kite, NSE and MCX bhavcopy", group: "Data", run: () => setDataOpen(true) }] : []),
-    ...timeframeChoices(entries, active.symbol).map((tf) => ({
+    ...choicesFor(entries, active.symbol).map((tf) => ({
       id: `tf:${tf}`,
       label: `Timeframe: ${TIMEFRAMES.find((t) => t.tf === tf)?.title ?? tf}`,
       group: "Timeframe",
       keywords: tf,
-      run: () => setBase(tf === nativeTimeframe(entries, active.symbol) ? "" : tf),
+      run: () => setBase(tf === nativeFor(entries, active.symbol) ? "" : tf),
     })),
     { id: "watch", label: watchOpen ? "Hide watchlist" : "Show watchlist", detail: "Alt+W", group: "Chart", run: () => toggleWatch() },
     { id: "analyses", label: analysesOpen ? "Hide analyses" : "Analyses: save, look back, share", group: "Drawings", keywords: "template pattern target publish png", run: () => toggleAnalyses() },
@@ -409,8 +466,11 @@ export function App() {
       ] as Array<[ChartStyle, string]>
     ).map(([v, n]) => ({ id: `style-${v}`, label: `Style: ${n}`, group: "Look", run: () => chooseStyle(v) })),
     ...(canRenko ? [{ id: "style-renko", label: "Style: Renko", group: "Look", keywords: "bricks", run: () => chooseStyle("renko") }] : []),
-    ...(["linear", "log", "percent"] as ScaleName[]).map((v) => ({ id: `scale-${v}`, label: `Scale: ${v}`, group: "Look", run: () => setScale(v) })),
+    ...(["linear", "log", "percent", "indexed"] as ScaleName[]).map((v) => ({ id: `scale-${v}`, label: `Scale: ${v === "indexed" ? "indexed to 100" : v}`, group: "Look", run: () => setScale(v) })),
     ...(["overlay", "pane", "hidden"] as VolumeMode[]).map((v) => ({ id: `volume-${v}`, label: `Volume: ${v === "pane" ? "own pane" : v}`, group: "Look", run: () => setVolume(v) })),
+    { id: "compare", label: "Compare with another symbol…", group: "Chart", keywords: "overlay relative percent versus", run: () => setPalette({ kind: "compare", query: "" }) },
+    { id: "formula", label: "Formula…", group: "Chart", keywords: "expression ratio spread custom indicator", run: () => setPalette({ kind: "symbol", query: "=" }) },
+    { id: "patterns", label: patterns.on ? "Hide candlestick patterns" : "Find candlestick patterns", group: "Look", keywords: "doji hammer engulfing star ta-lib", run: () => setPatterns((p) => ({ ...p, on: !p.on })) },
     { id: "health", label: dataHealth ? "Hide data health" : "Show data health (gaps, suspect bars)", group: "Look", run: () => setDataHealth((h) => !h) },
     { id: "profile-visible", label: profiles.edge === "visible" ? "Hide visible-range volume profile" : "Volume profile of the visible range", group: "Look", keywords: "vrvp poc", run: () => setProfiles((p) => ({ ...p, edge: p.edge === "visible" ? "off" : "visible" })) },
     { id: "profile-market", label: profiles.sessions === "market" ? "Hide Market Profile" : "Market Profile (TPO)", group: "Look", keywords: "tpo letters", run: () => setProfiles((p) => ({ ...p, sessions: p.sessions === "market" ? "off" : "market" })) },
@@ -453,8 +513,8 @@ export function App() {
 
   // Ctrl+K: commands. Typing a letter or digit outside a text field: symbol search.
   // ---- MCP bridge: commands from an AI assistant, run on the active chart (view-only) ----
-  const latest = useRef({ active, entries, catalog, drawState: drawStates[active.id] ?? null, stats, setSymbol, setTimeframe, setIndicators });
-  latest.current = { active, entries, catalog, drawState: drawStates[active.id] ?? null, stats, setSymbol, setTimeframe, setIndicators };
+  const latest = useRef({ active, entries, catalog, drawState: drawStates[active.id] ?? null, stats, scale, patterns, setSymbol, setTimeframe, setIndicators });
+  latest.current = { active, entries, catalog, drawState: drawStates[active.id] ?? null, stats, scale, patterns, setSymbol, setTimeframe, setIndicators };
   const mcpRun = useRef<BridgeHandler>(async () => null);
   mcpRun.current = async (cmd, args) => {
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -475,9 +535,11 @@ export function App() {
       const v = views.current.get(a.id);
       return {
         symbol: a.symbol,
-        timeframe: d?.timeframe || a.timeframe || nativeTimeframe(es, a.symbol) || "",
-        timeframes: timeframeChoices(es, a.symbol),
-        indicators: a.indicators.map((i) => ({ id: i.spec.kind, params: i.spec.params })),
+        timeframe: d?.timeframe || a.timeframe || nativeFor(es, a.symbol) || "",
+        timeframes: choicesFor(es, a.symbol),
+        indicators: a.indicators.map((i) => ({ id: i.spec.kind, params: i.spec.params, ...(i.spec.formula ? { formula: i.spec.formula } : {}) })),
+        scale: L().scale,
+        patterns: L().patterns.on,
         drawings: drawState?.doc.drawings.length ?? 0,
         last: st?.last ?? null,
         bars: d ? { count: d.bars, first: fmt(d.first), last: fmt(d.last) } : null,
@@ -500,10 +562,10 @@ export function App() {
         }
         const tfArg = str("timeframe");
         const tf = tfArg ? normTf(tfArg) : null;
-        if (tf && !timeframeChoices(es, e.symbol).includes(tf)) throw new Error(`${e.symbol} can be shown at ${timeframeChoices(es, e.symbol).join(", ")}, not ${tf}`);
+        if (tf && !choicesFor(es, e.symbol).includes(tf)) throw new Error(`${e.symbol} can be shown at ${choicesFor(es, e.symbol).join(", ")}, not ${tf}`);
         shown.current.set(id, null);
         L().setSymbol(e.symbol);
-        if (tf) L().setTimeframe(tf === nativeTimeframe(es, e.symbol) ? "" : tf);
+        if (tf) L().setTimeframe(tf === nativeFor(es, e.symbol) ? "" : tf);
         const ok = await waitFor(() => data()?.symbol === e.symbol, 10_000);
         return { message: ok ? `Opened ${e.symbol}.` : `Opening ${e.symbol} (still loading).`, state: state() };
       }
@@ -515,6 +577,35 @@ export function App() {
         L().setIndicators([...before, newIndicator(def, before, params.length ? params : undefined)]);
         await waitFor(() => L().active.indicators.length > before.length, 2000);
         return { message: `Added ${def.name}${params.length ? ` (${params.join(", ")})` : ""}.`, state: state() };
+      }
+      case "add_formula": {
+        const text = (str("formula") ?? "").trim();
+        for (const [k, v] of Object.entries({ scale: ["linear", "log", "percent", "indexed"], as: ["indicator", "compare", "own_scale", "chart"] })) {
+          if (str(k) && !v.includes(str(k)!)) throw new Error(`${k} must be one of ${v.join(", ")}`);
+        }
+        await formulasReady();
+        const wrong = problemWith(L().entries, text);
+        if (wrong) throw new Error(wrong);
+        const info = checkFormula(text);
+        if (!text || !info || !("names" in info)) throw new Error("give a formula");
+        const as = str("as") ?? "indicator";
+        if (as === "chart") {
+          if (!info.symbols.length || info.names.length !== 1) throw new Error("to chart a formula it must be one line and name a symbol");
+          L().setSymbol(`=${text}`);
+        } else {
+          const items = L().active.indicators;
+          L().setIndicators([...items, newFormula(text, info, items, as === "compare" ? "compare" : as === "own_scale" ? "own" : undefined)]);
+        }
+        const want = (str("scale") as ScaleName | null) ?? (as === "compare" && L().scale !== "indexed" ? "percent" : null);
+        if (want) setScale(want);
+        await sleep(1500);
+        return { message: as === "chart" ? `Charting ${text}.` : `Added ${text}.`, state: state() };
+      }
+      case "patterns": {
+        const which = str("which") ?? "all";
+        setPatterns(parsePatterns({ on: args.on !== false, which, everyday: args.everyday === true }));
+        await sleep(300);
+        return { message: args.on === false ? "Patterns are hidden." : "Patterns are named on the chart.", state: state() };
       }
       case "remove_indicators": {
         const which = str("id");
@@ -611,7 +702,7 @@ export function App() {
     } else if (e.altKey && !e.ctrlKey && e.key.toLowerCase() === "r" && !e.shiftKey) {
       e.preventDefault();
       toggleReplay();
-    } else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && !e.defaultPrevented && /^[a-z0-9]$/i.test(e.key)) {
+    } else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && !e.defaultPrevented && /^[a-z0-9="]$/i.test(e.key)) {
       e.preventDefault();
       setPalette({ kind: "symbol", query: e.key });
     }
@@ -626,8 +717,8 @@ export function App() {
   const sendDrawing = (c: DrawingCommand) => handles.current.get(active.id)?.drawing(c);
   const message = messages[active.id] ?? null;
   const { info, error } = infos[active.id] ?? { info: null, error: null };
-  const tfChoices = timeframeChoices(entries, active.symbol);
-  const currentTf = baseTimeframe(active.timeframe) || nativeTimeframe(entries, active.symbol) || "";
+  const tfChoices = choicesFor(entries, active.symbol);
+  const currentTf = baseTimeframe(active.timeframe) || nativeFor(entries, active.symbol) || "";
   const layout = LAYOUTS.find((l) => l.count === count) ?? LAYOUTS[0]!;
 
   return (
@@ -649,7 +740,7 @@ export function App() {
                 className={currentTf === t.tf ? "on" : ""}
                 title={t.title}
                 aria-pressed={currentTf === t.tf}
-                onClick={() => setBase(t.tf === nativeTimeframe(entries, active.symbol) ? "" : t.tf)}
+                onClick={() => setBase(t.tf === nativeFor(entries, active.symbol) ? "" : t.tf)}
               >
                 {t.label}
               </button>
@@ -694,6 +785,7 @@ export function App() {
             <option value="linear">Linear</option>
             <option value="log">Log</option>
             <option value="percent">Percent</option>
+            <option value="indexed">Indexed to 100</option>
           </select>
         </label>
         <label>
@@ -704,6 +796,10 @@ export function App() {
             <option value="hidden">Hidden</option>
           </select>
         </label>
+        <button type="button" title="Draw another symbol on this chart" onClick={() => setPalette({ kind: "compare", query: "" })}>
+          Compare
+        </button>
+        <PatternsButton value={patterns} onChange={setPatterns} />
         <IndicatorMenu catalog={catalog} items={active.indicators} onChange={setIndicators} />
         <ProfilesMenu value={profiles} onChange={setProfiles} />
         <OrderFlowMenu
@@ -893,10 +989,25 @@ export function App() {
         {palette?.kind === "symbol" && (
           <Palette
             title="Symbol search"
-            placeholder="Search symbols"
+            placeholder="Symbol or formula"
             items={symbolItems}
             initialQuery={palette.query}
-            onPick={setSymbol}
+            extra={(q) => formulaRows(q, false)}
+            second={{ label: "Compare", can: (id) => !id.startsWith("add:") && comparable(id), run: compareWith }}
+            help={formulaHelp}
+            onPick={pickSymbol}
+            onClose={() => setPalette(null)}
+          />
+        )}
+        {palette?.kind === "compare" && (
+          <Palette
+            title="Compare"
+            placeholder={`Compare ${labelOf(active.symbol)} with a symbol or formula`}
+            items={symbolItems.filter((i) => comparable(i.id) && i.id !== active.symbol)}
+            initialQuery={palette.query}
+            extra={(q) => formulaRows(q, true)}
+            help={formulaHelp}
+            onPick={compareWith}
             onClose={() => setPalette(null)}
           />
         )}

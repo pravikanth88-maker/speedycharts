@@ -242,13 +242,14 @@ impl ChartEngine {
         Ok(())
     }
 
-    /// Price scale: "linear", "log" or "percent".
+    /// Price scale: "linear", "log", "percent" or "indexed" (the view starts at 100).
     #[wasm_bindgen(js_name = setScale)]
     pub fn set_scale(&mut self, mode: &str) -> Result<(), JsValue> {
         let m = match mode {
             "linear" => ScaleMode::Linear,
             "log" => ScaleMode::Log,
             "percent" => ScaleMode::Percent,
+            "indexed" => ScaleMode::Indexed,
             other => return Err(JsValue::from_str(&format!("unknown scale '{other}'"))),
         };
         self.engine.set_scale_mode(m);
@@ -283,14 +284,60 @@ impl ChartEngine {
         on_kind: Option<String>,
         on_params: Option<Vec<f64>>,
         on_output: Option<u32>,
+        formula: Option<String>,
+        scale: Option<String>,
     ) -> Result<(), JsValue> {
-        let on = on_kind.map(|kind| speedycharts_engine::StudySource {
-            kind,
-            params: on_params.unwrap_or_default(),
-            output: on_output.unwrap_or(0) as usize,
-        });
+        use speedycharts_engine::{StudyOptions, StudyScale, StudySource};
+        let options = StudyOptions {
+            overlay,
+            on: on_kind.map(|kind| StudySource {
+                kind,
+                params: on_params.unwrap_or_default(),
+                output: on_output.unwrap_or(0) as usize,
+            }),
+            formula,
+            scale: match scale.as_deref() {
+                None | Some("price") => StudyScale::Price,
+                Some("compare") => StudyScale::Compare,
+                Some("own") => StudyScale::Own,
+                Some(other) => return Err(JsValue::from_str(&format!("unknown scale '{other}'"))),
+            },
+        };
         self.engine
-            .set_study(id, kind, &params, &colors, overlay, on.as_ref())
+            .set_study(id, kind, &params, &colors, &options)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// The bars of another symbol, for the formulas that read it; with `tail`, its newer bars
+    /// only, replacing what it had from `time[0]` on.
+    #[wasm_bindgen(js_name = setSymbol)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_symbol(
+        &mut self,
+        name: &str,
+        tail: bool,
+        time: Vec<f64>,
+        open: Vec<f64>,
+        high: Vec<f64>,
+        low: Vec<f64>,
+        close: Vec<f64>,
+        volume: Vec<f64>,
+    ) -> Result<(), JsValue> {
+        let time = time.into_iter().map(|t| t as i64).collect();
+        let bars = Bars::new(time, open, high, low, close, volume).map_err(err)?;
+        if tail {
+            self.engine.update_symbol(name, &bars);
+        } else {
+            self.engine.set_symbol(name, bars);
+        }
+        Ok(())
+    }
+
+    /// Name candlestick patterns on the chart, as JSON (`PatternConfig`).
+    #[wasm_bindgen(js_name = setPatterns)]
+    pub fn set_patterns(&mut self, json: &str) -> Result<(), JsValue> {
+        self.engine
+            .set_patterns(json)
             .map_err(|e| JsValue::from_str(&e))
     }
 

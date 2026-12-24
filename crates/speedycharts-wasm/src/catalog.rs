@@ -64,9 +64,11 @@ pub fn catalog_json() -> String {
                 .map(|(lo, hi)| format!("[{},{}]", num(lo), num(hi)))
                 .unwrap_or_else(|| "null".into());
             format!(
-                "{{\"id\":{},\"name\":{},\"overlay\":{},\"params\":[{}],\"outputs\":[{}],\"levels\":[{}],\"range\":{}}}",
+                "{{\"id\":{},\"name\":{},\"group\":{},\"formula\":{},\"overlay\":{},\"params\":[{}],\"outputs\":[{}],\"levels\":[{}],\"range\":{}}}",
                 json_str(d.id),
                 json_str(d.name),
+                json_str(d.group),
+                json_str(d.formula),
                 d.overlay,
                 params.join(","),
                 outputs.join(","),

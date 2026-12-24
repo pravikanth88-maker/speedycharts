@@ -24,6 +24,7 @@ mod drawings;
 mod flow;
 mod health;
 mod layout;
+pub mod patterns;
 mod plan;
 mod profiles;
 mod studies;
@@ -42,8 +43,8 @@ use speedycharts_model::{Bars, TimeScale, scale};
 use speedycharts_render::{BarStyle, ChartFrame, ChunkKind, Draw, Rect, Shapes};
 pub use speedycharts_render::{Gpu, RenderError, Renderer, RendererInfo};
 use std::borrow::Cow;
-use studies::Study;
-pub use studies::StudySource;
+use studies::{Study, Symbols};
+pub use studies::{StudyOptions, StudyScale, StudySource};
 pub use theme::Theme;
 
 /// Latest input as seen by the host. Positions are in CSS pixels relative to the canvas.
@@ -282,6 +283,9 @@ pub struct Engine {
     front: Vec<Rect>,
     draws: Vec<Draw>,
     studies: Vec<Study>,
+    /// Bars of the symbols that formulas read.
+    symbols: Symbols,
+    patterns: patterns::Patterns,
     /// The last bar is still forming (live data): indicator values on it are drawn as
     /// provisional.
     forming: bool,
@@ -366,6 +370,8 @@ impl Engine {
             front: Vec::new(),
             draws: Vec::new(),
             studies: Vec::new(),
+            symbols: Symbols::new(),
+            patterns: patterns::Patterns::default(),
             forming: false,
             feed: None,
             now_ms: 0.0,
@@ -516,23 +522,22 @@ impl Engine {
         }
     }
 
-    /// Show an indicator (`kind` is an id from `speedycharts_ta::catalog`) under the
-    /// caller's `id`, replacing what that id showed before. Missing parameters and
-    /// colours take their defaults; `overlay` overrides where it is drawn. Values are
-    /// recomputed only when the kind or parameters change.
+    /// Show an indicator (`kind` is an id from `speedycharts_ta::catalog`, or `formula`) under
+    /// the caller's `id`, replacing what that id showed before. Missing parameters and
+    /// colours take their defaults. Values are recomputed only when what it computes changes.
     pub fn set_study(
         &mut self,
         id: u32,
         kind: &str,
         params: &[f64],
         colors: &[String],
-        overlay: Option<bool>,
-        on: Option<&StudySource>,
+        options: &StudyOptions,
     ) -> Result<(), String> {
-        let mut next = Study::new(id, kind, params, colors, overlay, on)?;
+        let mut next = Study::new(id, kind, params, colors, options, &mut self.symbols)?;
         match self.studies.iter().position(|s| s.id == id) {
             Some(i)
                 if self.studies[i].def.id == next.def.id
+                    && self.studies[i].def.name == next.def.name
                     && self.studies[i].params == next.params
                     && self.studies[i].same_source(&next) =>
             {
@@ -551,6 +556,47 @@ impl Engine {
             }
         }
         self.sync_study_panes();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// The bars of another symbol, for the formulas that read it.
+    pub fn set_symbol(&mut self, name: &str, bars: Bars) {
+        self.symbols.entry(name.to_string()).or_default().set(bars);
+        for i in 0..self.studies.len() {
+            if self.studies[i].reads(name) {
+                self.compute_study(i);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Newer bars of another symbol: replaces its bars from `tail`'s first time on. Ignored
+    /// before [`Engine::set_symbol`].
+    pub fn update_symbol(&mut self, name: &str, tail: &Bars) {
+        let (Some(&first), Some(o)) = (tail.time.first(), self.symbols.get(name)) else {
+            return;
+        };
+        if o.is_empty() {
+            return;
+        }
+        o.update(tail);
+        let from = first - o.slack();
+        let bars = &self.source.bars;
+        let Some(last) = bars.len().checked_sub(1) else {
+            return;
+        };
+        let from = bars.time.partition_point(|&t| t < from).min(last);
+        let ks = self.level_ks();
+        for s in self.studies.iter_mut().filter(|s| s.reads(name)) {
+            s.update(&self.source.bars, &ks, from, &mut self.renderer);
+        }
+        self.dirty = true;
+    }
+
+    /// Name candlestick patterns on the chart, as JSON ([`patterns::PatternConfig`]).
+    pub fn set_patterns(&mut self, json: &str) -> Result<(), String> {
+        self.patterns.config = serde_json::from_str(json).map_err(|e| e.to_string())?;
         self.dirty = true;
         Ok(())
     }
@@ -631,6 +677,7 @@ impl Engine {
         let following = self.time.right >= old_n as f64 - 1.0;
         let from = self.source.bars.splice_tail(tail);
         self.profiles.changed(from);
+        self.patterns.changed(from);
         self.flow.bars_changed(from);
         let n = self.source.bars.len();
         self.source
@@ -742,6 +789,10 @@ impl Engine {
             if !v.is_empty() {
                 out += &format!("; {} {}", s.title(), v.join(", "));
             }
+        }
+        let names = self.patterns.at(&self.source.bars, i);
+        if !names.is_empty() {
+            out += &format!("; patterns {}", names.join(", "));
         }
         Some((t, out))
     }
@@ -1246,6 +1297,7 @@ impl Engine {
 
     fn set_bars_keep_view(&mut self, bars: Bars, info: SeriesInfo, reset_view: bool) {
         self.profiles.reset();
+        self.patterns.changed(0);
         self.flow.bars_changed(0);
         self.has_volume = bars.max_volume(0, bars.len()) > 0.0;
         self.intraday = scale::is_intraday(&bars.time);

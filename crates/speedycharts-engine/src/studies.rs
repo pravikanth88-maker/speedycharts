@@ -5,7 +5,9 @@ use crate::data::{Chunk, free_levels, sync_levels};
 use speedycharts_model::Bars;
 use speedycharts_render::{ChunkKind, ChunkSink, SERIES_GAP};
 use speedycharts_ta as ta;
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// What a study is computed from when that isn't the price: an output of an indicator.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,6 +16,83 @@ pub struct StudySource {
     pub kind: String,
     pub params: Vec<f64>,
     pub output: usize,
+}
+
+/// The scale of a study drawn over the price.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StudyScale {
+    /// The chart's.
+    #[default]
+    Price,
+    /// The chart's, starting where the price starts when that is relative (percent, or
+    /// indexed to 100): another symbol to compare with.
+    Compare,
+    /// Its own, filling the pane.
+    Own,
+}
+
+/// What a study may have besides its kind, parameters and colours.
+#[derive(Clone, Debug, Default)]
+pub struct StudyOptions {
+    /// Drawn over the price, or in its own pane; as the indicator says when None.
+    pub overlay: Option<bool>,
+    pub on: Option<StudySource>,
+    /// The text of a `formula` (`speedycharts_ta::formula`).
+    pub formula: Option<String>,
+    pub scale: StudyScale,
+}
+
+/// Other symbols' bars, by the name formulas use.
+pub(crate) type Symbols = HashMap<String, Arc<ta::formula::Other>>;
+
+const LINES: [&str; ta::formula::MAX_OUTPUTS] = [
+    "#2962ff", "#ff9800", "#ab47bc", "#26a69a", "#ef5350", "#fdd835", "#00bcd4", "#ec407a",
+    "#8d6e63", "#7e57c2", "#9ccc65", "#787b86",
+];
+
+/// A formula as an indicator. Each text is kept once, as the catalogue's entries are.
+fn formula_def(text: &str, p: &ta::formula::Program) -> &'static ta::Def {
+    static KNOWN: LazyLock<Mutex<HashMap<String, &'static ta::Def>>> =
+        LazyLock::new(Default::default);
+    let mut known = KNOWN.lock().expect("no panic while held");
+    if let Some(d) = known.get(text) {
+        return d;
+    }
+    let keep = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
+    let shown = |s: &str| {
+        // A symbol alone needs no quotes to be read.
+        let inner = s.trim_matches('"');
+        keep(if inner.contains('"') { s } else { inner })
+    };
+    let outputs: Vec<ta::OutputDef> = p
+        .names
+        .iter()
+        .zip(LINES)
+        .map(|(n, color)| ta::OutputDef {
+            name: shown(n),
+            plot: ta::Plot::Line,
+            color,
+        })
+        .collect();
+    let d: &'static ta::Def = Box::leak(Box::new(ta::Def {
+        id: "formula",
+        name: shown(text),
+        group: "Formulas",
+        overlay: p.on_price,
+        params: &[],
+        outputs: Box::leak(outputs.into_boxed_slice()),
+        levels: &[],
+        range: None,
+        formula: "",
+    }));
+    known.insert(text.to_string(), d);
+    d
+}
+
+/// A study's formula, ready to run from the first bar, and the symbols it reads.
+struct Compiled {
+    start: ta::formula::Formula,
+    symbols: Vec<String>,
 }
 
 /// One indicator on the chart.
@@ -30,6 +109,8 @@ pub(crate) struct Study {
     pub overlay: bool,
     /// Computed from this indicator instead of the price, with its parameters filled in.
     pub on: Option<(&'static ta::Def, Vec<f64>, usize)>,
+    pub scale: StudyScale,
+    formula: Option<Compiled>,
     /// The study whose pane it is drawn in, when that is not its own.
     pub host: Option<u32>,
     /// The indicator fed bar by bar; holds the values per output, one per bar. None
@@ -53,23 +134,6 @@ pub(crate) fn parse_color(css: &str) -> Option<[f32; 4]> {
         .map(|c| c.map(|v| v as f32 / 255.0))
 }
 
-/// Every parameter: given or default, within its limits.
-fn effective(def: &ta::Def, params: &[f64]) -> Vec<f64> {
-    def.params
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let v = params
-                .get(i)
-                .copied()
-                .filter(|v| v.is_finite())
-                .unwrap_or(p.default);
-            let v = if p.integer { v.round() } else { v };
-            v.clamp(p.min, p.max)
-        })
-        .collect()
-}
-
 fn titled(def: &ta::Def, params: &[f64]) -> String {
     let mut t = def.name.to_string();
     for (v, p) in params.iter().zip(def.params) {
@@ -83,24 +147,47 @@ fn titled(def: &ta::Def, params: &[f64]) -> String {
 }
 
 impl Study {
-    /// Build a study. `colors` override the defaults per output (invalid ones are
-    /// ignored); `overlay` overrides the indicator's default placement.
+    /// Build a study. `colors` override the defaults per output (invalid ones are ignored).
+    /// Symbols of a formula that `symbols` lacks are added to it, empty for now.
     pub fn new(
         id: u32,
         kind: &str,
         params: &[f64],
         colors: &[String],
-        overlay: Option<bool>,
-        on: Option<&StudySource>,
+        options: &StudyOptions,
+        symbols: &mut Symbols,
     ) -> Result<Self, String> {
-        let def = ta::def(kind).ok_or_else(|| format!("unknown indicator '{kind}'"))?;
-        let params = effective(def, params);
-        let on = match on {
+        let mut formula = None;
+        let def = if kind == "formula" {
+            let text = options.formula.as_deref().unwrap_or("").trim();
+            let compile = || {
+                ta::formula::compile(text, &[], &|s| symbols.get(s).cloned())
+                    .map_err(|e| e.to_string())
+            };
+            let mut p = compile()?;
+            if p.symbols.iter().any(|s| !symbols.contains_key(s)) {
+                for s in &p.symbols {
+                    symbols.entry(s.clone()).or_default();
+                }
+                p = ta::formula::compile(text, &[], &|s| symbols.get(s).cloned())
+                    .map_err(|e| e.to_string())?;
+            }
+            let def = formula_def(text, &p);
+            formula = Some(Compiled {
+                start: p.formula,
+                symbols: p.symbols,
+            });
+            def
+        } else {
+            ta::def(kind).ok_or_else(|| format!("unknown indicator '{kind}'"))?
+        };
+        let params = def.settings(params);
+        let on = match options.on.as_ref().filter(|_| formula.is_none()) {
             Some(o) => {
                 let d =
                     ta::def(&o.kind).ok_or_else(|| format!("unknown indicator '{}'", o.kind))?;
                 let output = o.output.min(d.outputs.len() - 1);
-                Some((d, effective(d, &o.params), output))
+                Some((d, d.settings(&o.params), output))
             }
             None => None,
         };
@@ -127,8 +214,12 @@ impl Study {
             colors,
             gpu_colors,
             // Values on another indicator's scale belong where that one is drawn.
-            overlay: overlay.unwrap_or(def.overlay && on.as_ref().is_none_or(|o| o.0.overlay)),
+            overlay: options
+                .overlay
+                .unwrap_or(def.overlay && on.as_ref().is_none_or(|o| o.0.overlay)),
             on,
+            scale: options.scale,
+            formula,
             host: None,
             live: None,
             given: None,
@@ -153,6 +244,8 @@ impl Study {
             gpu_colors,
             overlay: false,
             on: None,
+            scale: StudyScale::Price,
+            formula: None,
             host: None,
             live: None,
             given: Some(vec![Vec::new(); def.outputs.len()]),
@@ -196,7 +289,17 @@ impl Study {
         key(self) == key(other)
     }
 
+    /// Whether it reads another symbol's bars.
+    pub fn reads(&self, symbol: &str) -> bool {
+        self.formula
+            .as_ref()
+            .is_some_and(|f| f.symbols.iter().any(|s| s == symbol))
+    }
+
     fn indicator(&self) -> Box<dyn ta::Indicator> {
+        if let Some(f) = &self.formula {
+            return Box::new(f.start.clone());
+        }
         let make = |d: &ta::Def, p: &[f64]| ta::create(d.id, p).expect("validated in new");
         let ind = make(self.def, &self.params);
         match &self.on {
@@ -395,7 +498,15 @@ mod tests {
     #[test]
     fn levels_sample_the_last_bar_and_chunks_overlap() {
         let bars = synthetic::daily(CHUNK + 50, 100.0, 4);
-        let mut s = Study::new(1, "sma", &[1.0], &[], None, None).unwrap(); // SMA 1 = close
+        let mut s = Study::new(
+            1,
+            "sma",
+            &[1.0],
+            &[],
+            &StudyOptions::default(),
+            &mut Symbols::new(),
+        )
+        .unwrap(); // SMA 1 = close
         let mut sink = MemorySink::default();
         s.compute(&bars, &[1, 4], &mut sink);
         let l0 = &s.chunks[0][0];
@@ -414,7 +525,15 @@ mod tests {
     #[test]
     fn warmup_is_a_gap() {
         let bars = synthetic::daily(4, 100.0, 4);
-        let mut s = Study::new(1, "sma", &[3.0], &[], None, None).unwrap();
+        let mut s = Study::new(
+            1,
+            "sma",
+            &[3.0],
+            &[],
+            &StudyOptions::default(),
+            &mut Symbols::new(),
+        )
+        .unwrap();
         let mut sink = MemorySink::default();
         s.compute(&bars, &[1], &mut sink);
         let raw = sink.read::<f32>(ChunkKind::Series, s.chunks[0][0][0].id);
@@ -441,7 +560,15 @@ mod tests {
         };
         let mut bars = all.clone();
         bars.truncate(CHUNK - 300);
-        let mut s = Study::new(1, "macd", &[], &[], None, None).unwrap();
+        let mut s = Study::new(
+            1,
+            "macd",
+            &[],
+            &[],
+            &StudyOptions::default(),
+            &mut Symbols::new(),
+        )
+        .unwrap();
         let mut sink = MemorySink::default();
         s.compute(&bars, &ks(bars.len()), &mut sink);
         let mut n = bars.len();
@@ -452,7 +579,15 @@ mod tests {
             bars.truncate(n);
             s.update(&bars, &ks(n), from, &mut sink);
         }
-        let mut fresh = Study::new(1, "macd", &[], &[], None, None).unwrap();
+        let mut fresh = Study::new(
+            1,
+            "macd",
+            &[],
+            &[],
+            &StudyOptions::default(),
+            &mut Symbols::new(),
+        )
+        .unwrap();
         let mut sink2 = MemorySink::default();
         fresh.compute(&bars, &ks(n), &mut sink2);
         assert!(same_bits(s.columns(), fresh.columns()));
@@ -487,7 +622,14 @@ mod tests {
             params,
             output: 0,
         };
-        let new = |kind, on: Option<&StudySource>| Study::new(1, kind, &[], &[], None, on).unwrap();
+        let make = |kind, on: Option<&StudySource>| {
+            let options = StudyOptions {
+                on: on.cloned(),
+                ..Default::default()
+            };
+            Study::new(1, kind, &[], &[], &options, &mut Symbols::new())
+        };
+        let new = |kind, on: Option<&StudySource>| make(kind, on).unwrap();
         let rsi = new("rsi", None);
         let avg = new("ema", Some(&on("rsi", vec![])));
         assert_eq!(avg.title(), "EMA 20 of RSI 14");
@@ -498,12 +640,64 @@ mod tests {
         let of_ema = new("rsi", Some(&on("ema", vec![])));
         assert_eq!(of_ema.scale_def().id, "rsi");
         assert!(!new("ema", None).feeds(&of_ema));
-        assert!(Study::new(1, "ema", &[], &[], None, Some(&on("nope", vec![]))).is_err());
+        assert!(make("ema", Some(&on("nope", vec![]))).is_err());
+    }
+
+    #[test]
+    fn a_formula_reads_other_symbols_as_they_change() {
+        let bars = synthetic::intraday_minutes(600, 100.0, 9);
+        let mut symbols = Symbols::new();
+        let options = StudyOptions {
+            formula: Some("close / TCS; \"NIFTY 50\"".into()),
+            ..Default::default()
+        };
+        let mut s = Study::new(1, "formula", &[], &[], &options, &mut symbols).unwrap();
+        assert!(s.reads("TCS") && s.reads("NIFTY 50") && !s.reads("INFY"));
+        assert!(!s.overlay);
+        assert_eq!(s.def.outputs[1].name, "NIFTY 50");
+        let mut sink = MemorySink::default();
+        s.compute(&bars, &[1], &mut sink);
+        assert!(s.columns()[0].iter().all(|v| v.is_nan()));
+        symbols["TCS"].set(bars.clone());
+        s.compute(&bars, &[1], &mut sink);
+        assert!(s.columns()[0].iter().all(|&v| v == 1.0));
+        // The other symbol may come first, while the chart has no bars yet.
+        let mut early = Study::new(2, "formula", &[], &[], &options, &mut symbols).unwrap();
+        early.compute(&Bars::default(), &[1], &mut sink);
+        early.compute(&bars, &[1], &mut sink);
+        assert_eq!(early.columns()[0].len(), bars.len());
+        // A tick of the other symbol changes only the newest value.
+        let n = bars.len();
+        let mut tail = Bars::default();
+        tail.push(
+            bars.time[n - 1],
+            1.0,
+            1.0,
+            1.0,
+            bars.close[n - 1] * 2.0,
+            1.0,
+        );
+        symbols["TCS"].update(&tail);
+        s.update(&bars, &[1], n - 1, &mut sink);
+        assert_eq!((s.columns()[0][n - 1], s.columns()[0][n - 2]), (0.5, 1.0));
+        let bad = StudyOptions {
+            formula: Some("close +".into()),
+            ..Default::default()
+        };
+        assert!(Study::new(1, "formula", &[], &[], &bad, &mut symbols).is_err());
     }
 
     #[test]
     fn titles() {
-        let s = Study::new(1, "macd", &[], &[], None, None).unwrap();
+        let s = Study::new(
+            1,
+            "macd",
+            &[],
+            &[],
+            &StudyOptions::default(),
+            &mut Symbols::new(),
+        )
+        .unwrap();
         assert_eq!(s.title(), "MACD 12 26 9");
         assert!(!s.overlay);
         let b = Study::new(
@@ -511,8 +705,11 @@ mod tests {
             "bollinger",
             &[10.0, 2.5],
             &["#ff0000".into()],
-            Some(false),
-            None,
+            &StudyOptions {
+                overlay: Some(false),
+                ..Default::default()
+            },
+            &mut Symbols::new(),
         )
         .unwrap();
         assert_eq!(b.title(), "Bollinger Bands 10 2.5");
@@ -566,7 +763,15 @@ mod soak {
         let mut builder = BarBuilder::new(Interval::Seconds(1), Session::always(0), true);
         let mut sink = MemorySink::default();
         let mut bar_chunks = Vec::new();
-        let mut studies = [Study::new(0, study, &[], &[], None, None).unwrap()];
+        let mut studies = [Study::new(
+            0,
+            study,
+            &[],
+            &[],
+            &StudyOptions::default(),
+            &mut Symbols::new(),
+        )
+        .unwrap()];
         let ks = |s: &Series| -> Vec<usize> { (0..s.levels()).map(|j| s.level(j).k).collect() };
         let mut price = 100.0f64;
         let mut seed = 1u64;
@@ -633,7 +838,15 @@ mod soak {
         assert!(hi / lo < 1.25, "bytes per bar by hour: {per_bar:?}");
         // And the values equal a fresh computation over the final bars.
         for s in &studies {
-            let mut fresh = Study::new(99, s.def.id, &[], &[], None, None).unwrap();
+            let mut fresh = Study::new(
+                99,
+                s.def.id,
+                &[],
+                &[],
+                &StudyOptions::default(),
+                &mut Symbols::new(),
+            )
+            .unwrap();
             fresh.compute(&series.bars, &ks(&series), &mut MemorySink::default());
             for (a, b) in s.columns().iter().zip(fresh.columns()) {
                 assert!(

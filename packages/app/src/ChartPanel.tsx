@@ -32,6 +32,8 @@ import { convertDrawings, toShown, toTraded, type Basis } from "./series";
 import { ALERTS_EVENT, lineAt, askNotifyPermission, loadAlerts, makeAlert, notify, saveAlerts, triggered, type PriceAlert } from "./alerts";
 import { followLive, liveKey, useLiveStatus, type LiveSeed } from "./live";
 import { recentBars } from "./liveBars";
+import { followFormula, followSymbol, formulaOf, isFormula, nativeFor, symbolsOf, useFormulas } from "./formulas";
+import { baseTimeframe } from "./renko";
 import { FEEDS, DEMO, DEMO_1M, DEMO_INTRADAY } from "./sources";
 import type { ActiveIndicator } from "./Indicators";
 
@@ -95,6 +97,7 @@ interface Props {
 export function drawKeyOf(symbol: string, entries: DataEntry[]): string {
   const feed = FEEDS[symbol];
   if (feed) return feed.spec.kind === "binance" ? `binance/${feed.spec.symbol}` : "replay";
+  if (isFormula(symbol)) return `formula/${formulaOf(symbol)}`;
   return drawingKey(
     entries.find((e) => e.symbol === symbol),
     `demo/${symbol}`,
@@ -210,7 +213,7 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
   useEffect(() => {
     // Back to the theme's own colours: setting the theme again restores them.
     chartRef.current?.setLook(look);
-  }, [look.style, look.scale, look.volume, look.theme, look.lastBarForming, look.dataHealth, look.barColors, look.profiles, look.flow]);
+  }, [look.style, look.scale, look.volume, look.theme, look.lastBarForming, look.dataHealth, look.barColors, look.profiles, look.flow, look.patterns]);
 
   // Send indicator changes to the chart.
   useEffect(() => {
@@ -225,6 +228,28 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     }
     applied.current = next;
   }, [indicators, chartVersion]);
+
+  // Bars of the other symbols its formulas and comparisons read, in its timeframe.
+  const formulas = useFormulas(isFormula(symbol) || indicators.some((a) => a.spec.formula));
+  const others = JSON.stringify(formulas ? symbolsOf(indicators.map((a) => a.spec)) : []);
+  const showing = baseTimeframe(timeframe) || (nativeFor(entries, symbol) ?? "");
+  useEffect(() => {
+    const chart = chartRef.current;
+    const names = JSON.parse(others) as string[];
+    if (!chart || !names.length) return;
+    if (!showing || parseRule(timeframe)) {
+      ev.current.onMessage("Other symbols need a chart with a timeframe: a stored series or a Binance stream");
+      return;
+    }
+    const stops = names.map((name) =>
+      followSymbol(entries, name, showing, liveOn, {
+        onBars: (b) => chart.setSymbol(name, b),
+        onTail: (b) => chart.setSymbol(name, b, true),
+        onError: (m) => ev.current.onMessage(m),
+      }),
+    );
+    return () => stops.forEach((stop) => stop());
+  }, [others, showing, entries, liveOn, chartVersion, adjusted, rollMethod, rollDays]);
 
   // Drawings: save after each change once the user pauses; the state names its own key.
   const flushSave = () => {
@@ -340,6 +365,29 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
       chart.setFeed(feed.spec.kind === "binance" ? { ...feed.spec, flow: feedFlow, ...(rule ? { rule: timeframe } : timeframe ? { interval: timeframe } : {}) } : feed.spec);
       return;
     }
+    if (isFormula(symbol)) {
+      if (!formulas) return; // loads soon, and this runs again
+      const text = formulaOf(symbol);
+      return followFormula(entries, text, showing, liveOn, {
+        onBars: (b) => {
+          const t = b.time;
+          const n = t.length;
+          const info: ShownData = {
+            symbol,
+            timeframe: showing,
+            utcOffsetSecs: b.utcOffsetSecs,
+            bars: n,
+            first: t[0]!,
+            last: t[n - 1]!,
+            intraday: n > 1 && t[n - 1]! - t[n - 2]! < 86_400,
+          };
+          chart.setBars(b);
+          ev.current.onData?.(info);
+        },
+        onTail: (bars) => chart.updateLive({ source: "Formula", connected: true, ageMs: 0, bars }),
+        onError: (m) => ev.current.onMessage(m),
+      });
+    }
     if (symbol === DEMO) return chart.setSyntheticBars(5000, 7);
     if (symbol === DEMO_1M) return chart.setSyntheticBars(1_000_000, 7);
     if (symbol === DEMO_INTRADAY) return chart.setSyntheticBars(10 * 250 * 375, 7, true);
@@ -396,7 +444,7 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     return () => {
       cancelled = true;
     };
-  }, [symbol, timeframe, entries, chartVersion, reload, adjusted, rollMethod, rollDays, feedFlow]);
+  }, [symbol, timeframe, entries, chartVersion, reload, adjusted, rollMethod, rollDays, feedFlow, ...(isFormula(symbol) ? [formulas, showing, liveOn] : [null, null, null])]);
 
   // An option plan, with room to its right for all of it.
   useEffect(() => {

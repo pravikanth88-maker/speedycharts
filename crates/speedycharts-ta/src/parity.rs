@@ -398,7 +398,9 @@ fn param_sets(id: &str) -> Vec<Vec<f64>> {
 fn batch_matches_reference() {
     let daily = sample();
     let intraday = synthetic::intraday_minutes(375 * 8, 800.0, 5);
-    for d in catalog() {
+    // Those written as formulas are checked against pandas instead, by
+    // scripts/check_indicators.py, whose answers `golden_values_hold` keeps.
+    for d in crate::FIRST {
         let bars = if d.id == "vwap" { &intraday } else { &daily };
         for p in param_sets(d.id) {
             let got = batch(create(d.id, &p).unwrap(), bars);
@@ -420,7 +422,14 @@ fn warmup_is_the_first_valid_bar() {
             let first = (0..bars.len())
                 .find(|&i| cols.iter().any(|c| !c[i].is_nan()))
                 .unwrap();
-            assert_eq!(first, w, "{} {p:?}", d.id);
+            if d.id == "pivots" {
+                assert!(first >= w); // after the first day, week or month
+            } else if d.formula.is_empty() {
+                assert_eq!(first, w, "{} {p:?}", d.id);
+            } else {
+                // A formula only knows when it can start.
+                assert!(first >= w, "{} {p:?}: {first} {w}", d.id);
+            }
         }
     }
 }
@@ -564,4 +573,47 @@ fn an_indicator_on_another_matches_its_definition() {
     }
     let head = vec![want[0][..600].to_vec()];
     assert_columns("live", live.columns(), &head);
+}
+
+#[test]
+fn golden_values_hold() {
+    let bars = synthetic::daily(1500, 100.0, 11);
+    let mut lines = include_str!("golden.txt").lines().skip(1);
+    for d in catalog() {
+        let cols = batch(create(d.id, &[]).unwrap(), &bars);
+        let mut want = lines.next().unwrap().split(' ');
+        assert_eq!(want.next(), Some(d.id));
+        for (c, w) in cols.iter().zip(want) {
+            let v = c[bars.len() - 1];
+            match w.parse::<f64>() {
+                Ok(w) => assert!((v - w).abs() <= 1e-9 * w.abs().max(1.0), "{} {v} {w}", d.id),
+                Err(_) => assert!(v.is_nan(), "{} {v}", d.id),
+            }
+        }
+    }
+    for k in crate::patterns::KINDS {
+        let p = crate::patterns::Pattern::new(k.id).unwrap();
+        let c = &batch(Box::new(p), &bars)[0];
+        let count = |f: fn(&f64) -> bool| c.iter().copied().filter(f).count();
+        let got = format!("{} {} {}", k.id, count(|&v| v > 0.0), count(|&v| v < 0.0));
+        assert_eq!(lines.next(), Some(got.as_str()));
+    }
+}
+
+/// TA-Lib asks nothing of the size of the fifth candle.
+#[test]
+fn a_mat_hold_may_end_with_a_modest_candle() {
+    let mut bars = Bars::default();
+    let last = [(100, 140), (146, 141), (139, 134), (133, 127), (138, 149)];
+    for (i, (o, c)) in [(100, 110); 10].into_iter().chain(last).enumerate() {
+        let (o, c) = (f64::from(o), f64::from(c));
+        bars.time.push(i as i64 * 86_400);
+        bars.open.push(o);
+        bars.high.push(o.max(c));
+        bars.low.push(o.min(c));
+        bars.close.push(c);
+        bars.volume.push(1.0);
+    }
+    let p = crate::patterns::Pattern::new("cdlmathold").unwrap();
+    assert_eq!(batch(Box::new(p), &bars)[0][14], 100.0);
 }

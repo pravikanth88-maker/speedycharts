@@ -40,7 +40,8 @@ The engine is Rust, compiled to WebAssembly. It runs in a Web Worker and draws w
 | Live chart styles | 8: candles, hollow candles, OHLC bars, Heikin-Ashi, line, area, baseline, Renko |
 | Other chart types | 105 |
 | Drawing tools | 93 |
-| Indicators | 16, which can also be computed from one another |
+| Indicators | 143, which can also be computed from one another, plus your own formulas |
+| Candlestick patterns | 61, found and named on the chart |
 | Charts in one window | up to 8, with linked symbol, timeframe, crosshair and range |
 | Data sources | Binance, Zerodha Kite, NSE bhavcopy, MCX bhavcopy, CSV, Parquet |
 | Web widgets | 7 |
@@ -115,7 +116,7 @@ Lines include tests.
 | Crate | Lines | What it does |
 |---|---|---|
 | `speedycharts-model` | 3,100 | Bars, detail levels, camera and axis ticks, dates, price profiles, order-flow data |
-| `speedycharts-ta` | 2,000 | Indicators |
+| `speedycharts-ta` | 6,000 | Indicators, formulas, candlestick patterns |
 | `speedycharts-options` | 2,200 | Option prices, implied volatility, Greeks, plans, chain analytics |
 | `speedycharts-plot` | 8,700 | The 105 other chart types |
 | `speedycharts-draw` | 7,000 | Drawing tools, editor, undo, hit-testing |
@@ -258,7 +259,13 @@ For people who already run it. Bars go into two tables, `bars` and `series`. Bot
 
 ### Indicators
 
-Sixteen, listed in section 19. Each is one step function, used for history and for live bars. Tests compare them with independent calculations to within one part in a billion, check that live replay equals the full calculation bit for bit, and check that closed bars never change. An indicator can be computed from another, such as an EMA of an RSI.
+143, listed in section 19. Each is one step function, used for history and for live bars. Most are written as formulas in the language users type ([FORMULAS.md](FORMULAS.md)). Independent calculations agree for 141 of them (16 in the Rust tests, 117 with pandas, 8 more with TA-Lib); `pivots` and `vwap_bands` have no such check yet. Tests also check that live replay equals the full calculation bit for bit, and check that closed bars never change. An indicator can be computed from another, such as an EMA of an RSI.
+
+### Formulas, comparisons and patterns
+
+- The symbol search takes formulas over any stored or Binance symbols: `TCS / INFY`, `ema(9) - ema(21)`.
+- Other symbols can be drawn over the chart by actual price, percent change, indexed to 100, or on a scale of their own.
+- The Patterns button marks and names 61 candlestick patterns with TA-Lib's rules. They agree with TA-Lib's own output on every one of 400,000 generated bars.
 
 ### Drawings
 
@@ -300,7 +307,7 @@ The **Charts** window draws them from stored symbols, a pasted table or an examp
 
 | Works without the app | Needs the app open |
 |---|---|
-| `list_series`, `get_bars`, `list_indicators`, `indicator`, `snapshot`, `list_drawing_tools`, `list_chart_types`, `chart` | `app_status`, `open_chart`, `add_indicator`, `remove_indicators`, `draw_level`, `draw_trendline`, `draw`, `list_drawings`, `clear_drawings`, `set_visible_range`, `show_chart` |
+| `list_series`, `get_bars`, `list_indicators`, `indicator`, `formula`, `find_patterns`, `snapshot`, `list_drawing_tools`, `list_chart_types`, `chart` | `app_status`, `open_chart`, `add_indicator`, `add_formula`, `show_patterns`, `remove_indicators`, `draw_level`, `draw_trendline`, `draw`, `list_drawings`, `clear_drawings`, `set_visible_range`, `show_chart` |
 
 Pictures are drawn on the processor, so no window or graphics card is needed. For the live tools, the app must be opened with `?mcp=1` or switched on in the command palette. The link listens only on this computer and refuses other web pages. Nothing in it can place an order.
 
@@ -342,7 +349,7 @@ The first three limits are checked on every push.
 | The 105 chart types | Every example at two sizes, plus odd data and options |
 | Kite's live quotes | A local WebSocket server, including dropped connections |
 | ClickHouse | The Parquet store's tests, against a stand-in server |
-| App and widgets | 40 tests of series, live bars, Renko, plans, analyses, tables and widgets |
+| App and widgets | 42 tests of series, live bars, Renko, plans, analyses, tables and widgets |
 
 Every push runs on GitHub: format, lint and all tests on Linux, Windows and macOS; the optimised web build, npm packages, size limits, type checks and web tests; and a licence and security-advisory check. **All of them passed for commit `9eafe2a`.**
 
@@ -377,7 +384,17 @@ In the 8-chart test the time was read on the active chart. The trades came from 
 | 200,000 trades/s without dropped frames | Met, with generated trades |
 | 1M bars from disk to first frame in under 150 ms | Not measured to the first frame; loading alone took longer in the test above |
 
-**There is no measured comparison with TradingView or any other library.** The bench against lightweight-charts exists but its run has not been done, so no claim to be faster is made. The method is in [bench/RESULTS.md](../bench/RESULTS.md).
+### Against lightweight-charts
+
+One clean run on one computer (2026-12-24, optimised build, Chrome 159, lightweight-charts 5.4.0). Method, conditions and limits are in [bench/RESULTS.md](../bench/RESULTS.md).
+
+| Bars | Open: SpeedyCharts | Open: lightweight-charts | Page time per frame, p99 |
+|---|---|---|---|
+| 10,000 | 102 ms | **25 ms** | 0.42 against 1.97 ms |
+| 100,000 | **84 ms** | 229 ms | 0.23 against 2.68 ms |
+| 1,000,000 | **185 ms** | 3,322 ms | 0.17 against 12.06 ms |
+
+SpeedyCharts also uses 1.5 to 2.5 ms (p99) in its worker. Both held 60 frames a second throughout. TradingView's website and its commercial library were not measured.
 
 ## 16. Where the code differs from the plan
 
@@ -400,7 +417,7 @@ In the 8-chart test the time was read on the active chart. The trades came from 
 | M1 Candles that move | Million-bar chart, pan, zoom, axes | Built |
 | M2 Zoomed out, many panes | Detail levels, scales, styles, panes, Renko | Built |
 | M3 Live data | Trades to bars, Binance, replay, badges, the store | Built, without a native feed hub |
-| M4 Indicators | 16 indicators, no repainting | Built |
+| M4 Indicators | 143 indicators, formulas, comparisons, patterns; no repainting | Built |
 | M5 and M5b Drawing tools | 93 tools | Built; two small extras open |
 | M6 The daily-use app | Layouts, watchlists, Kite, NSE, MCX, live Kite prices | Built; live Kite not tried in market hours |
 | M7 Release 0.1 | Packages, installers, updater, docs | Code written; **nothing released** |
@@ -411,7 +428,7 @@ In the 8-chart test the time was read on the active chart. The trades came from 
 | M12 Order flow | Footprints, delta, order book, recording | Built, without paid tick vendors |
 | After 0.1 | MCP server and 105 chart types | Built |
 
-Work started on 2026-12-18; everything above was in place by 2026-12-22.
+Work started on 2026-12-18; everything above was in place by 2026-12-24.
 
 ## 18. Not done and not tested
 
@@ -423,7 +440,7 @@ Work started on 2026-12-18; everything above was in place by 2026-12-22.
 - The installers, the updater, and the release workflow.
 - The analyses folder in the desktop app.
 - Moving the window between monitors with different scaling.
-- The comparison bench.
+- The comparison bench on other computers.
 
 **Needed before a release**
 
@@ -468,6 +485,133 @@ Generated from the code.
 | `regime` | Regime | Fast EMA = 20, Slow EMA = 50, ADX period = 14, Trend from ADX = 20 | own pane |
 | `obv` | On-Balance Volume | no parameters | own pane |
 | `volume_ma` | Volume MA | Period = 20 | own pane |
+| `dema` | Double EMA | Period = 20 | over price |
+| `tema` | Triple EMA | Period = 20 | over price |
+| `t3` | T3 (Tillson) | Period = 5, Volume factor = 0.7 | over price |
+| `trima` | Triangular MA | Period = 20 | over price |
+| `hma` | Hull MA | Period = 20 | over price |
+| `kama` | Kaufman Adaptive MA | Period = 10, Fast = 2, Slow = 30 | over price |
+| `mama` | MESA Adaptive MA | Fast limit = 0.5, Slow limit = 0.05 | over price |
+| `smma` | Smoothed MA (Wilder) | Period = 14 | over price |
+| `vwma` | Volume-Weighted MA | Period = 20 | over price |
+| `alma` | Arnaud Legoux MA | Period = 9, Offset = 0.85, Sigma = 6 | over price |
+| `zlema` | Zero-Lag EMA | Period = 20 | over price |
+| `linearreg` | Linear Regression (LSMA) | Period = 14 | over price |
+| `tsf` | Time Series Forecast | Period = 14 | over price |
+| `mcginley` | McGinley Dynamic | Period = 14 | over price |
+| `vidya` | Variable Index Dynamic Average | Period = 14, Momentum period = 9 | over price |
+| `frama` | Fractal Adaptive MA | Period = 16 | over price |
+| `median_ma` | Moving Median | Period = 9 | over price |
+| `ma_ribbon` | EMA Ribbon | First period = 10, Step = 10 | over price |
+| `gmma` | Guppy Multiple MA | no parameters | over price |
+| `sar` | Parabolic SAR | Step = 0.02, Maximum = 0.2 | over price |
+| `ichimoku` | Ichimoku Cloud | Conversion = 9, Base = 26, Span B = 52, Displacement = 26 | over price |
+| `alligator` | Williams Alligator | Jaw = 13, Teeth = 8, Lips = 5 | over price |
+| `gator` | Gator Oscillator | Jaw = 13, Teeth = 8, Lips = 5 | own pane |
+| `fractals` | Fractal Levels (Williams) | Bars each side = 2 | over price |
+| `chandelier` | Chandelier Exit | Period = 22, ATR multiple = 3 | over price |
+| `chande_kroll` | Chande Kroll Stop | ATR period = 10, ATR multiple = 1, Stop period = 9 | over price |
+| `pivots` | Pivot Points | UTC offset (h) = 5.5, Previous: 1 day, 2 week, 3 month, 4 year = 1, 1 classic, 2 Fibonacci = 1 | over price |
+| `aroon` | Aroon | Period = 14 | own pane |
+| `aroonosc` | Aroon Oscillator | Period = 14 | own pane |
+| `dx` | Directional Movement Index | Period = 14 | own pane |
+| `adxr` | ADX Rating | Period = 14 | own pane |
+| `plus_dm` | Plus Directional Movement | Period = 14 | own pane |
+| `minus_dm` | Minus Directional Movement | Period = 14 | own pane |
+| `vortex` | Vortex Indicator | Period = 14 | own pane |
+| `mass` | Mass Index | Period = 25, EMA period = 9 | own pane |
+| `chop` | Choppiness Index | Period = 14 | own pane |
+| `efficiency` | Efficiency Ratio (Kaufman) | Period = 10 | own pane |
+| `dpo` | Detrended Price Oscillator | Period = 21 | own pane |
+| `envelope` | Envelope | Period = 20, Percent = 2.5 | over price |
+| `accbands` | Acceleration Bands | Period = 20 | over price |
+| `starc` | STARC Bands | Period = 6, ATR period = 15, ATR multiple = 2 | over price |
+| `atr_bands` | ATR Bands | ATR period = 14, ATR multiple = 2 | over price |
+| `linreg_channel` | Linear Regression Bands | Period = 100, Deviations = 2 | over price |
+| `vwap_bands` | VWAP Bands | UTC offset (h) = 5.5, Per: 1 day, 2 week, 3 month, 4 year = 1, Deviations = 2 | over price |
+| `midpoint` | Midpoint of Closes | Period = 14 | over price |
+| `midprice` | Midpoint of High and Low | Period = 14 | over price |
+| `percent_b` | Bollinger %B | Period = 20, Std dev = 2 | own pane |
+| `bbw` | Bollinger Band Width | Period = 20, Std dev = 2 | own pane |
+| `mom` | Momentum | Period = 10 | own pane |
+| `roc` | Rate of Change % | Period = 10 | own pane |
+| `rocp` | Rate of Change (fraction) | Period = 10 | own pane |
+| `rocr` | Rate of Change (ratio) | Period = 10 | own pane |
+| `rocr100` | Rate of Change (ratio × 100) | Period = 10 | own pane |
+| `cci` | Commodity Channel Index | Period = 20 | own pane |
+| `cmo` | Chande Momentum Oscillator | Period = 14 | own pane |
+| `chandemo` | Chande Momentum (sums) | Period = 9 | own pane |
+| `willr` | Williams %R | Period = 14 | own pane |
+| `bop` | Balance of Power | Smoothing = 1 | own pane |
+| `apo` | Absolute Price Oscillator | Fast = 12, Slow = 26 | own pane |
+| `ppo` | Percentage Price Oscillator | Fast = 12, Slow = 26, Signal = 9 | own pane |
+| `mfi` | Money Flow Index | Period = 14 | own pane |
+| `stochf` | Fast Stochastic | %K = 5, %D = 3 | own pane |
+| `stochrsi` | Stochastic RSI | RSI period = 14, Stochastic period = 14, %K smoothing = 3, %D = 3 | own pane |
+| `smi` | Stochastic Momentum Index | Period = 10, Smoothing = 3, Signal = 10 | own pane |
+| `trix` | TRIX | Period = 18, Signal = 9 | own pane |
+| `tsi` | True Strength Index | Long = 25, Short = 13, Signal = 13 | own pane |
+| `ultosc` | Ultimate Oscillator | Fast = 7, Middle = 14, Slow = 28 | own pane |
+| `imi` | Intraday Momentum Index | Period = 14 | own pane |
+| `ao` | Awesome Oscillator | Fast = 5, Slow = 34 | own pane |
+| `ac` | Accelerator Oscillator | no parameters | own pane |
+| `bull_bear` | Bull and Bear Power (Elder Ray) | Period = 13 | own pane |
+| `rvgi` | Relative Vigor Index | Period = 10 | own pane |
+| `kst` | Know Sure Thing | no parameters | own pane |
+| `coppock` | Coppock Curve | WMA period = 10, Long = 14, Short = 11 | own pane |
+| `connors_rsi` | Connors RSI | RSI period = 3, Streak period = 2, Rank period = 100 | own pane |
+| `fisher` | Fisher Transform | Period = 9 | own pane |
+| `wavetrend` | WaveTrend | Channel = 10, Average = 21 | own pane |
+| `stc` | Schaff Trend Cycle | Fast = 23, Slow = 50, Cycle = 10 | own pane |
+| `squeeze` | Squeeze Momentum | Period = 20, Std dev = 2, ATR multiple = 1.5 | own pane |
+| `disparity` | Disparity Index | Period = 14 | own pane |
+| `psy` | Psychological Line | Period = 12 | own pane |
+| `qstick` | Qstick | Period = 14 | own pane |
+| `ad` | Accumulation/Distribution | no parameters | own pane |
+| `adosc` | Chaikin Oscillator | Fast = 3, Slow = 10 | own pane |
+| `cmf` | Chaikin Money Flow | Period = 20 | own pane |
+| `force` | Force Index (Elder) | Period = 13 | own pane |
+| `eom` | Ease of Movement | Period = 14, Divisor = 10000 | own pane |
+| `klinger` | Klinger Oscillator | Fast = 34, Slow = 55, Signal = 13 | own pane |
+| `nvi` | Negative Volume Index | Average = 255 | own pane |
+| `pvi` | Positive Volume Index | Average = 255 | own pane |
+| `pvt` | Price Volume Trend | no parameters | own pane |
+| `volume_osc` | Volume Oscillator % | Fast = 5, Slow = 10 | own pane |
+| `vroc` | Volume Rate of Change % | Period = 14 | own pane |
+| `rvol` | Relative Volume | Period = 20 | own pane |
+| `turnover` | Turnover (price × volume) | Average = 20 | own pane |
+| `natr` | Normalised ATR % | Period = 14 | own pane |
+| `trange` | True Range | no parameters | own pane |
+| `adr` | Average Daily Range | Period = 14 | own pane |
+| `stddev` | Standard Deviation | Period = 20 | own pane |
+| `hv` | Historical Volatility % | Period = 20, Bars in a year = 252 | own pane |
+| `parkinson` | Parkinson Volatility % | Period = 20, Bars in a year = 252 | own pane |
+| `garman_klass` | Garman-Klass Volatility % | Period = 20, Bars in a year = 252 | own pane |
+| `rvi` | Relative Volatility Index | Std dev period = 10, Period = 14 | own pane |
+| `ulcer` | Ulcer Index | Period = 14 | own pane |
+| `chaikin_vol` | Chaikin Volatility % | Period = 10, Change over = 10 | own pane |
+| `zscore` | Z-Score | Period = 20 | own pane |
+| `var` | Variance | Period = 20 | own pane |
+| `avgdev` | Average Deviation | Period = 14 | own pane |
+| `linearreg_slope` | Linear Regression Slope | Period = 14 | own pane |
+| `linearreg_angle` | Linear Regression Angle | Period = 14 | own pane |
+| `linearreg_intercept` | Linear Regression Intercept | Period = 14 | over price |
+| `r_squared` | R-Squared | Period = 14 | own pane |
+| `percent_rank` | Percent Rank | Period = 100 | own pane |
+| `log_return` | Log Return % | Bars = 1 | own pane |
+| `drawdown` | Drawdown % | no parameters | own pane |
+| `sharpe` | Rolling Sharpe Ratio | Period = 63, Bars in a year = 252 | own pane |
+| `autocorrelation` | Autocorrelation of Returns | Period = 50, Lag = 1 | own pane |
+| `ht_trendline` | Hilbert Trendline | no parameters | over price |
+| `ht_dcperiod` | Dominant Cycle Period | no parameters | own pane |
+| `ht_dcphase` | Dominant Cycle Phase | no parameters | own pane |
+| `ht_phasor` | Hilbert Phasor | no parameters | own pane |
+| `ht_sine` | Hilbert Sine Wave | no parameters | own pane |
+| `ht_trendmode` | Trend or Cycle (Hilbert) | no parameters | own pane |
+| `avgprice` | Average Price (OHLC/4) | no parameters | over price |
+| `medprice` | Median Price (HL/2) | no parameters | over price |
+| `typprice` | Typical Price (HLC/3) | no parameters | over price |
+| `wclprice` | Weighted Close | no parameters | over price |
 
 ### Drawing tools
 

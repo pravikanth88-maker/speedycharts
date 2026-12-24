@@ -89,6 +89,8 @@ The synthetic bar generator, the PR template and the code of conduct have since 
 
 **Status (2026-12-22):** indicators on indicators are in (an EMA of an RSI, for example): "Computed from" in an indicator's settings, or `on` in `IndicatorSpec`. The result is drawn in its source's pane, on its scale, and follows its source's parameters. Still deferred: the min/max envelope for oscillators zoomed far out, and golden-image tests.
 
+**Status (2026-12-24):** 143 indicators, formulas in the symbol search, comparison of symbols (price, percent, indexed to 100, own scale) and 61 candlestick patterns named on the chart ([FORMULAS.md](FORMULAS.md)). 117 indicators agree with pandas, 51 with TA-Lib, and all 61 patterns agree with TA-Lib.
+
 ## M5: Drawing tools
 
 - P0 **Anchors in (UTC time, price, price basis)**, never bar index; correct on every timeframe; future bars projected from the exchange calendar so drawings can extend past the last bar.

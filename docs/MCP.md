@@ -66,8 +66,10 @@ How it works: the server listens on `127.0.0.1:8779`. The app long-polls it for 
 |---|---|---|
 | `list_series` | no | Every stored series: symbol, source, exchange, timeframe, bars, date range |
 | `get_bars` | no | OHLCV bars and a summary (last close, change, range high and low, average volume) |
-| `list_indicators` | no | Built-in indicators with their parameters and outputs |
+| `list_indicators` | no | Built-in indicators by group, with their parameters and outputs; `search` narrows the list |
 | `indicator` | no | An indicator's latest values, computed by the same Rust code the chart uses |
+| `formula` | no | A formula's latest values, such as `close / "NIFTY 50"` ([FORMULAS.md](FORMULAS.md)) |
+| `find_patterns` | no | The candlestick patterns in a stored series, newest first |
 | `snapshot` | no | A candlestick chart as a PNG image, with volume, indicators (overlays and panes) and price levels |
 | `list_chart_types` | no | The 105 chart types by group; for one type, what it reads and an example |
 | `chart` | no | Any chart type as a PNG or SVG, from data in the request or from stored `symbols` |
@@ -76,6 +78,8 @@ How it works: the server listens on `127.0.0.1:8779`. The app long-polls it for 
 | `open_chart` | yes | Show a symbol, optionally at a timeframe |
 | `show_chart` | yes | The same chart in the app's Charts window, where you can point at values, change it and export it |
 | `add_indicator`, `remove_indicators` | yes | Change the active chart's indicators |
+| `add_formula` | yes | A formula on the active chart: as an indicator, a comparison, or the main series |
+| `show_patterns` | yes | Name candlestick patterns on the charts, or stop |
 | `draw_level`, `draw_trendline`, `draw` | yes | Place drawings; `draw` takes any fixed-point tool (rectangle, Fibonacci retracement, channel, text, arrows, positions and more) |
 | `list_drawings`, `clear_drawings` | yes | Read or remove the active chart's drawings; Ctrl+Z in the app undoes a clear |
 | `set_visible_range` | yes | Scroll and zoom to a date range |

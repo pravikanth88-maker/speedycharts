@@ -1,6 +1,30 @@
 # Benchmarks
 
-**There are no comparison figures yet.** The method and the program are here; the figures have to come from an optimised build on a computer at rest, and that run has not been done. The numbers below are SpeedyCharts alone.
+How fast SpeedyCharts opens and moves a chart, next to [lightweight-charts](https://github.com/tradingview/lightweight-charts), TradingView's open-source library. This says nothing about TradingView's own website or its commercial charting library, which were not measured.
+
+## Results against lightweight-charts
+
+2026-12-24, optimised build, lightweight-charts 5.4.0, Chrome 159 on Windows 11, integrated Intel graphics, 60 Hz, scale 150%, chart 1000 × 560 CSS pixels.
+
+| Bars | Open: SpeedyCharts | Open: lightweight-charts |
+|---|---|---|
+| 10,000 | 102 ms | **25 ms** |
+| 100,000 | **84 ms** | 229 ms |
+| 1,000,000 | **185 ms** | 3,322 ms |
+
+Processor time per frame while zooming and moving the pointer, p50 / p99:
+
+| Bars | SpeedyCharts, page | SpeedyCharts, engine (in a worker) | lightweight-charts, page |
+|---|---|---|---|
+| 10,000 | 0.12 / 0.42 ms | 0.78 / 1.96 ms | 0.86 / 1.97 ms |
+| 100,000 | 0.10 / 0.23 ms | 0.65 / 2.51 ms | 1.52 / 2.68 ms |
+| 1,000,000 | 0.09 / 0.17 ms | 0.63 / 1.50 ms | 7.00 / 12.06 ms |
+
+- **Both held 60 frames a second in every test.** On a 60 Hz screen nobody would have seen a difference while zooming; the difference is how much time is left for the rest of the page.
+- With 1,000,000 bars SpeedyCharts opened about 18 times faster. **With 10,000 bars lightweight-charts opened 4 times faster**, because SpeedyCharts starts a worker and its engine first.
+- Widest view reached, in bars: SpeedyCharts 18,130, 110,010 and 222,055; lightweight-charts about 1,880 each time (its `minBarSpacing` was left at 0.5). So SpeedyCharts had more bars in view.
+
+**How far to trust this:** one computer, one browser, and one clean run. Two runs before it were disturbed by other work on the computer and are not used. Repeat it before quoting it.
 
 ## SpeedyCharts, measured while developing
 
@@ -22,7 +46,7 @@ GPU time is not included.
 - **Input:** for five seconds, in every frame, a pointer move and a wheel turn at the pointer: 1.25 s out, 1.25 s in, and again. Events are made by the page and sent to the library's own canvas.
 - **Open:** from creating the chart until the second frame after its bars are loaded. Each library has shown one chart before, so loading its code is not counted. For lightweight-charts this includes making its row objects from the columns; for SpeedyCharts it includes starting a worker and compiling the engine for this chart.
 - **Frame:** time between the page's animation frames.
-- **Page:** time the page's thread is busy in a frame, from before the input until a message posted then is delivered. lightweight-charts draws within this time.
+- **Page:** time the page's thread is busy in a frame, from before the input until a message posted then is delivered, including the libraries' own frame callbacks, which is where lightweight-charts draws.
 - **Engine:** SpeedyCharts' own processor time for a frame, in its worker. The page doesn't wait for it, but it is work: compare lightweight-charts' *page* with SpeedyCharts' *page plus engine*.
 
 What it does not measure: GPU time, memory, power, touch input, and how the charts look. The libraries don't draw the same picture when many bars share a pixel.

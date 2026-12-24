@@ -1,7 +1,7 @@
 // The workspace (layout, charts, links, look) is saved as the user works and comes
 // back on the next start. Named layouts are saved copies of it.
 import { useEffect, useRef, useState } from "react";
-import type { ChartStyle, FlowConfig, ProfileConfig, ScaleName, ThemeName, VolumeMode } from "@speedycharts/chart";
+import type { ChartStyle, FlowConfig, PatternConfig, ProfileConfig, ScaleName, ThemeName, VolumeMode } from "@speedycharts/chart";
 import { docDelete, docList, docPut, exportJson } from "./data";
 import type { ActiveIndicator } from "./Indicators";
 import { LAYOUTS, type Link } from "./Layout";
@@ -12,7 +12,7 @@ export interface Workspace {
   active: number;
   panels: Array<{ symbol: string; timeframe?: string; indicators: ActiveIndicator[] }>;
   link: Link;
-  look: { style: ChartStyle; scale: ScaleName; volume: VolumeMode; theme: ThemeName; dataHealth?: boolean; profiles?: ProfileConfig; flow?: FlowConfig };
+  look: { style: ChartStyle; scale: ScaleName; volume: VolumeMode; theme: ThemeName; dataHealth?: boolean; profiles?: ProfileConfig; flow?: FlowConfig; patterns?: PatternConfig };
 }
 
 /** A workspace from JSON, or null when it isn't one. */

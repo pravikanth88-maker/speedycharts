@@ -27,7 +27,8 @@ export interface BarData {
 }
 
 export type ChartStyle = "candles" | "hollow" | "ohlc" | "heikin-ashi" | "line" | "area" | "baseline";
-export type ScaleName = "linear" | "log" | "percent";
+/** `percent` and `indexed` (from 100) measure from the first bar in view. */
+export type ScaleName = "linear" | "log" | "percent" | "indexed";
 export type VolumeMode = "overlay" | "pane" | "hidden";
 export type ThemeName = "dark" | "light";
 
@@ -47,6 +48,8 @@ export interface ChartLook {
   barColors?: { up: string; down: string } | null;
   /** Volume profiles and Market Profile. */
   profiles?: ProfileConfig;
+  /** Candlestick patterns, named on the candles. */
+  patterns?: PatternConfig;
 }
 
 /** Which price profiles are drawn (docs/ARCHITECTURE.md section 18). */
@@ -192,6 +195,10 @@ export interface IndicatorDef {
   id: string;
   name: string;
   /** Drawn over the price by default (else in its own pane). */
+  /** The heading it is listed under. */
+  group: string;
+  /** What it computes, for those written as a formula ($1 is the first parameter). */
+  formula: string;
   overlay: boolean;
   params: IndicatorParamDef[];
   outputs: IndicatorOutputDef[];
@@ -201,9 +208,28 @@ export interface IndicatorDef {
   range: [number, number] | null;
 }
 
+/** Which candlestick patterns to name on the chart. */
+export interface PatternConfig {
+  on: boolean;
+  which: "all" | "bullish" | "bearish";
+  /** Also the shapes that every few candles have (long lines, spinning tops). */
+  everyday: boolean;
+}
+
 /** An indicator on the chart. Omitted params and colours take the defaults. */
 export interface IndicatorSpec {
+  /** An id of the catalogue, or `formula`. */
   kind: string;
+  /**
+   * For `formula`: its text, e.g. `ema(9) - ema(21)`, or another symbol such as `"NIFTY 50"`,
+   * whose bars you give with `ChartHandle.setSymbol`.
+   */
+  formula?: string;
+  /**
+   * Over the price: on the price's scale (default); `compare` starts it where the price
+   * starts when the scale is percent or indexed; `own` fits it to the pane by itself.
+   */
+  scale?: "price" | "compare" | "own";
   params?: number[];
   /** One `#rrggbb` colour per output. */
   colors?: string[];
@@ -546,6 +572,8 @@ export type ToWorker =
   | { type: "look"; look: ChartLook }
   /** Add or replace indicator `id`; `spec` null removes it. */
   | { type: "indicator"; id: number; spec: IndicatorSpec | null }
+  /** Another symbol's bars, or (`tail`) only its newer ones. */
+  | { type: "symbol"; name: string; bars: BarColumns; tail: boolean }
   | { type: "feed"; spec: FeedSpec | null }
   /** Null: the live source is gone; the bars stay. */
   | { type: "live"; update: LiveUpdate | null }

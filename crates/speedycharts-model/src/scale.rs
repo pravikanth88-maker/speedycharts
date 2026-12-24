@@ -99,6 +99,15 @@ pub enum ScaleMode {
     Log,
     /// Linear, labelled as % change from a reference price (the first visible close).
     Percent,
+    /// The same, with the reference price as 100.
+    Indexed,
+}
+
+impl ScaleMode {
+    /// Whether prices are shown relative to where the view starts.
+    pub fn relative(self) -> bool {
+        matches!(self, Self::Percent | Self::Indexed)
+    }
 }
 
 /// Vertical camera for one pane. `min` and `max` are in scale units: prices for
@@ -234,7 +243,7 @@ impl PriceScale {
                     })
                     .collect()
             }
-            ScaleMode::Percent => {
+            ScaleMode::Percent | ScaleMode::Indexed => {
                 let r = self.reference;
                 let pct = |p: f64| (p / r - 1.0) * 100.0;
                 let (a, b) = (pct(self.min), pct(self.max));
@@ -247,7 +256,11 @@ impl PriceScale {
                         let q = if q.abs() < step * 1e-6 { 0.0 } else { q };
                         PriceTick {
                             price: r * (1.0 + q / 100.0),
-                            label: format!("{}{:.*}%", if q > 0.0 { "+" } else { "" }, decimals, q),
+                            label: if self.mode == ScaleMode::Indexed {
+                                format!("{:.*}", decimals, 100.0 + q)
+                            } else {
+                                format!("{}{:.*}%", if q > 0.0 { "+" } else { "" }, decimals, q)
+                            },
                         }
                     })
                     .collect()
