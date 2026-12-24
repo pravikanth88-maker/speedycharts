@@ -8,7 +8,7 @@ A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rend
 
 - **Charts:** candles, hollow candles, OHLC, Heikin-Ashi, Renko, line, area and baseline, on linear, log or percent scales, from one second to ten years of 1-minute bars. Up to 8 linked charts, saved layouts, watchlists, symbol search and a command palette (Ctrl+K).
 - **Indicators:** 16, tested against independent references, never repainting, and usable on each other (an EMA of an RSI).
-- **Drawing:** 95 tools anchored in time and price, with magnet, undo, layers and alerts.
+- **Drawing:** 93 tools anchored in time and price, with magnet, undo, layers and alerts.
 - **Analyses:** save drawings with notes and revisions, follow their targets, replay what happened next as a GIF or video, and share one HTML file that opens offline.
 - **Volume and order flow:** volume profiles, Market Profile, footprints, cumulative delta, order book and liquidity heatmap.
 - **Options:** strategy plans with payoff, Greeks and P&L by price and date; option chain, volatility smile and open interest.
@@ -58,6 +58,7 @@ These are goals, not measurements. [bench/RESULTS.md](bench/RESULTS.md) says wha
 - [Data sources](docs/DATA_SOURCES.md): import your own, or write an adapter.
 - [Embedding](docs/EMBEDDING.md) and [web widgets](docs/WIDGETS.md): charts in your own pages.
 - File formats: [analyses](docs/formats/fcanalysis.md), [option chains](docs/formats/option-chain.md), [option plans](docs/formats/option-plan.md).
+- [Technical report](docs/TECHNICAL_REPORT.md): what is built, how it works, what was measured and what is open.
 - [Architecture](docs/ARCHITECTURE.md): how it works and why.
 - [Roadmap](docs/ROADMAP.md): milestones with acceptance criteria.
 - [Research](docs/RESEARCH.md): user problems, similar projects, and what we learned from them.
