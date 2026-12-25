@@ -184,7 +184,7 @@ pub fn analyze_chain(q: &ChainRequest) -> Result<ChainAnalysis, String> {
         (None, None) => None,
     };
     let sum = |f: &dyn Fn(&Row) -> f64| rows.iter().map(f).sum::<f64>();
-    let ratio = |p: f64, c: f64| (c > 0.0).then(|| p / c);
+    let ratio = |p: f64, c: f64| (c > 0.0).then_some(p / c);
     let pain = |s: f64| -> f64 {
         rows.iter()
             .map(|x| {

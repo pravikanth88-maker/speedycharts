@@ -1,15 +1,16 @@
 // Build the WASM crates and generate JS bindings into packages/chart/src/wasm.
 // Usage: node scripts/build-wasm.mjs [--dev]
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const cargoHome = process.env.CARGO_HOME || join(homedir(), ".cargo");
+
 // `cargo install` puts tools in $CARGO_HOME/bin, which is not always on PATH.
 function tool(name) {
   const exe = process.platform === "win32" ? `${name}.exe` : name;
-  const cargoHome = process.env.CARGO_HOME || join(homedir(), ".cargo");
   const candidate = join(cargoHome, "bin", exe);
   return existsSync(candidate) ? candidate : name;
 }
@@ -19,7 +20,15 @@ const dev = process.argv.includes("--dev");
 const profile = dev ? "dev" : "release-wasm";
 const profileDir = dev ? "debug" : "release-wasm";
 
-const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit" });
+const env = { ...process.env };
+if (!dev) {
+  // Error messages name source files by their full path, and so the user who built them.
+  // Of several prefixes that fit, rustc takes the last.
+  const short = [[homedir(), "home"], [cargoHome, "cargo"], [root, "speedycharts"]];
+  const given = env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? env.RUSTFLAGS?.split(" ") ?? [];
+  env.CARGO_ENCODED_RUSTFLAGS = [...given.filter(Boolean), ...short.map(([from, to]) => `--remap-path-prefix=${from}=${to}`)].join("\x1f");
+}
+const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit", env });
 
 // The engine, and the other chart types, which a page loads only when it uses them.
 const crates = ["speedycharts-wasm", "speedycharts-plot-wasm"];
@@ -38,5 +47,7 @@ for (const name of crates.map((c) => c.replaceAll("-", "_"))) {
   } catch {
     console.log("wasm-opt not found; skipping post-optimisation (install binaryen for smaller output)");
   }
+  const text = readFileSync(outWasm, "latin1").replaceAll("\\", "/").toLowerCase();
+  if (text.includes(homedir().replaceAll("\\", "/").toLowerCase())) throw new Error(`${name} names the home folder of whoever built it`);
 }
 console.log(`${crates.join(", ")} (${profile}) -> ${out}`);
