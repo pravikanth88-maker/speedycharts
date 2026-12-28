@@ -2,7 +2,9 @@
 
 ## Install
 
-There is no published release yet. When there is one, its installers (Windows `.msi`, macOS `.dmg`, Linux `.AppImage`) are on the [releases page](https://github.com/pravikanth88-maker/speedycharts/releases). Until then, [run it from the source](../README.md#run-it-locally):
+Download the installer for Windows (`.msi`), macOS (`.dmg`) or Linux (`.AppImage`) from the [releases page](https://github.com/pravikanth88-maker/speedycharts/releases/latest). Your system warns about an unknown developer the first time ([why, and what to do](../README.md#download)).
+
+Or [run it from the source](../README.md#run-it-locally):
 
 ```sh
 pnpm install

@@ -1,8 +1,16 @@
 # SpeedyCharts
 
-A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rendering, React for the UI, and pluggable market data sources.
+A free, open-source stock and crypto charting app and candlestick chart library: Rust + WebGPU for rendering, React for the UI, and pluggable market data sources. An alternative to TradingView charts that runs on your own computer, with no account.
 
-> **Status: before the first release.** The planned features are built ([roadmap](docs/ROADMAP.md)), but there are no installers or npm packages to download yet: [build it yourself](#run-it-locally).
+![SpeedyCharts showing live hourly BTCUSDT candles with moving averages, volume, RSI and MACD](docs/images/chart.png)
+
+## Download
+
+**[Get the newest version](https://github.com/pravikanth88-maker/speedycharts/releases/latest)** for Windows (`.msi`), macOS (`.dmg`) or Linux (`.AppImage`).
+
+The installers carry no paid Windows or Apple certificate, so your system warns that the developer is unknown the first time. On Windows choose **More info → Run anyway**; on macOS allow it under **System Settings → Privacy & Security**.
+
+This is an early release: please [report what breaks](https://github.com/pravikanth88-maker/speedycharts/issues). The npm packages are not published yet; until then, [build them yourself](#run-it-locally).
 
 ## What it does
 
@@ -17,6 +25,16 @@ A fast, smooth financial charting engine and desktop app: Rust + WebGPU for rend
 - **Data:** Zerodha Kite (your own API key), Binance, NSE and MCX bhavcopy, CSV and Parquet. Bars are kept in local Parquet files, or [in ClickHouse](docs/DATA_SOURCES.md#keeping-bars-in-clickhouse) if you run it. Every chart says whether its data is live, stale or replayed, and can mark gaps and suspect bars.
 - **For your own site:** a TypeScript library, a React component and [web widgets](docs/WIDGETS.md).
 - **View-only:** SpeedyCharts never places orders.
+
+## Screenshots
+
+| Linked charts, with a formula as a symbol | Option strategy planner (example prices) |
+|---|---|
+| ![Four linked charts: BTCUSDT, ETHUSDT, SOLUSDT and the ratio of ETH to BTC](docs/images/layout.png) | ![An iron condor with its legs, payoff curve, breakevens and Greeks](docs/images/options.png) |
+
+105 more chart types, from your own data or the built-in examples:
+
+![The chart gallery with a Sankey diagram open](docs/images/gallery.png)
 
 ## Why
 
