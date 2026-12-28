@@ -61,7 +61,8 @@ jobs:
           ARGS: ${{ matrix.args }}
         run: |
           signed=()
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then signed=(--config '{"bundle":{"createUpdaterArtifacts":true}}'); else unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; fi
+          # The bundler checks its signatures with the public key, which tauri.conf.json leaves empty.
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then signed=(--config "$(node -p 'JSON.stringify({ bundle: { createUpdaterArtifacts: true }, plugins: { updater: { pubkey: process.env.SPEEDYCHARTS_UPDATE_KEY } } })')"); else unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; fi
           pnpm --filter @speedycharts/desktop tauri build --bundles "$BUNDLES" $ARGS "${signed[@]}"
       - name: Collect
         shell: bash
