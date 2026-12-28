@@ -4343,7 +4343,7 @@ dependencies = [
 
 [[package]]
 name = "speedycharts-adapters"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "csv",
@@ -4365,7 +4365,7 @@ dependencies = [
 
 [[package]]
 name = "speedycharts-desktop"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "serde",
@@ -4380,7 +4380,7 @@ dependencies = [
 
 [[package]]
 name = "speedycharts-draw"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "rstar",
  "serde",
@@ -4389,7 +4389,7 @@ dependencies = [
 
 [[package]]
 name = "speedycharts-engine"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "log",
@@ -4404,14 +4404,14 @@ dependencies = [
 
 [[package]]
 name = "speedycharts-feed"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "speedycharts-model",
 ]
 
 [[package]]
 name = "speedycharts-mcp"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -4430,11 +4430,11 @@ dependencies = [
 
 [[package]]
 name = "speedycharts-model"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "speedycharts-options"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "libm",
  "serde",
@@ -4443,7 +4443,7 @@ dependencies = [
 
 [[package]]
 name = "speedycharts-plot"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4452,7 +4452,7 @@ dependencies = [
 
 [[package]]
 name = "speedycharts-plot-wasm"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde_json",
  "speedycharts-model",
@@ -4463,7 +4463,7 @@ dependencies = [
 
 [[package]]
 name = "speedycharts-render"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "log",
@@ -4473,7 +4473,7 @@ dependencies = [
 
 [[package]]
 name = "speedycharts-store"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -4488,7 +4488,7 @@ dependencies = [
 
 [[package]]
 name = "speedycharts-store-clickhouse"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "reqwest 0.12.28",
  "speedycharts-model",
@@ -4497,14 +4497,14 @@ dependencies = [
 
 [[package]]
 name = "speedycharts-ta"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "speedycharts-model",
 ]
 
 [[package]]
 name = "speedycharts-wasm"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
  "console_log",
