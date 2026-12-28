@@ -70,7 +70,7 @@ jobs:
           NAME: ${{ matrix.name }}
         run: |
           mkdir -p out
-          find target -path '*release/bundle/*' -type f \( -name '*.msi' -o -name '*.msi.sig' -o -name '*.AppImage' -o -name '*.AppImage.sig' -o -name '*.dmg' \) -exec cp {} out/ \;
+          find target -path '*release/bundle/*' -type f \( -name '*.msi' -o -name '*.msi.sig' -o -name 'SpeedyCharts*.AppImage' -o -name 'SpeedyCharts*.AppImage.sig' -o -name '*.dmg' \) -exec cp {} out/ \;
           # Both Macs' update archives have the same name.
           arch="${NAME#macos-}"
           for f in $(find target -path '*release/bundle/macos/*' -name '*.app.tar.gz*'); do cp "$f" "out/SpeedyCharts_$arch.app.tar.gz${f##*.app.tar.gz}"; done
