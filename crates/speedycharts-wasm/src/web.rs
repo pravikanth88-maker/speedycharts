@@ -796,6 +796,12 @@ impl ChartEngine {
         self.engine.hover_time().unwrap_or(f64::NAN)
     }
 
+    /// Width of a bold digit in the 12 px label font: sizes the price axis.
+    #[wasm_bindgen(js_name = setDigitWidth)]
+    pub fn set_digit_width(&mut self, w: f64) {
+        self.engine.set_digit_width(w);
+    }
+
     /// Changes when the user pans or zooms (poll it each frame).
     #[wasm_bindgen(js_name = viewVersion)]
     pub fn view_version(&self) -> f64 {

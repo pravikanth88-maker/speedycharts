@@ -512,7 +512,7 @@ function workerHost(
   let flushScheduled = false;
   const publish = (s: InputSnapshot) => {
     if (writer) {
-      writer.write(s);
+      if (writer.write(s)) send({ type: "wake" });
       return;
     }
     pending = s;
@@ -640,6 +640,7 @@ function mainThreadHost(
       return;
     }
     const err = loop.drawing(command);
+    loop.wake();
     if (err) opts.onDrawingError?.(err);
   };
   const tracker = new InputTracker(
@@ -647,6 +648,7 @@ function mainThreadHost(
     (s) => {
       latest = s;
       writer?.write(s);
+      loop?.wake();
     },
     drawing,
   );
@@ -697,7 +699,8 @@ function mainThreadHost(
     resolveTools(toolCatalogOf(engine));
     loop = runLoop(
       engine,
-      reader ?? { read: () => latest },
+      // Woken by the tracker, so it needs no sleep of its own.
+      { read: () => reader?.read() ?? latest },
       text,
       "main",
       (s) => opts.onStats?.(s),
@@ -733,7 +736,7 @@ function mainThreadHost(
     else pendingData = command;
   };
 
-  return {
+  const handle: ChartHandle = {
     host: "main",
     ready,
     sharedInput: shared,
@@ -816,6 +819,13 @@ function mainThreadHost(
       wrap.remove();
     },
   };
+  // Whatever is called may show, so it wakes a sleeping loop.
+  const waking = (f: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+    const r = f(...args);
+    loop?.wake();
+    return r;
+  };
+  return Object.fromEntries(Object.entries(handle).map(([k, v]) => [k, typeof v === "function" ? waking(v as (...args: unknown[]) => unknown) : v])) as unknown as ChartHandle;
 }
 
 export { absNow };

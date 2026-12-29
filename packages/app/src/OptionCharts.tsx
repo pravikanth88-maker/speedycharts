@@ -2,9 +2,9 @@
 import { useState } from "react";
 import type { ChainAnalysis } from "@speedycharts/chart";
 
-export const UP = "#26a69a";
-export const DOWN = "#ef5350";
-export const BLUE = "#2962ff";
+export const UP = "#22b07d";
+export const DOWN = "#ec5a72";
+export const BLUE = "#0891b2";
 export const AMBER = "#f5a623";
 export const fmt = (v: number, d = 1) => v.toLocaleString("en-IN", { maximumFractionDigits: d });
 export const pct = (v: number | null | undefined, d = 1) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);

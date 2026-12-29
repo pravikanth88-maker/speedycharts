@@ -4,7 +4,7 @@ members = ["crates/*", "apps/desktop/src-tauri"]
 default-members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
@@ -21,6 +21,7 @@ speedycharts-store = { path = "crates/speedycharts-store" }
 speedycharts-store-clickhouse = { path = "crates/speedycharts-store-clickhouse" }
 speedycharts-adapters = { path = "crates/speedycharts-adapters" }
 speedycharts-options = { path = "crates/speedycharts-options" }
+speedycharts-screen = { path = "crates/speedycharts-screen" }
 speedycharts-plot = { path = "crates/speedycharts-plot" }
 wgpu = { version = "31", features = ["webgl"] }
 bytemuck = { version = "1", features = ["derive"] }

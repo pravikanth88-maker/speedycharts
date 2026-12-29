@@ -17,12 +17,13 @@ This is an early release: please [report what breaks](https://github.com/pravika
 - **Charts:** candles, hollow candles, OHLC, Heikin-Ashi, Renko, line, area and baseline, on linear, log, percent or indexed scales, from one second to ten years of 1-minute bars. Up to 8 linked charts, saved layouts, watchlists, symbol search and a command palette (Ctrl+K).
 - **Indicators:** 143, never repainting, and usable on each other (an EMA of an RSI).
 - **Formulas and comparisons:** type `TCS / INFY` or `ema(9) - ema(21)` where you type a symbol; compare symbols by price, percent or indexed to 100 ([how](docs/FORMULAS.md)).
+- **Screener (desktop):** find the stored symbols that meet a condition, such as `rsi(close, 14) < 30 and close > sma(close, 200)` ([how](docs/SCREENER.md)).
 - **Candlestick patterns:** one click finds and names 61 of them on the chart.
 - **Drawing:** 93 tools anchored in time and price, with magnet, undo, layers and alerts.
 - **Analyses:** save drawings with notes and revisions, follow their targets, replay what happened next as a GIF or video, and share one HTML file that opens offline.
 - **Volume and order flow:** volume profiles, Market Profile, footprints, cumulative delta, order book and liquidity heatmap.
 - **Options:** strategy plans with payoff, Greeks and P&L by price and date; option chain, volatility smile and open interest.
-- **Data:** Zerodha Kite (your own API key), Binance, NSE and MCX bhavcopy, CSV and Parquet. Bars are kept in local Parquet files, or [in ClickHouse](docs/DATA_SOURCES.md#keeping-bars-in-clickhouse) if you run it. Every chart says whether its data is live, stale or replayed, and can mark gaps and suspect bars.
+- **Data:** Binance, Yahoo Finance, Zerodha Kite, NSE and MCX bhavcopy, CSV and Parquet, and [any price API](docs/DATA_SOURCES.md#1-an-api-by-its-address) you have a key for. Bars are kept in local Parquet files, or [in ClickHouse](docs/DATA_SOURCES.md#keeping-bars-in-clickhouse) if you run it. Every chart says whether its data is live, stale or replayed, and can mark gaps and suspect bars.
 - **For your own site:** a TypeScript library, a React component and [web widgets](docs/WIDGETS.md).
 - **View-only:** SpeedyCharts never places orders.
 

@@ -1,6 +1,6 @@
 {
   "name": "@speedycharts/react",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "React wrapper for SpeedyCharts GPU financial charts",
   "license": "MIT OR Apache-2.0",
   "repository": "github:pravikanth88-maker/speedycharts",

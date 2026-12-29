@@ -553,6 +553,8 @@ export type Question =
 export type Answer = ImageBitmap | number[] | FlowStats | null;
 
 export type ToWorker =
+  /** Input is waiting in shared memory, and the loop is asleep. */
+  | { type: "wake" }
   | { type: "ask"; id: number; question: Question }
   | {
       type: "init";

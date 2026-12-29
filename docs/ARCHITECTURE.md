@@ -1,6 +1,6 @@
 # SpeedyCharts architecture
 
-Status: design, pre-code (v0.1, December 2026). Everything here is a plan; sections will be updated as code proves or disproves it.
+Status: the design SpeedyCharts was built from (December 2026), kept for its reasons. It is released (0.1 on 2026-12-28). For the code as it is, and where it differs from this plan, read the [technical report](TECHNICAL_REPORT.md).
 
 ## 1. Goals
 
@@ -104,6 +104,7 @@ speedycharts/
   crates/
     speedycharts-model/    time & price math, scales, series store, chunking, LOD pyramid  (no GPU, no I/O)
     speedycharts-ta/       technical indicators: batch + incremental, same code             (no GPU, no I/O)
+    speedycharts-screen/   the screener: stored series that meet a condition               (native, no GPU)
     speedycharts-options/  option pricing (Black-76, BSM), implied vol, Greeks, strategy plans  (no GPU, no I/O)
     speedycharts-plot/     105 non-live chart types: a JSON description in, shapes and text out  (no GPU, no I/O)
     speedycharts-render/   wgpu pipelines, WGSL shaders, text layer, frame graph
@@ -208,7 +209,7 @@ pub trait BarBuilder {
 ### 6.1 Surface and frame structure
 
 - One `OffscreenCanvas` per **window**, transferred to the worker. All panes of all charts in that window render into it using viewports and scissor rects. This avoids per-pane GPU contexts and the browser's context limit. *(As built in M6, each chart of a layout keeps its own worker and canvas, linked by messages: charts render in parallel and only when they change, and 8 charts stay well inside the browser's context limit. See [decisions/0002-multi-chart-layouts.md](decisions/0002-multi-chart-layouts.md).)*
-- The worker runs its own `requestAnimationFrame` loop and renders **only when something is dirty** (camera moved, data arrived, hover changed). An idle chart costs nothing.
+- The worker runs its own `requestAnimationFrame` loop and renders **only when something is dirty** (camera moved, data arrived, hover changed). After half a second with nothing to draw, a chart without a trade stream stops asking for frames and only looks once a second; input and data wake it.
 - A frame is a list of passes per pane: background/grid → series (in z-order) → drawings → crosshair → text layer.
 
 ### 6.2 Pipelines

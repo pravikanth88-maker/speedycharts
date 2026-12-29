@@ -115,22 +115,22 @@ const fn out(name: &'static str, plot: Plot, color: &'static str) -> OutputDef {
 pub(crate) static CVD: Def = def(
     "cvd",
     "Cumulative delta",
-    &[out("CVD", Plot::Line, "#2962ff")],
+    &[out("CVD", Plot::Line, "#0891b2")],
 );
 pub(crate) static CVD_CANDLES: Def = def(
     "cvd-candles",
     "Cumulative delta",
     &[
-        out("Open", Plot::Line, "#787b86"),
-        out("High", Plot::Line, "#26a69a"),
-        out("Low", Plot::Line, "#ef5350"),
-        out("Close", Plot::Line, "#2962ff"),
+        out("Open", Plot::Line, "#8a91a0"),
+        out("High", Plot::Line, "#22b07d"),
+        out("Low", Plot::Line, "#ec5a72"),
+        out("Close", Plot::Line, "#0891b2"),
     ],
 );
 pub(crate) static DELTA: Def = def(
     "delta",
     "Delta",
-    &[out("Delta", Plot::Histogram, "#26a69a")],
+    &[out("Delta", Plot::Histogram, "#22b07d")],
 );
 pub(crate) static SPREAD: Def = def(
     "spread",
@@ -832,7 +832,7 @@ impl Flow {
             }
             let y = f.y(rows.first, size) + 14.0;
             if sp >= 40.0 && y > f.top && y < f.top + f.height - 4.0 {
-                let color = if p.delta >= 0.0 { "#26a69a" } else { "#ef5350" };
+                let color = if p.delta >= 0.0 { "#22b07d" } else { "#ec5a72" };
                 labels.push(text(
                     mid,
                     y,

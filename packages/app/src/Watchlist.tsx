@@ -1,7 +1,7 @@
 // Watchlists: named lists of symbols with their last price and change, saved in the
 // app store. Clicking a row shows that symbol on the active chart.
 import { useEffect, useState } from "react";
-import { docDelete, docList, docPut, loadLocalBars, type DataEntry } from "./data";
+import { docDelete, docList, docPut, loadQuote, type DataEntry } from "./data";
 import { liveKey, useQuote } from "./live";
 import { DEMOS, FEEDS } from "./sources";
 
@@ -10,23 +10,14 @@ interface Quote {
   change: number;
 }
 
-// Last close and change per symbol, loaded once per session.
-const quotes = new Map<string, Promise<Quote | null>>();
+// Last close and change, kept until the store is listed again: that makes new entries.
+const quotes = new WeakMap<DataEntry, Promise<Quote | null>>();
 function quoteOf(entry: DataEntry | undefined): Promise<Quote | null> {
   if (!entry) return Promise.resolve(null);
-  let q = quotes.get(entry.symbol);
+  let q = quotes.get(entry);
   if (!q) {
-    q = loadLocalBars(entry).then(
-      (d) => {
-        const n = d.close.length;
-        if (n === 0) return null;
-        const last = d.close[n - 1]!;
-        const prev = n > 1 ? d.close[n - 2]! : last;
-        return { last, change: prev ? (last / prev - 1) * 100 : 0 };
-      },
-      () => null,
-    );
-    quotes.set(entry.symbol, q);
+    q = loadQuote(entry).catch(() => null);
+    quotes.set(entry, q);
   }
   return q;
 }

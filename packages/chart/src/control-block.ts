@@ -7,7 +7,7 @@
 // Layout (112 bytes):
 //   i32[0]  seq           i32[1] buttons     i32[2] inside (0/1)   i32[3] doubleClicks
 //   f32[4]  pointerX      f32[5] pointerY    f32[6] cssWidth       f32[7] cssHeight
-//   f32[8]  devicePixelRatio                 f32[9] reserved
+//   f32[8]  devicePixelRatio                 i32[9] asleep (0/1)
 //   f64[5]  eventTime (ms, absolute: performance.timeOrigin + performance.now())
 //   f64[6]  wheelTotal (running sum of wheel delta in pixels)
 //   f64[7]  dragTotalX (running sum of horizontal movement while the primary button is down)
@@ -17,6 +17,9 @@
 //   i32[20] keyHome (running count)            i32[21] keyEnd (running count)
 //   i32[22] presses (running count of primary-button presses)
 //   f32[23] pressX     f32[24] pressY  (where the latest press started)
+//
+// `asleep` is set by a reader that has stopped reading once a frame; the writer clears it and
+// sends a message to wake the reader.
 //
 // Wheel, drags, keys and double-clicks are running totals, so the reader applies the change since
 // its last frame and no event is lost or applied twice.
@@ -72,7 +75,8 @@ export class ControlBlockWriter {
     this.f64 = new Float64Array(buffer);
   }
 
-  write(s: Omit<InputSnapshot, "seq">): void {
+  /** Returns true if the reader is asleep and has to be woken. */
+  write(s: Omit<InputSnapshot, "seq">): boolean {
     const seq = Atomics.load(this.i32, 0);
     Atomics.store(this.i32, 0, seq + 1); // odd: writing
     this.i32[1] = s.buttons;
@@ -95,6 +99,7 @@ export class ControlBlockWriter {
     this.f32[23] = s.pressX;
     this.f32[24] = s.pressY;
     Atomics.store(this.i32, 0, seq + 2); // even: stable
+    return Atomics.exchange(this.i32, 9, 0) === 1;
   }
 }
 
@@ -108,6 +113,14 @@ export class ControlBlockReader {
     this.i32 = new Int32Array(buffer);
     this.f32 = new Float32Array(buffer);
     this.f64 = new Float64Array(buffer);
+  }
+
+  /** Say that reading stops. False if input has come since the last read: read on. */
+  sleep(): boolean {
+    Atomics.store(this.i32, 9, 1);
+    if (Atomics.load(this.i32, 0) === this.last.seq) return true;
+    Atomics.store(this.i32, 9, 0);
+    return false;
   }
 
   /** Latest consistent snapshot; returns the previous one if a write is in progress. */

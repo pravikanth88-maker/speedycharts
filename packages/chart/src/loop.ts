@@ -28,9 +28,18 @@ import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
 
 export interface InputSource {
   read(): InputSnapshot;
+  /** Called before the loop stops reading once a frame; false: there is newer input. */
+  sleep?(): boolean;
 }
 
+/** Frames without anything to draw after which a chart sleeps. */
+const IDLE_FRAMES = 30;
+/** A sleeping chart still looks this often: its data's age and lost devices show with time. */
+const ASLEEP_MS = 1000;
+
 export interface LoopHandle {
+  /** Something may have changed: draw again from the next frame on. */
+  wake(): void;
   ask(question: Question): Promise<Answer>;
   setContinuous(on: boolean): void;
   /** Stop drawing (nobody can see it), or go on. */
@@ -166,6 +175,10 @@ export function runLoop(
   let cursor = "";
   const { raf, cancel } = frameScheduler();
   const ctx = text.getContext("2d") as TextContext | null;
+  if (ctx) {
+    ctx.font = fontOf(1);
+    engine.setDigitWidth(ctx.measureText("0000000000").width / 10);
+  }
   const stats = new StatsCollector(host);
   let lastSeq = -1;
   let pendingEventTime: number | null = null;
@@ -173,6 +186,9 @@ export function runLoop(
   let resting: ReturnType<typeof setInterval> | null = null;
   let id = 0;
   let dpr = 1;
+  // Asleep: the timer that looks now and then, instead of a callback every frame.
+  let idle = 0;
+  let asleep: ReturnType<typeof setTimeout> | null = null;
 
   const tick = (now: number) => {
     if (!running) return;
@@ -207,6 +223,7 @@ export function runLoop(
         snap.pressY,
       );
       if (snap.eventTime > 0) pendingEventTime = snap.eventTime;
+      idle = 0;
     }
 
     const t0 = performance.now();
@@ -278,15 +295,34 @@ export function runLoop(
       if (Number.isFinite(last)) s.last = last;
       report(s);
     }
-    id = raf(tick);
+    idle = rendered ? 0 : idle + 1;
+    // A source of trades hands them over before each frame, so its chart stays awake.
+    const streaming = feed !== null && feed !== hostLive;
+    if (idle >= IDLE_FRAMES && !streaming && (input.sleep?.() ?? true)) {
+      asleep = setTimeout(() => {
+        asleep = null;
+        tick(performance.now());
+      }, ASLEEP_MS);
+    } else id = raf(tick);
   };
   id = raf(tick);
 
+  const wake = () => {
+    idle = 0;
+    if (asleep === null || !running) return;
+    clearTimeout(asleep);
+    asleep = null;
+    id = raf(tick);
+  };
+
   return {
+    wake,
     setContinuous: (on) => engine.setContinuous(on),
     setPaused: (on) => {
       if (!running || on === (resting !== null)) return;
       if (on) {
+        if (asleep !== null) clearTimeout(asleep);
+        asleep = null;
         cancel(id);
         // Trades still arrive: take them in now and then, so they don't pile up.
         resting = setInterval(() => feed?.flush(performance.now()), 1000);
@@ -349,6 +385,7 @@ export function runLoop(
       feed = hostLive = null;
       running = false;
       if (resting !== null) clearInterval(resting);
+      if (asleep !== null) clearTimeout(asleep);
       cancel(id);
     },
   };

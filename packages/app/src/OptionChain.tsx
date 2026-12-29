@@ -150,7 +150,7 @@ function Surface({ all }: { all: Analysed[] }) {
             <tr key={c.raw.expiry}>
               <td className="px">{c.raw.expiry}</td>
               {cells[i]!.map((v, j) => (
-                <td key={j} style={v === null ? undefined : { background: `rgba(41, 98, 255, ${(0.08 + (0.45 * (v - lo)) / (hi - lo || 1)).toFixed(2)})` }}>
+                <td key={j} style={v === null ? undefined : { background: `rgba(8, 145, 178, ${(0.08 + (0.45 * (v - lo)) / (hi - lo || 1)).toFixed(2)})` }}>
                   {pct(v)}
                 </td>
               ))}

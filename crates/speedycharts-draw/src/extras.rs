@@ -708,7 +708,7 @@ mod tests {
             id: 1,
             kind,
             points,
-            color: "#2962ff".into(),
+            color: "#0891b2".into(),
             width: 1.5,
             dashed: false,
             text: String::new(),

@@ -239,7 +239,13 @@ struct Kinetic {
 }
 
 /// Layout constants in CSS pixels.
+/// The price axis before its labels are known; then it fits them, but is never narrower
+/// than `AXIS_MIN_W`.
 const AXIS_W: f64 = 84.0;
+const AXIS_MIN_W: f64 = 44.0;
+/// The axis gives room back only if it is this much too wide, so that a price moving
+/// between 999.95 and 1,000.00 doesn't shift the chart.
+const AXIS_SLACK: f64 = 16.0;
 const AXIS_H: f64 = 28.0;
 const DEFAULT_BARS: f64 = 260.0;
 /// Draw the pyramid level whose groups are at least this many CSS pixels wide.
@@ -253,6 +259,11 @@ pub struct Engine {
     input: InputState,
     prev: InputState,
     dirty: bool,
+    /// Width of the price axis, and whether it may shrink to new data's labels.
+    axis_w: f64,
+    axis_fresh: bool,
+    /// Width of a bold digit in the host's 12 px label font.
+    digit_w: f64,
     /// Render every frame (for frame-pacing measurement) instead of only on change.
     continuous: bool,
     /// The series as loaded.
@@ -338,6 +349,9 @@ impl Engine {
             input: InputState::default(),
             prev: InputState::default(),
             dirty: true,
+            axis_w: AXIS_W,
+            axis_fresh: true,
+            digit_w: 7.0,
             continuous: false,
             source: Series::default(),
             derived: None,
@@ -1270,11 +1284,11 @@ impl Engine {
         let state = f.status.state(now_ms);
         let age = ((now_ms - f.status.last_message_ms) / 1000.0).max(0.0);
         let (color, extra) = match state {
-            DataState::Live => ("#26a69a", String::new()),
+            DataState::Live => ("#22b07d", String::new()),
             DataState::Delayed => ("#f5a623", String::new()),
-            DataState::Replay => ("#2962ff", String::new()),
-            DataState::Stale => ("#ef5350", format!(" · no data for {}", age_text(age))),
-            DataState::Disconnected => ("#ef5350", format!(" · last data {} ago", age_text(age))),
+            DataState::Replay => ("#0891b2", String::new()),
+            DataState::Stale => ("#ec5a72", format!(" · no data for {}", age_text(age))),
+            DataState::Disconnected => ("#ec5a72", format!(" · last data {} ago", age_text(age))),
         };
         Some(Badge {
             text: format!("● {} · {}{extra}", state.label(), f.source),
@@ -1318,6 +1332,7 @@ impl Engine {
             return;
         }
         self.has_view = false;
+        self.axis_fresh = true;
         for p in &mut self.panes {
             p.zoom = 1.0;
         }
@@ -1333,9 +1348,52 @@ impl Engine {
         }
     }
 
+    /// How wide the host draws a bold digit at 12 px, to size the price axis by.
+    pub fn set_digit_width(&mut self, w: f64) {
+        if w.is_finite() && (4.0..=16.0).contains(&w) {
+            self.digit_w = w;
+            self.axis_fresh = true;
+            self.dirty = true;
+        }
+    }
+
+    /// Make the price axis as wide as its labels need. True if its width changed.
+    fn fit_axis(&mut self) -> bool {
+        if self.source.bars.is_empty() || self.input.css_width <= 0.0 {
+            return false;
+        }
+        let (pw, _) = self.plot_size();
+        let need = self
+            .labels
+            .iter()
+            .filter(|l| l.align == Align::Left && l.x as f64 >= pw - 0.5)
+            .map(|l| {
+                let boxed = if l.background.is_some() { 10.0 } else { 0.0 };
+                l.x as f64 - pw + boxed + text_width(l, self.digit_w)
+            })
+            .fold(0.0, f64::max);
+        // Not more than a third of a small chart, unless it was that wide anyway.
+        let most = (self.input.css_width as f64 / 3.0).max(AXIS_W);
+        let need = (need + 5.0).ceil().clamp(AXIS_MIN_W, most);
+        let shrink =
+            self.axis_fresh || (!self.input.pointer_inside && need + AXIS_SLACK <= self.axis_w);
+        let fresh = std::mem::take(&mut self.axis_fresh);
+        if need == self.axis_w || (need < self.axis_w && !shrink) {
+            return false;
+        }
+        self.axis_w = need;
+        let (now, _) = self.plot_size();
+        // New data keeps the range it was opened with; later the bars keep their size.
+        if fresh {
+            self.time.spacing *= now / pw;
+        }
+        self.time.set_width(now);
+        true
+    }
+
     fn plot_size(&self) -> (f64, f64) {
         (
-            (self.input.css_width as f64 - AXIS_W).max(1.0),
+            (self.input.css_width as f64 - self.axis_w).max(1.0),
             (self.input.css_height as f64 - AXIS_H).max(1.0),
         )
     }
@@ -1675,8 +1733,12 @@ impl Engine {
 
         let (w, h) = self.input.physical_size();
         self.renderer.resize(w, h);
-        let canvas = self.layout();
+        let mut canvas = self.layout();
         self.build_drawings();
+        if self.fit_axis() {
+            canvas = self.layout();
+            self.build_drawings();
+        }
         let frame = ChartFrame {
             clear: self.theme.bg,
             canvas,
@@ -1693,6 +1755,22 @@ impl Engine {
         self.dirty = false;
         Ok(FrameOutcome::Rendered)
     }
+}
+
+/// About how wide a label is drawn, given the width of a bold 12 px digit.
+fn text_width(l: &Label, digit: f64) -> f64 {
+    let size = match l.font >> 2 {
+        0 => 1.0,
+        px => px as f64 / 12.0,
+    };
+    let chars = l.text.chars().map(|c| match c {
+        ',' | '.' | ':' | ' ' | '\'' | 'i' | 'l' => 0.5,
+        '%' | 'M' | 'W' | 'm' | 'w' => 1.55,
+        '+' | '−' | '×' => 1.25,
+        c if c.is_ascii_uppercase() => 1.25,
+        _ => 1.0,
+    });
+    chars.sum::<f64>() * digit * size
 }
 
 /// "4 s", "3 min", "2 h".
@@ -1724,6 +1802,23 @@ mod tests {
     #[test]
     fn dpr_defaults_to_one() {
         assert_eq!(InputState::default().dpr(), 1.0);
+    }
+
+    #[test]
+    fn labels_are_measured_by_their_digits() {
+        let label = |text: &str, font| Label {
+            x: 0.0,
+            y: 0.0,
+            text: text.into(),
+            align: Align::Left,
+            color: "#fff".into(),
+            background: None,
+            bold: true,
+            font,
+        };
+        assert_eq!(text_width(&label("392.21", 0), 7.0), 38.5);
+        assert_eq!(text_width(&label("1,230.40", 0), 7.0), 49.0);
+        assert_eq!(text_width(&label("392.21", 24 << 2), 7.0), 77.0);
     }
 
     #[test]

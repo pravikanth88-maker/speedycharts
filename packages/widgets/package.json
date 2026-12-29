@@ -1,6 +1,6 @@
 {
   "name": "@speedycharts/widgets",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Drop-in market widgets for any website: ticker, ticker tape, mini chart, overview, table, heatmap and the full SpeedyCharts chart",
   "license": "MIT OR Apache-2.0",
   "repository": "github:pravikanth88-maker/speedycharts",

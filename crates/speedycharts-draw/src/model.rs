@@ -387,7 +387,7 @@ impl Default for Document {
                 name: "Drawings".into(),
                 visible: true,
                 locked: false,
-                color: "#2962ff".into(),
+                color: "#0891b2".into(),
             }],
             drawings: Vec::new(),
         }

@@ -1,0 +1,18 @@
+[package]
+name = "speedycharts-screen"
+description = "SpeedyCharts screener: which stored series meet a condition on their newest bar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+speedycharts-model.workspace = true
+speedycharts-ta.workspace = true
+speedycharts-store.workspace = true
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"

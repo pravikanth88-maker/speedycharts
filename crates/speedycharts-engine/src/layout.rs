@@ -4,7 +4,7 @@
 use crate::data::{Chunk, Series};
 use crate::health;
 use crate::studies::{Study, StudyScale, split_forming, value_text};
-use crate::{AXIS_H, AXIS_W, Align, ChartType, Engine, LOD_MIN_PX, Label, PaneKind, VolumeMode};
+use crate::{AXIS_H, Align, ChartType, Engine, LOD_MIN_PX, Label, PaneKind, VolumeMode};
 use speedycharts_model::{PriceScale, ScaleMode, format, scale, time::Date};
 use speedycharts_render::{Draw, DrawKind, Rect, ViewUniform};
 use speedycharts_ta::Plot;
@@ -448,7 +448,7 @@ impl Engine {
                     let ly = ps.y_of(last);
                     if (top..=top + height).contains(&ly) {
                         let (c, css) = match (current, last_up) {
-                            (false, _) => ([0.47, 0.48, 0.53, 1.0], "#787b86"),
+                            (false, _) => ([0.541, 0.569, 0.627, 1.0], "#8a91a0"),
                             (true, true) => (t.up, t.up_css),
                             (true, false) => (t.down, t.down_css),
                         };
@@ -685,7 +685,7 @@ impl Engine {
         // Separators between visible panes.
         for (pi, &(top, h)) in rects.iter().enumerate().skip(1) {
             if h > 0.0 && rects[..pi].iter().any(|r| r.1 > 0.0) {
-                self.front.push(hline(top, 0.0, pw + AXIS_W, t.border));
+                self.front.push(hline(top, 0.0, pw + self.axis_w, t.border));
             }
         }
 
@@ -720,7 +720,7 @@ impl Engine {
             });
         }
         self.front.push(vline(pw, 0.0, ph + AXIS_H, t.border));
-        self.front.push(hline(ph, 0.0, pw + AXIS_W, t.border));
+        self.front.push(hline(ph, 0.0, pw + self.axis_w, t.border));
 
         let canvas = base_view;
         if n == 0 {

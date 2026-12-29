@@ -22,8 +22,8 @@ pub struct Theme {
     pub tag_text: &'static str,
 }
 
-const UP: [f32; 4] = [0.149, 0.651, 0.604, 1.0];
-const DOWN: [f32; 4] = [0.937, 0.325, 0.314, 1.0];
+const UP: [f32; 4] = [0.133, 0.69, 0.49, 1.0];
+const DOWN: [f32; 4] = [0.925, 0.353, 0.447, 1.0];
 
 impl Theme {
     pub const DARK: Theme = Theme {
@@ -36,11 +36,11 @@ impl Theme {
         down: DOWN,
         vol_up: [UP[0], UP[1], UP[2], 0.35],
         vol_down: [DOWN[0], DOWN[1], DOWN[2], 0.35],
-        line: [0.259, 0.58, 0.98, 1.0],
+        line: [0.133, 0.722, 0.839, 1.0],
         text: "#8a91a0",
         text_strong: "#d8dce4",
-        up_css: "#26a69a",
-        down_css: "#ef5350",
+        up_css: "#22b07d",
+        down_css: "#ec5a72",
         tag_bg: "#3a4050",
         tag_text: "#ffffff",
     };
@@ -65,15 +65,15 @@ impl Theme {
         grid_major: [0.85, 0.87, 0.9, 1.0],
         border: [0.8, 0.82, 0.86, 1.0],
         crosshair: [0.45, 0.48, 0.55, 0.85],
-        up: [0.03, 0.56, 0.5, 1.0],
-        down: [0.89, 0.22, 0.21, 1.0],
-        vol_up: [0.03, 0.56, 0.5, 0.3],
-        vol_down: [0.89, 0.22, 0.21, 0.3],
-        line: [0.15, 0.42, 0.9, 1.0],
+        up: [0.043, 0.541, 0.373, 1.0],
+        down: [0.824, 0.227, 0.333, 1.0],
+        vol_up: [0.043, 0.541, 0.373, 0.3],
+        vol_down: [0.824, 0.227, 0.333, 0.3],
+        line: [0.031, 0.467, 0.58, 1.0],
         text: "#5f6673",
         text_strong: "#1d2230",
-        up_css: "#08897f",
-        down_css: "#d63a36",
+        up_css: "#0b8a5f",
+        down_css: "#d23a55",
         tag_bg: "#4a5060",
         tag_text: "#ffffff",
     };
@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(t.up_css, "#ff8000");
         assert!((t.up[1] - 128.0 / 255.0).abs() < 1e-6);
         assert_eq!(t.vol_up[3], Theme::DARK.vol_up[3]);
-        assert_eq!((t.down, t.down_css), (DOWN, "#ef5350"));
+        assert_eq!((t.down, t.down_css), (DOWN, "#ec5a72"));
         assert_eq!(rgb("#12345"), None);
         assert_eq!(rgb("#1234é"), None);
     }

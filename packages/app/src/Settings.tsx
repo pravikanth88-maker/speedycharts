@@ -6,7 +6,7 @@ import { DEFAULTS, setPrefs, usePrefs } from "./prefs";
 import { Updates } from "./Updates";
 import type { RollMethod } from "./series";
 
-const THEME_COLORS = { dark: { up: "#26a69a", down: "#ef5350" }, light: { up: "#08897f", down: "#d63a36" } };
+const THEME_COLORS = { dark: { up: "#22b07d", down: "#ec5a72" }, light: { up: "#0b8a5f", down: "#d23a55" } };
 
 export function SettingsModal({ theme, onTheme, onClose }: { theme: ThemeName; onTheme: (t: ThemeName) => void; onClose: () => void }) {
   const p = usePrefs();

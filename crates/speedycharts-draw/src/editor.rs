@@ -498,7 +498,7 @@ impl Editor {
                 let color = self
                     .doc
                     .layer(self.layer)
-                    .map_or_else(|| "#2962ff".to_string(), |l| l.color.clone());
+                    .map_or_else(|| "#0891b2".to_string(), |l| l.color.clone());
                 let n = kind.anchors().unwrap_or(2);
                 let mut d = Drawing {
                     id,
@@ -975,7 +975,7 @@ mod tests {
                 id: i + 1,
                 kind,
                 points,
-                color: "#2962ff".into(),
+                color: "#0891b2".into(),
                 width: 1.5,
                 dashed: false,
                 text: String::new(),

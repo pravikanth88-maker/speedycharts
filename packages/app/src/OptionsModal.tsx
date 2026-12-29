@@ -587,7 +587,7 @@ function PnlGrid({ a }: { a: PlanAnalysis }) {
             <tr key={i}>
               <td className="px">{fmt((a.gridPrices[i]! + a.gridPrices[i + 1]!) / 2)}</td>
               {row.map((v, j) => (
-                <td key={j} style={{ background: `rgba(${v >= 0 ? "38, 166, 154" : "239, 83, 80"}, ${(Math.min(Math.abs(v) / max, 1) * 0.45).toFixed(2)})` }}>
+                <td key={j} style={{ background: `rgba(${v >= 0 ? "34, 176, 125" : "236, 90, 114"}, ${(Math.min(Math.abs(v) / max, 1) * 0.45).toFixed(2)})` }}>
                   {v >= 0 ? "+" : ""}
                   {fmt(v)}
                 </td>

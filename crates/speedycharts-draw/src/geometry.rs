@@ -128,8 +128,8 @@ pub enum Prim {
 pub const FIB_RETRACEMENT: [f64; 7] = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0];
 pub const FIB_EXTENSION: [f64; 6] = [0.0, 0.618, 1.0, 1.272, 1.618, 2.618];
 
-pub(crate) const GREEN: &str = "#26a69a";
-pub(crate) const RED: &str = "#ef5350";
+pub(crate) const GREEN: &str = "#22b07d";
+pub(crate) const RED: &str = "#ec5a72";
 
 /// Rough label box (no font metrics on this side): about 7 px a character at 12 px.
 pub fn label_box(p: [f64; 2], text: &str, align: Align) -> [f64; 4] {
@@ -1630,7 +1630,7 @@ pub(crate) mod tests {
                 .iter()
                 .map(|&(x, y)| Flat.screen_anchor([x, y]))
                 .collect(),
-            color: "#2962ff".into(),
+            color: "#0891b2".into(),
             width: 1.5,
             dashed: false,
             text: String::new(),

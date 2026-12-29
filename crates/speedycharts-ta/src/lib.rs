@@ -247,12 +247,12 @@ const fn line(name: &'static str, color: &'static str) -> OutputDef {
     }
 }
 
-const BLUE: &str = "#2962ff";
+const BLUE: &str = "#0891b2";
 const ORANGE: &str = "#ff9800";
 const PURPLE: &str = "#ab47bc";
-const TEAL: &str = "#26a69a";
-const RED: &str = "#ef5350";
-const GREY: &str = "#787b86";
+const TEAL: &str = "#22b07d";
+const RED: &str = "#ec5a72";
+const GREY: &str = "#8a91a0";
 
 /// The first ones, written in Rust; the rest are in [`mod@catalog`].
 static FIRST: &[Def] = &[

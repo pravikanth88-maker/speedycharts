@@ -1,10 +1,11 @@
-// Data sources dialog (desktop app only): Zerodha Kite (your own API key, the daily
+// Data sources dialog (desktop app only): Yahoo and other APIs (ApiPane.tsx), Zerodha Kite (your own API key, the daily
 // login on Kite's page, search, history) and NSE / MCX bhavcopy imports. Keys and tokens
 // go straight to the OS keychain through the desktop shell; this page never keeps them.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
+import { ApiPane } from "./ApiPane";
 import { syncLive } from "./live";
 
 interface KiteStatus {
@@ -44,8 +45,10 @@ const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error 
 /** Called after data lands in the store, with the label to open (if any). */
 export type OnImported = (open?: { instrument: string; source: string; timeframe: string }) => void;
 
-export function DataSources({ onClose, onImported }: { onClose: () => void; onImported: OnImported }) {
-  const [tab, setTab] = useState<"kite" | "nse" | "mcx">("kite");
+export type SourceTab = "api" | "kite" | "nse" | "mcx";
+
+export function DataSources({ start, onClose, onImported }: { start: SourceTab; onClose: () => void; onImported: OnImported }) {
+  const [tab, setTab] = useState<SourceTab>(start);
   const [busy, setBusy] = useState("");
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -83,12 +86,13 @@ export function DataSources({ onClose, onImported }: { onClose: () => void; onIm
         <div className="data-tabs" role="tablist">
           {(
             [
+              ["api", "Yahoo and other APIs"],
               ["kite", "Zerodha Kite"],
               ["nse", "NSE bhavcopy"],
               ["mcx", "MCX bhavcopy"],
             ] as const
           ).map(([id, label]) => (
-            <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>
+            <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} disabled={!!busy && tab !== id} onClick={() => setTab(id)}>
               {label}
             </button>
           ))}
@@ -98,6 +102,7 @@ export function DataSources({ onClose, onImported }: { onClose: () => void; onIm
           </button>
         </div>
         <div className="data-body">
+          {tab === "api" && <ApiPane busy={busy} run={run} onImported={onImported} />}
           {tab === "kite" && <KitePane busy={busy} run={run} onImported={onImported} />}
           {tab === "nse" && <NsePane busy={busy} run={run} onImported={onImported} />}
           {tab === "mcx" && <McxPane busy={busy} run={run} onImported={onImported} />}
@@ -114,7 +119,7 @@ export function DataSources({ onClose, onImported }: { onClose: () => void; onIm
 }
 
 type Run = (label: string, f: () => Promise<string | void>) => Promise<void>;
-interface PaneProps {
+export interface PaneProps {
   busy: string;
   run: Run;
   onImported: OnImported;

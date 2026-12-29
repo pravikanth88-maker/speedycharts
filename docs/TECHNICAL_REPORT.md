@@ -1,6 +1,6 @@
 # SpeedyCharts technical report
 
-What SpeedyCharts is, how it is built, what works today, what was measured, and what is still open. Written 2026-12-22 for commit `9eafe2a`.
+What SpeedyCharts is, how it is built, what works today, what was measured, and what is still open. Written 2026-12-22 for commit `9eafe2a`; the states of releases, idle charts, graphics recovery and the screener were brought up to date on 2026-12-29.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) began as the plan and gives the reasons behind the design; [ROADMAP.md](ROADMAP.md) tracks the milestones. This report describes **the code as it is**, and section 16 lists where it differs from the plan.
 
@@ -34,7 +34,7 @@ The engine is Rust, compiled to WebAssembly. It runs in a Web Worker and draws w
 
 | | Today |
 |---|---|
-| Rust crates | 14, plus the desktop app |
+| Rust crates | 15, plus the desktop app |
 | TypeScript packages | 5 |
 | Code | about 60,000 lines, tests included (about 43,000 of Rust) |
 | Live chart styles | 8: candles, hollow candles, OHLC bars, Heikin-Ashi, line, area, baseline, Renko |
@@ -117,6 +117,7 @@ Lines include tests.
 |---|---|---|
 | `speedycharts-model` | 3,100 | Bars, detail levels, camera and axis ticks, dates, price profiles, order-flow data |
 | `speedycharts-ta` | 6,000 | Indicators, formulas, candlestick patterns |
+| `speedycharts-screen` | 600 | The screener: stored series that meet a condition |
 | `speedycharts-options` | 2,200 | Option prices, implied volatility, Greeks, plans, chain analytics |
 | `speedycharts-plot` | 8,700 | The 105 other chart types |
 | `speedycharts-draw` | 7,000 | Drawing tools, editor, undo, hit-testing |
@@ -130,7 +131,7 @@ Lines include tests.
 | `speedycharts-adapters` | 3,400 | Kite, NSE, MCX, recording, keychain; the `speedycharts-data` command |
 | `speedycharts-mcp` | 3,000 | The MCP server |
 
-`model`, `ta`, `options`, `plot`, `draw` and `feed` touch neither the graphics card nor the disk or network, so they run anywhere. The native-only crates (`store`, `store-clickhouse`, `adapters`, `mcp`) never enter the browser build.
+`model`, `ta`, `options`, `plot`, `draw` and `feed` touch neither the graphics card nor the disk or network, so they run anywhere. The native-only crates (`store`, `store-clickhouse`, `screen`, `adapters`, `mcp`) never enter the browser build.
 
 ### Apps and packages
 
@@ -165,7 +166,7 @@ Lines include tests.
 6. **Text.** Labels are drawn on a 2D canvas above the graphics canvas, in the same worker.
 7. **Report.** Cursor shape, the time under the crosshair and frame statistics go back to the page.
 
-If the graphics device is lost (for example after a driver reset), the engine reports it. It doesn't rebuild the chart by itself; reload the page.
+If the graphics device is lost (for example after a driver reset), the engine reports it. The app then makes the chart again with the same data, drawings and view, and gives up with a message after three losses within a minute. A page that embeds the package is told through `onStats` (`deviceLost`) and has to make a new chart itself.
 
 **Several charts.** Each chart in a layout has its own worker, engine and canvas, so they compute in parallel and an idle chart costs almost nothing. Links between them are small messages: the time under the crosshair and the visible time range. See [decision 0002](decisions/0002-multi-chart-layouts.md).
 
@@ -256,6 +257,7 @@ For people who already run it. Bars go into two tables, `bars` and `series`. Bot
 - Layouts of 1, 2, 3, 4, 6 or 8 charts. The workspace is saved as you work, and named layouts can be saved and shared.
 - Symbol search by typing, watchlists, a command palette (Ctrl+K), and bar replay.
 - Export of bars, drawings, layouts and pictures.
+- A [screener](SCREENER.md) over the stored symbols (desktop).
 
 ### Indicators
 
@@ -420,7 +422,7 @@ SpeedyCharts also uses 1.5 to 2.5 ms (p99) in its worker. Both held 60 frames a 
 | M4 Indicators | 143 indicators, formulas, comparisons, patterns; no repainting | Built |
 | M5 and M5b Drawing tools | 93 tools | Built; two small extras open |
 | M6 The daily-use app | Layouts, watchlists, Kite, NSE, MCX, live Kite prices | Built; live Kite not tried in market hours |
-| M7 Release 0.1 | Packages, installers, updater, docs | Code written; **nothing released** |
+| M7 Release 0.1 | Packages, installers, updater, docs | Released 2026-12-28: installers on GitHub, packages on npm |
 | M8 and M8b Analyses, stories, sharing | Revisions, targets, GIF, video, shared files | Built, without a share server |
 | M9 Web widgets | 7 widgets and a builder page | Built |
 | M10 Options | Plans, chain, Greeks, plan on the chart | Built; live chain not tried in market hours |
@@ -437,15 +439,14 @@ Work started on 2026-12-18; everything above was in place by 2026-12-24.
 - Kite login, live prices and option chains with a real account in market hours.
 - Eight real internet streams at once.
 - A real ClickHouse server, and a real MCX file.
-- The installers, the updater, and the release workflow.
+- Installing by hand on Mac and Linux, and an update from one release to the next.
 - The analyses folder in the desktop app.
 - Moving the window between monitors with different scaling.
 - The comparison bench on other computers.
 
-**Needed before a release**
+**Needed for installers without operating system warnings**
 
-- An update signing key, an npm account and a version tag.
-- Code-signing certificates, if the installers should not trigger operating system warnings.
+- Code-signing certificates.
 
 **Not built**
 
@@ -456,7 +457,7 @@ Work started on 2026-12-18; everything above was in place by 2026-12-24.
 - A share server.
 - Live updates in the 105 extra chart types, and 3D charts that turn with the mouse.
 - Isosurface, 3D mesh, volume, streamtube, cone, Smith and carpet charts; street maps.
-- Automatic recovery after a graphics driver reset.
+- Automatic recovery after a graphics driver reset in the packages: the app makes a lost chart again, but a page that embeds one is only told (`deviceLost` in its statistics).
 - Automatic screenshot tests, and graphics card timing in the debug panel.
 - Freeing graphics memory for old bars, and high-low envelopes for oscillators when zoomed far out.
 - Pictures from the computer in drawings, and trading costs in position drawings.

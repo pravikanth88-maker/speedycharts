@@ -6,7 +6,7 @@
 
 use chrono::NaiveDate;
 use serde::Serialize;
-use speedycharts_adapters::{kite, mcx, nse, record, ticker};
+use speedycharts_adapters::{custom, kite, mcx, nse, record, ticker};
 use speedycharts_store::flow::{FlowStore, flow_root};
 use speedycharts_store::{BarStore, default_root};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +24,7 @@ pub struct Sources {
     catch_up: Mutex<()>,
     instruments: Mutex<Option<(NaiveDate, Vec<kite::Instrument>)>>,
     cancel_login: AtomicBool,
+    cancel_api: AtomicBool,
     kite_record: Arc<Mutex<KiteRecord>>,
     binance_record: Mutex<BTreeMap<String, record::BinanceRecorder>>,
 }
@@ -94,7 +95,7 @@ fn progress(app: &AppHandle, task: &'static str, text: String) {
     let _ = app.emit("data-progress", Progress { task, text });
 }
 
-fn store() -> Result<Box<dyn BarStore + Send + Sync>, String> {
+pub(crate) fn store() -> Result<Box<dyn BarStore + Send + Sync>, String> {
     speedycharts_store_clickhouse::open().map_err(|e| e.to_string())
 }
 
@@ -107,7 +108,7 @@ fn date(s: &str) -> Result<NaiveDate, String> {
 }
 
 /// Run blocking work off the UI thread.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f)
@@ -528,6 +529,74 @@ pub async fn kite_catch_up(
         Ok(Response::new(crate::encode_bars(&bars)))
     })
     .await
+}
+
+/// Whether the keychain has a key for this API and its site.
+#[tauri::command]
+pub async fn api_has_key(api: custom::Api) -> Result<bool, String> {
+    blocking(move || custom::has_key(&api).map_err(|e| e.0)).await
+}
+
+#[tauri::command]
+pub async fn api_save_key(api: custom::Api, key: String) -> Result<(), String> {
+    blocking(move || custom::save_key(&api, &key).map_err(|e| e.0)).await
+}
+
+#[tauri::command]
+pub async fn api_forget_key(id: String) -> Result<(), String> {
+    blocking(move || custom::forget_key(&id).map_err(|e| e.0)).await
+}
+
+/// Ask an API once and say what was understood; `key` is one not saved yet.
+#[tauri::command]
+pub async fn api_try(
+    api: custom::Api,
+    key: Option<String>,
+    symbol: String,
+    timeframe: String,
+) -> Result<custom::Trial, String> {
+    blocking(move || {
+        let today = chrono::Utc::now().date_naive();
+        custom::try_out(&api, key.as_deref(), &symbol, &timeframe, today).map_err(|e| e.0)
+    })
+    .await
+}
+
+/// Fetch a symbol from an API into the store: since `from`, or without it, what is new
+/// since the last time.
+#[tauri::command]
+pub async fn api_fetch(
+    app: AppHandle,
+    api: custom::Api,
+    symbol: String,
+    timeframe: String,
+    from: Option<String>,
+) -> Result<custom::Fetched, String> {
+    blocking(move || {
+        let span = match from {
+            Some(d) => custom::Span::From(date(&d)?),
+            None => custom::Span::Update,
+        };
+        let sources = tauri::Manager::state::<Sources>(&app);
+        sources.cancel_api.store(false, Ordering::Relaxed);
+        custom::fetch_into(
+            &*store()?,
+            &api,
+            &symbol,
+            &timeframe,
+            span,
+            chrono::Utc::now().date_naive(),
+            &|| sources.cancel_api.load(Ordering::Relaxed),
+            &mut |text| progress(&app, "api", text),
+        )
+        .map_err(|e| e.0)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn api_cancel(sources: State<'_, Sources>) {
+    sources.cancel_api.store(true, Ordering::Relaxed);
 }
 
 /// Download NSE bhavcopies for a date range into the store.

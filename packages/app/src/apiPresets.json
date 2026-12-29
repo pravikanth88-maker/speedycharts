@@ -1,0 +1,148 @@
+[
+  {
+    "about": "Stocks, indices, futures, currencies and crypto from most exchanges. No key. Yahoo offers this unofficially and for personal use only, and can change or stop it at any time. Prices are adjusted for splits.",
+    "symbols": "AAPL, RELIANCE.NS, ^NSEI, BTC-USD, EURUSD=X",
+    "keyFrom": "",
+    "api": {
+      "id": "yahoo",
+      "name": "Yahoo Finance",
+      "url": "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval={interval}&period1={from}&period2={to}",
+      "headers": [],
+      "timeframes": [
+        { "tf": "1d", "name": "1d", "days": 0, "history": 0 },
+        { "tf": "1h", "name": "1h", "days": 365, "history": 729 },
+        { "tf": "15m", "name": "15m", "days": 59, "history": 59 },
+        { "tf": "5m", "name": "5m", "days": 59, "history": 59 },
+        { "tf": "1m", "name": "1m", "days": 7, "history": 29 }
+      ],
+      "dates": "seconds",
+      "fields": {
+        "rows": "chart/result/0",
+        "time": "timestamp",
+        "open": "indicators/quote/0/open",
+        "high": "indicators/quote/0/high",
+        "low": "indicators/quote/0/low",
+        "close": "indicators/quote/0/close",
+        "volume": "indicators/quote/0/volume",
+        "exchange": "chart/result/0/meta/fullExchangeName",
+        "utcOffset": "chart/result/0/meta/gmtoffset"
+      },
+      "exchange": "",
+      "utcOffsetSecs": 0,
+      "perMinute": 60,
+      "uppercase": true
+    }
+  },
+  {
+    "about": "Stocks, currencies and crypto. Needs a key of your own.",
+    "symbols": "AAPL, EUR/USD, BTC/USD",
+    "keyFrom": "twelvedata.com",
+    "api": {
+      "id": "twelve-data",
+      "name": "Twelve Data",
+      "url": "https://api.twelvedata.com/time_series?symbol={symbol}&interval={interval}&start_date={from}&end_date={to}&timezone=UTC&outputsize=5000&apikey={key}",
+      "headers": [],
+      "timeframes": [
+        { "tf": "1d", "name": "1day", "days": 4900, "history": 0 },
+        { "tf": "1h", "name": "1h", "days": 200, "history": 0 },
+        { "tf": "15m", "name": "15min", "days": 50, "history": 0 },
+        { "tf": "5m", "name": "5min", "days": 17, "history": 0 },
+        { "tf": "1m", "name": "1min", "days": 3, "history": 0 }
+      ],
+      "dates": "datetime",
+      "fields": {
+        "rows": "values",
+        "time": "datetime",
+        "open": "open",
+        "high": "high",
+        "low": "low",
+        "close": "close",
+        "volume": "volume",
+        "exchange": "meta/exchange",
+        "utcOffset": ""
+      },
+      "exchange": "",
+      "utcOffsetSecs": 0,
+      "perMinute": 8,
+      "uppercase": true
+    }
+  },
+  {
+    "about": "Daily prices of stocks. Needs a key of your own. This asks for the newest 100 days; with a plan that allows it, add &outputsize=full to the address in Settings.",
+    "symbols": "IBM, RELIANCE.BSE",
+    "keyFrom": "alphavantage.co",
+    "api": {
+      "id": "alpha-vantage",
+      "name": "Alpha Vantage",
+      "url": "https://www.alphavantage.co/query?function={interval}&symbol={symbol}&apikey={key}",
+      "headers": [],
+      "timeframes": [{ "tf": "1d", "name": "TIME_SERIES_DAILY", "days": 0, "history": 0 }],
+      "dates": "date",
+      "fields": null,
+      "exchange": "",
+      "utcOffsetSecs": 0,
+      "perMinute": 5,
+      "uppercase": true
+    }
+  },
+  {
+    "about": "Daily prices of stocks and funds from many exchanges, as traded (not adjusted for splits). Needs a key of your own.",
+    "symbols": "AAPL.US, MCD.US",
+    "keyFrom": "eodhd.com",
+    "api": {
+      "id": "eodhd",
+      "name": "EODHD",
+      "url": "https://eodhd.com/api/eod/{symbol}?from={from}&to={to}&period={interval}&fmt=json&api_token={key}",
+      "headers": [],
+      "timeframes": [{ "tf": "1d", "name": "d", "days": 0, "history": 0 }],
+      "dates": "date",
+      "fields": null,
+      "exchange": "",
+      "utcOffsetSecs": 0,
+      "perMinute": 60,
+      "uppercase": true
+    }
+  },
+  {
+    "about": "US stocks. Needs a key of your own.",
+    "symbols": "AAPL, MSFT",
+    "keyFrom": "massive.com",
+    "api": {
+      "id": "massive",
+      "name": "Massive (was Polygon.io)",
+      "url": "https://api.massive.com/v2/aggs/ticker/{symbol}/range/{interval}/{from}/{to}?limit=50000&sort=asc",
+      "headers": [["Authorization", "Bearer {key}"]],
+      "timeframes": [
+        { "tf": "1d", "name": "1/day", "days": 0, "history": 0 },
+        { "tf": "1h", "name": "1/hour", "days": 30, "history": 0 },
+        { "tf": "15m", "name": "15/minute", "days": 30, "history": 0 },
+        { "tf": "5m", "name": "5/minute", "days": 30, "history": 0 },
+        { "tf": "1m", "name": "1/minute", "days": 30, "history": 0 }
+      ],
+      "dates": "date",
+      "fields": null,
+      "exchange": "",
+      "utcOffsetSecs": -18000,
+      "perMinute": 5,
+      "uppercase": false
+    }
+  },
+  {
+    "about": "Daily prices of US stocks and funds, as traded (not adjusted for splits). Needs a key of your own.",
+    "symbols": "AAPL, SPY",
+    "keyFrom": "tiingo.com",
+    "api": {
+      "id": "tiingo",
+      "name": "Tiingo",
+      "url": "https://api.tiingo.com/tiingo/daily/{symbol}/prices?startDate={from}&endDate={to}&resampleFreq={interval}",
+      "headers": [["Authorization", "Token {key}"]],
+      "timeframes": [{ "tf": "1d", "name": "daily", "days": 0, "history": 0 }],
+      "dates": "date",
+      "fields": null,
+      "exchange": "",
+      "utcOffsetSecs": 0,
+      "perMinute": 30,
+      "uppercase": true
+    }
+  }
+]

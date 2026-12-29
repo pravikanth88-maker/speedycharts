@@ -19,11 +19,11 @@ aside input[type="range"] { width: 100%; }
 aside label { display: block; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .level { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; }
-.level .hit { color: #26a69a; }
-.level .broken { color: #ef5350; }
+.level .hit { color: #22b07d; }
+.level .broken { color: #ec5a72; }
 .level .open, .level .missed { color: var(--muted); }
 button { font: inherit; white-space: nowrap; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
-button.main, .key button { background: #2962ff; border-color: #2962ff; color: #fff; }
+button.main, .key button { background: #0e7490; border-color: #0891b2; color: #fff; }
 footer { padding: 6px 14px; border-top: 1px solid var(--line); }
 .key { margin: 20vh auto; display: grid; gap: 10px; width: min(360px, 90vw); }
 .key input { font: inherit; padding: 8px; }

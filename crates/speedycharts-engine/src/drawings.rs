@@ -673,9 +673,9 @@ mod tests {
     #[test]
     fn pastes_the_json_the_app_copies() {
         // As the app's clipboard holds it: no params, fractional times.
-        let clip = r##"{"id":1,"kind":"supply_zone","points":[{"time":1766420010.687023,"price":1593.6},{"time":1767823735.8778625,"price":1534.9}],"color":"#2962ff","width":1.5,"dashed":false,"text":"","layer":0}"##;
+        let clip = r##"{"id":1,"kind":"supply_zone","points":[{"time":1766420010.687023,"price":1593.6},{"time":1767823735.8778625,"price":1534.9}],"color":"#0891b2","width":1.5,"dashed":false,"text":"","layer":0}"##;
         let mut ds = DrawState::default();
-        let c: Command = serde_json::from_str(&serde_json::json!({"op":"load","doc":format!(r##"{{"layers":[{{"id":0,"name":"Drawings","color":"#2962ff"}}],"drawings":[{clip}]}}"##),"key":"k"}).to_string()).unwrap();
+        let c: Command = serde_json::from_str(&serde_json::json!({"op":"load","doc":format!(r##"{{"layers":[{{"id":0,"name":"Drawings","color":"#0891b2"}}],"drawings":[{clip}]}}"##),"key":"k"}).to_string()).unwrap();
         ds.command(c).unwrap();
         let v0 = ds.version();
         let c: Command =

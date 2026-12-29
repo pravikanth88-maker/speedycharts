@@ -222,6 +222,8 @@ function serve(port: Port) {
         port.close();
         break;
     }
+    // Whatever it was, it may show; "wake" itself is nothing more than this.
+    loop?.wake();
   };
 }
 

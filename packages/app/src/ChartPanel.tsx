@@ -150,6 +150,12 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
   const [replay, setReplay] = useState<{ bars: BarData; start: number } | null>(null);
   const [reload, setReload] = useStateCounter();
   const range = useRef<[number, number] | null>(null);
+  // The graphics device can go away (a driver update or reset): the chart is then made anew.
+  const [remade, remake] = useStateCounter();
+  const losses = useRef<number[]>([]);
+  const shownSymbol = useRef(symbol);
+  shownSymbol.current = symbol;
+  const viewToRestore = useRef<{ symbol: string; range: [number, number] } | null>(null);
   const [story, setStory] = useState<{ bars: BarData; basis: Basis } | null>(null);
   // Reading bars with the keyboard.
   const readAt = useRef<number | null>(null);
@@ -160,6 +166,20 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     if (!el) return;
     ev.current.onInfo(null, null);
     let live = true;
+    let retry: number | null = null;
+    const recover = (reason: string) => {
+      if (retry !== null) return;
+      losses.current = losses.current.filter((t) => t > Date.now() - 60_000);
+      if (losses.current.length >= 3) {
+        retry = -1;
+        ev.current.onMessage(`The graphics driver keeps failing (${reason}). Restart SpeedyCharts when it works again.`);
+        return;
+      }
+      losses.current.push(Date.now());
+      if (range.current) viewToRestore.current ??= { symbol: shownSymbol.current, range: range.current };
+      // The driver needs a moment, and longer if it fails again.
+      retry = window.setTimeout(remake, 500 * losses.current.length);
+    };
     const chart = createChart(el, {
       host,
       backend,
@@ -168,6 +188,7 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
       onStats: (s) => {
         if (!live) return;
         ev.current.onStats(s);
+        if (s.deviceLost !== null) recover(s.deviceLost);
         if (s.last !== undefined) checkAlerts(s.last);
       },
       onFeedReport: (r) => live && ev.current.onMessage(r.error ?? r.info ?? null),
@@ -192,19 +213,24 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
     ev.current.onHandle(chart);
     chart.ready.then(
       (i) => live && ev.current.onInfo(i, null),
-      (e: unknown) => live && ev.current.onInfo(null, String(e)),
+      (e: unknown) => {
+        if (!live) return;
+        if (losses.current.length) recover(String(e));
+        else ev.current.onInfo(null, String(e));
+      },
     );
     void chart.indicatorCatalog.then((c) => live && ev.current.onCatalog(c));
     void chart.drawingCatalog.then((c) => live && ev.current.onTools(c));
     return () => {
       live = false;
+      if (retry !== null) clearTimeout(retry);
       flushSave();
       chart.destroy();
       chartRef.current = null;
       ev.current.onHandle(null);
     };
     // `continuous` and the look are applied live below, not by rebuilding.
-  }, [host, backend]);
+  }, [host, backend, remade]);
 
   useEffect(() => {
     chartRef.current?.setContinuous(continuous);
@@ -431,6 +457,8 @@ export function ChartPanel({ id, symbol, timeframe, entries, look, host, backend
             ? { store: entry.store, recent: recentBars(data), timeframe: plan.resample ?? entry.store.timeframe }
             : null;
         chart.setBars(shown);
+        if (viewToRestore.current?.symbol === symbol) chart.setViewTimes(...viewToRestore.current.range);
+        viewToRestore.current = null;
         setLiveSeed(seed);
         // Replay, footprints and profiles are made from time bars.
         if (!bricks) setShownEntry({ entry, resample: plan.resample, at: Date.now() });

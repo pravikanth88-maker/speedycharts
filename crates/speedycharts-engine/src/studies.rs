@@ -46,8 +46,8 @@ pub struct StudyOptions {
 pub(crate) type Symbols = HashMap<String, Arc<ta::formula::Other>>;
 
 const LINES: [&str; ta::formula::MAX_OUTPUTS] = [
-    "#2962ff", "#ff9800", "#ab47bc", "#26a69a", "#ef5350", "#fdd835", "#00bcd4", "#ec407a",
-    "#8d6e63", "#7e57c2", "#9ccc65", "#787b86",
+    "#0891b2", "#ff9800", "#ab47bc", "#22b07d", "#ec5a72", "#fdd835", "#00bcd4", "#ec407a",
+    "#8d6e63", "#7e57c2", "#9ccc65", "#8a91a0",
 ];
 
 /// A formula as an indicator. Each text is kept once, as the catalogue's entries are.

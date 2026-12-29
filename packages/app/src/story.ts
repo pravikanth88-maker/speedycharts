@@ -164,12 +164,12 @@ export function drawCaptions(ctx: Ctx, width: number, height: number, dark: bool
   text(s.title, 24, 62, "600 15px", ink);
   text(s.subtitle, 24, 82, "12px", muted);
   text(second, 24, 102, "13px", ink);
-  if (count) text(percent(move), 24 + measure(second, "13px"), 102, "600 13px", move >= 0 ? "#26a69a" : "#ef5350");
+  if (count) text(percent(move), 24 + measure(second, "13px"), 102, "600 13px", move >= 0 ? "#22b07d" : "#ec5a72");
   ctx.restore();
 
   if (step.event) {
     const ew = measure(step.event.text, "600 16px") + 32;
-    ctx.fillStyle = step.event.good ? "#26a69a" : "#ef5350";
+    ctx.fillStyle = step.event.good ? "#22b07d" : "#ec5a72";
     ctx.beginPath();
     ctx.roundRect((width - ew) / 2, height * 0.24, ew, 36, 6);
     ctx.fill();

@@ -208,7 +208,7 @@ const ICONS: Record<DrawingKind | "cursor", ReactNode> = {
   vertical_spread: <path {...S} d="M3 16h5l8-8h5" />,
 };
 
-const COLORS = ["#2962ff", "#26a69a", "#ef5350", "#ff9800", "#ab47bc", "#ffeb3b", "#90a4ae", "#ffffff"];
+const COLORS = ["#0891b2", "#22b07d", "#ec5a72", "#ff9800", "#ab47bc", "#ffeb3b", "#90a4ae", "#ffffff"];
 const NEXT_MAGNET: Record<MagnetMode, MagnetMode> = { off: "weak", weak: "strong", strong: "off" };
 const FAV_KEY = "speedycharts.drawing.favourites";
 const LAST_KEY = "speedycharts.drawing.lastTool";
@@ -377,7 +377,7 @@ export function DrawingToolbar({
             onClick={() => send({ op: "magnet", mode: NEXT_MAGNET[magnet] })}
           >
             <Icon>
-              <path {...S} d="M6 4v8a6 6 0 0012 0V4M6 8h4M14 8h4" />
+              <path {...S} d="M12 3v4M12 17v4M3 12h4M17 12h4M8.5 12a3.5 3.5 0 107 0 3.5 3.5 0 10-7 0" />
             </Icon>
             {magnet === "strong" && <span className="tool-badge">S</span>}
           </button>
@@ -387,7 +387,7 @@ export function DrawingToolbar({
             onClick={() => send({ op: "tool", tool, keep: !state?.keepTool })}
           >
             <Icon>
-              <path {...S} d="M12 20s-7-4.4-7-10a4 4 0 017-2.6A4 4 0 0119 10c0 5.6-7 10-7 10z" />
+              <path {...S} d="M9 3h6l-1 6 4 4H6l4-4zM12 13v8" />
             </Icon>
           </button>
           <button
@@ -913,7 +913,7 @@ export function LayersPanel({ state, send, onClose }: { state: DrawingState | nu
       ))}
       <button
         className="link add-layer"
-        onClick={() => send({ op: "addLayer", name: `Layer ${state.doc.layers.length + 1}`, color: COLORS[state.doc.layers.length % COLORS.length] ?? "#2962ff" })}
+        onClick={() => send({ op: "addLayer", name: `Layer ${state.doc.layers.length + 1}`, color: COLORS[state.doc.layers.length % COLORS.length] ?? "#0891b2" })}
       >
         + Add layer
       </button>

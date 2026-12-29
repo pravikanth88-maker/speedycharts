@@ -141,11 +141,12 @@ export function decodeBars(buf: ArrayBuffer): Columns {
   return { time: col(0), open: col(1), high: col(2), low: col(3), close: col(4), volume: col(5) };
 }
 
-async function loadStore(s: StoreSeries): Promise<BarData> {
+/** A stored series, or in the desktop app only its bars since `from` (UTC seconds). */
+async function loadStore(s: StoreSeries, from?: number): Promise<BarData> {
   const q = { source: s.source, instrument: s.instrument, timeframe: s.timeframe };
   let buf: ArrayBuffer;
   if (isTauri()) {
-    buf = await invoke<ArrayBuffer>("store_load", q);
+    buf = await invoke<ArrayBuffer>("store_load", { ...q, from });
   } else {
     const res = await fetch(`/__store/load?${new URLSearchParams(q)}`);
     if (!res.ok) throw new Error(`could not load ${s.instrument} ${s.timeframe}: HTTP ${res.status}`);
@@ -201,34 +202,48 @@ export async function listLocalData(): Promise<DataEntry[]> {
 const OFFSETS: Record<string, number> = { NSE: 19_800, BSE: 19_800, MCX: 19_800 };
 
 /** Sources whose stock prices are as traded, not adjusted for splits and bonuses. */
-const AS_TRADED = new Set(["nse"]);
+export const AS_TRADED = new Set(["nse"]);
+
+/** The last price and its change from the bar before, reading no more of the series than that takes. */
+export async function loadQuote(entry: DataEntry): Promise<{ last: number; change: number } | null> {
+  const s = entry.store;
+  const step = s ? (tfSeconds(normTf(s.timeframe)) ?? 86_400) : 0;
+  // Far enough back for two bars over any holiday.
+  const from = s && !entry.recording ? s.last - Math.max(20 * 86_400, 3 * step) : undefined;
+  const near = entry.contracts ? { ...entry, contracts: entry.contracts.filter((c) => c.last >= from!) } : entry;
+  let { data } = await loadSeries(near, from);
+  if (data.close.length < 2 && from !== undefined) ({ data } = await loadSeries(entry));
+  const last = data.close.at(-1);
+  const prev = data.close.at(-2);
+  return last === undefined ? null : { last, change: prev ? (last / prev - 1) * 100 : 0 };
+}
 
 /** An entry's bars as the user wants them: futures joined, splits adjusted. */
-export async function loadSeries(entry: DataEntry): Promise<BuiltSeries> {
+export async function loadSeries(entry: DataEntry, from?: number): Promise<BuiltSeries> {
   const prefs = getPrefs();
   if (entry.contracts) {
     const contracts: Contract[] = [];
     // A few at a time: a long history is a few hundred contracts.
     for (let i = 0; i < entry.contracts.length; i += 8) {
       const part = entry.contracts.slice(i, i + 8);
-      contracts.push(...(await Promise.all(part.map(async (s) => ({ name: s.instrument, data: await loadStore(s) })))));
+      contracts.push(...(await Promise.all(part.map(async (s) => ({ name: s.instrument, data: await loadStore(s, from) })))));
     }
     const built = continuousFutures(contracts, prefs.adjusted ? prefs.rollMethod : "none", prefs.rollDays, entry.symbol);
     if (!built) throw new Error(`${entry.symbol} has no bars`);
     return built;
   }
-  const data = await loadLocalBars(entry);
+  const data = await loadLocalBars(entry, from);
   if (prefs.adjusted && entry.store && AS_TRADED.has(entry.store.source)) return adjustSplits(data);
   return { data, basis: [], marks: [] };
 }
 
-export async function loadLocalBars(entry: DataEntry): Promise<BarData> {
+export async function loadLocalBars(entry: DataEntry, from?: number): Promise<BarData> {
   if (entry.contracts) return (await loadSeries(entry)).data;
   if (entry.recording) {
     const { trades } = await recordedFlow(entry.recording);
     return { symbol: entry.recording.instrument, detail: "Recorded from Binance · UTC", utcOffsetSecs: 0, ...barsOf(trades, 1000) };
   }
-  if (entry.store) return loadStore(entry.store);
+  if (entry.store) return loadStore(entry.store, from);
   const res = await fetch(`/__data/bars/${encodeURIComponent(entry.file)}`);
   if (!res.ok) throw new Error(`could not load ${entry.file}: HTTP ${res.status}`);
   const f = (await res.json()) as BarFile;
@@ -263,7 +278,7 @@ export function drawingKey(entry: DataEntry | undefined, fallback: string): stri
 
 // Documents (drawings, layouts, watchlists, the workspace) live in the desktop app's
 // SQLite app store, or in localStorage in the browser.
-export type DocKind = "drawings" | "workspace" | "layouts" | "watchlists" | "settings" | "plans" | "ivhistory" | "analyses" | "templates";
+export type DocKind = "drawings" | "workspace" | "layouts" | "watchlists" | "settings" | "plans" | "ivhistory" | "analyses" | "templates" | "apis" | "screens";
 const local = (kind: DocKind, key: string) => `speedycharts.${kind}.${key}`;
 
 export async function docGet(kind: DocKind, key: string): Promise<string | null> {

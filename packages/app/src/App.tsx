@@ -19,7 +19,7 @@ import { loadPlots, type PlotSpec,
 } from "@speedycharts/chart";
 import { ChartPanel, drawKeyOf, REPLAY_EVENT, type PanelEvents, type ShownData } from "./ChartPanel";
 import { bridgePort, fmtBridgeTime, parseBridgeTime, rememberBridge, startBridge, type BridgeHandler, type BridgeStatus } from "./mcpBridge";
-import { DataSources, type OnImported } from "./DataSources";
+import { DataSources, type OnImported, type SourceTab } from "./DataSources";
 import { liveKey, onFlowError, setLive, useLiveStatus } from "./live";
 import { OrderFlowMenu } from "./FlowPanel";
 import { flowOn, FLOW_OFF, parseFlow, type Recording } from "./orderflow";
@@ -41,6 +41,7 @@ import { IndicatorChips, IndicatorMenu, newFormula, newIndicator, parseIndicator
 import { LAYOUTS, LayoutPicker, LinkMenu, type Link } from "./Layout";
 import { Palette, type PaletteItem } from "./Palette";
 import { DEMO, DEMOS, FEEDS } from "./sources";
+import { ScreenerPanel } from "./Screener";
 import { labelOf, WatchlistPanel } from "./Watchlist";
 import { CURRENT, ExportMenu, LayoutsMenu, parseWorkspace, useAutoSave, type ExportAction, type Workspace } from "./Workspace";
 
@@ -112,7 +113,8 @@ export function App() {
   const [stats, setStats] = useState<FrameStats | null>(null);
   const [layersOpen, setLayersOpen] = useState(false);
   const [watchOpen, setWatchOpen] = useState(params.get("watchlist") === "1");
-  const [dataOpen, setDataOpen] = useState(false);
+  const [screenOpen, setScreenOpen] = useState(false);
+  const [dataOpen, setDataOpen] = useState<SourceTab | null>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [plotsOpen, setPlotsOpen] = useState(false);
   /** A chart an AI assistant sent for the Charts window. */
@@ -366,12 +368,19 @@ export function App() {
   // The side holds one panel at a time.
   const toggleAnalyses = () => {
     setWatchOpen(false);
+    setScreenOpen(false);
     if (analysesOpen) setAnalysisView(null);
     setAnalysesOpen(!analysesOpen);
   };
   const toggleWatch = () => {
     if (analysesOpen) toggleAnalyses();
+    setScreenOpen(false);
     setWatchOpen(!watchOpen);
+  };
+  const toggleScreener = () => {
+    if (analysesOpen) toggleAnalyses();
+    setWatchOpen(false);
+    setScreenOpen(!screenOpen);
   };
   /** Show an analysis's symbol, timeframe and dates on the active chart. */
   const openAnalysis = (symbol: string, tf: string, range: [number, number] | null) => {
@@ -432,7 +441,7 @@ export function App() {
     { id: "symbol", label: "Change symbol…", detail: "type on the chart", group: "Chart", run: () => setPalette({ kind: "symbol", query: "" }) },
     { id: "next", label: "Next chart", detail: "Alt+→", group: "Chart", run: () => activate(1) },
     { id: "prev", label: "Previous chart", detail: "Alt+←", group: "Chart", run: () => activate(-1) },
-    ...(desktop ? [{ id: "data", label: "Data sources: Kite, NSE and MCX bhavcopy", group: "Data", run: () => setDataOpen(true) }] : []),
+    ...(desktop ? [{ id: "data", label: "Data sources: Yahoo, your own APIs, Kite, NSE and MCX bhavcopy", group: "Data", run: () => setDataOpen("api") }] : []),
     ...choicesFor(entries, active.symbol).map((tf) => ({
       id: `tf:${tf}`,
       label: `Timeframe: ${TIMEFRAMES.find((t) => t.tf === tf)?.title ?? tf}`,
@@ -441,6 +450,7 @@ export function App() {
       run: () => setBase(tf === nativeFor(entries, active.symbol) ? "" : tf),
     })),
     { id: "watch", label: watchOpen ? "Hide watchlist" : "Show watchlist", detail: "Alt+W", group: "Chart", run: () => toggleWatch() },
+    ...(desktop ? [{ id: "screener", label: screenOpen ? "Hide screener" : "Screener: find symbols by a condition", detail: "Alt+S", group: "Chart", keywords: "scan filter rsi", run: () => toggleScreener() }] : []),
     { id: "analyses", label: analysesOpen ? "Hide analyses" : "Analyses: save, look back, share", group: "Drawings", keywords: "template pattern target publish png", run: () => toggleAnalyses() },
     ...LAYOUTS.map((l) => ({
       id: `layout-${l.count}`,
@@ -625,7 +635,7 @@ export function App() {
           id: 0,
           kind,
           points: pts.map((p) => ({ time: parseBridgeTime(p.time, d.utcOffsetSecs) ?? d.last, price: Number(p.price) })),
-          color: str("color") ?? (kind === "horizontal_line" ? "#f7a600" : "#2962ff"),
+          color: str("color") ?? (kind === "horizontal_line" ? "#f7a600" : "#0891b2"),
           width: 1.5,
           dashed: false,
           text: str("text") ?? "",
@@ -698,7 +708,10 @@ export function App() {
       activate(e.key === "ArrowRight" ? 1 : -1);
     } else if (e.altKey && !e.ctrlKey && e.key.toLowerCase() === "w") {
       e.preventDefault();
-      setWatchOpen((o) => !o);
+      toggleWatch();
+    } else if (desktop && e.altKey && !e.ctrlKey && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      toggleScreener();
     } else if (e.altKey && !e.ctrlKey && e.key.toLowerCase() === "r" && !e.shiftKey) {
       e.preventDefault();
       toggleReplay();
@@ -832,17 +845,22 @@ export function App() {
           Watchlist
         </button>
         {desktop && (
+          <button className={screenOpen ? "on" : ""} title="Screener: find symbols by a condition (Alt+S)" onClick={() => toggleScreener()}>
+            Screener
+          </button>
+        )}
+        {desktop && (
           <button
             className={`live-button ${live.state}`}
             aria-pressed={live.state !== "off"}
             title={live.text || (live.state === "off" ? "Turn on live Kite prices" : "Live Kite prices (click to turn off)")}
-            onClick={() => (live.state === "login" ? setDataOpen(true) : setLive(live.state === "off"))}
+            onClick={() => (live.state === "login" ? setDataOpen("kite") : setLive(live.state === "off"))}
           >
             {live.state === "login" ? "Live: log in" : "Live"}
           </button>
         )}
         {desktop && (
-          <button title="Data sources: Zerodha Kite, NSE and MCX bhavcopy" onClick={() => setDataOpen(true)}>
+          <button title="Data sources: Yahoo, your own APIs, Zerodha Kite, NSE and MCX bhavcopy" onClick={() => setDataOpen("api")}>
             Data…
           </button>
         )}
@@ -908,7 +926,7 @@ export function App() {
         )}
       </header>
       <IndicatorChips catalog={catalog} items={active.indicators} onChange={setIndicators} />
-      <main className={watchOpen ? "stage with-watchlist" : analysesOpen ? "stage with-analyses" : "stage"}>
+      <main className={watchOpen ? "stage with-watchlist" : screenOpen ? "stage with-screener" : analysesOpen ? "stage with-analyses" : "stage"}>
         <DrawingToolbar state={drawState} catalog={tools} send={sendDrawing} layersOpen={layersOpen} onLayers={() => setLayersOpen((o) => !o)} />
         <div className="grid" style={{ gridTemplateColumns: `repeat(${layout.cols}, 1fr)`, gridTemplateRows: `repeat(${layout.rows}, 1fr)` }}>
           {panels.map((p) => (
@@ -933,7 +951,7 @@ export function App() {
             />
           ))}
         </div>
-        {dataOpen && <DataSources onClose={() => setDataOpen(false)} onImported={onImported} />}
+        {dataOpen && <DataSources start={dataOpen} onClose={() => setDataOpen(null)} onImported={onImported} />}
         {settingsOpen && <SettingsModal theme={theme} onTheme={setTheme} onClose={() => setSettingsOpen(false)} />}
         {plotsOpen && (
           <PlotsWindow
@@ -986,6 +1004,9 @@ export function App() {
           />
         )}
         {watchOpen && <WatchlistPanel entries={entries} current={active.symbol} onPick={setSymbol} onClose={() => setWatchOpen(false)} />}
+        {screenOpen && (
+          <ScreenerPanel entries={entries} current={active.symbol} onPick={(symbol, tf) => openAnalysis(symbol, tf, null)} onClose={() => setScreenOpen(false)} />
+        )}
         {palette?.kind === "symbol" && (
           <Palette
             title="Symbol search"

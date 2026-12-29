@@ -6,7 +6,7 @@ import { replaceIndicator, type ActiveIndicator, type FullSpec } from "./indicat
 
 export type { ActiveIndicator, FullSpec } from "./indicatorLinks";
 
-const PALETTE = ["#ff9800", "#2962ff", "#ab47bc", "#26a69a", "#ef5350", "#fdd835", "#00bcd4", "#ec407a"];
+const PALETTE = ["#ff9800", "#0891b2", "#ab47bc", "#22b07d", "#ec5a72", "#fdd835", "#00bcd4", "#ec407a"];
 
 /** A full spec with defaults; single-line indicators get a colour not yet in use. */
 export function newIndicator(def: IndicatorDef, existing: ActiveIndicator[], params?: number[]): ActiveIndicator {

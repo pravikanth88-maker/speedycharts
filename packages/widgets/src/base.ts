@@ -11,8 +11,8 @@ const CSS_TEXT = `
   --_bg: var(--fc-bg, #ffffff); --_text: var(--fc-text, #1b1f27); --_muted: var(--fc-muted, #5d6470); --_border: var(--fc-border, #dfe2e7);
   --_up: var(--fc-up-color, #087a6e); --_down: var(--fc-down-color, #c82d2d); }
 :host([hidden]) { display: none; }
-:host([data-dark]) { --_bg: var(--fc-bg, #131722); --_text: var(--fc-text, #d5d9e2); --_muted: var(--fc-muted, #98a0ae); --_border: var(--fc-border, #2b303b);
-  --_up: var(--fc-up-color, #26a69a); --_down: var(--fc-down-color, #f26d6a); }
+:host([data-dark]) { --_bg: var(--fc-bg, #111318); --_text: var(--fc-text, #d5d9e2); --_muted: var(--fc-muted, #98a0ae); --_border: var(--fc-border, #2b303b);
+  --_up: var(--fc-up-color, #22b07d); --_down: var(--fc-down-color, #ec5a72); }
 .up { color: var(--_up); } .down { color: var(--_down); } .muted { color: var(--_muted); font-size: 12px; }
 .sr { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 `;

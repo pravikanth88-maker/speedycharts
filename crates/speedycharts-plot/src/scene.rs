@@ -33,7 +33,7 @@ impl Color {
     /// Text that reads on this colour.
     pub fn ink(self) -> Self {
         let light = 0.299 * self.0 as f64 + 0.587 * self.1 as f64 + 0.114 * self.2 as f64;
-        Self::hex(if light > 150.0 { 0x131722 } else { 0xffffff })
+        Self::hex(if light > 150.0 { 0x1d2230 } else { 0xffffff })
     }
     pub fn css(self) -> String {
         format!("#{:02x}{:02x}{:02x}{:02x}", self.0, self.1, self.2, self.3)
@@ -110,14 +110,14 @@ impl Theme {
         let light = name.eq_ignore_ascii_case("light");
         let c = |dark, bright| Color::hex(if light { bright } else { dark });
         Self {
-            bg: c(0x131722, 0xffffff),
-            text: c(0xd1d4dc, 0x131722),
+            bg: c(0x111318, 0xffffff),
+            text: c(0xd8dce4, 0x1d2230),
             muted: c(0x8a8f9c, 0x5d6370),
-            grid: c(0x2a2e39, 0xe0e3eb),
-            up: c(0x26a69a, 0x089981),
-            down: c(0xef5350, 0xf23645),
+            grid: c(0x232834, 0xe0e3eb),
+            up: c(0x22b07d, 0x0b8a5f),
+            down: c(0xec5a72, 0xd23a55),
             palette: [
-                0x4c8dff, 0xf5a623, 0x26a69a, 0xef5350, 0xab7df6, 0x42c7e8, 0xe27ab8, 0x9ccc65,
+                0x4c8dff, 0xf5a623, 0x22b07d, 0xec5a72, 0xab7df6, 0x42c7e8, 0xe27ab8, 0x9ccc65,
                 0xc78d5f, 0x90a4ae,
             ]
             .map(Color::hex)

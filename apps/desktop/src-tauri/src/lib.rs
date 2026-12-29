@@ -6,9 +6,11 @@
 //!   bars cross into the page without JSON.
 //! - `doc_*`: saved documents (drawings, layouts, watchlists, settings).
 //! - Data sources ([`sources`]): Kite keys, login, search and history; NSE and MCX
-//!   bhavcopy.
+//!   bhavcopy; APIs the user describes.
+//! - The screener ([`screener`]).
 //! - Updates ([`updates`]).
 
+mod screener;
 mod sources;
 mod updates;
 
@@ -37,6 +39,8 @@ const DOC_KINDS: &[&str] = &[
     "ivhistory",
     "analyses",
     "templates",
+    "apis",
+    "screens",
 ];
 
 fn doc_kind(kind: &str) -> Result<&str, String> {
@@ -183,15 +187,17 @@ fn store_list(store: tauri::State<'_, Store>) -> Result<Vec<SeriesEntry>, String
         .collect())
 }
 
-#[tauri::command]
+/// Only its bars since `from` (UTC seconds), if given.
+#[tauri::command(async)]
 fn store_load(
     store: tauri::State<'_, Store>,
     source: String,
     instrument: String,
     timeframe: String,
+    from: Option<i64>,
 ) -> Result<Response, String> {
     let key = SeriesKey::new(&source, &instrument, &timeframe);
-    let bars = store.0.read(&key, None, None).map_err(|e| e.to_string())?;
+    let bars = store.0.read(&key, from, None).map_err(|e| e.to_string())?;
     Ok(Response::new(encode_bars(&bars)))
 }
 
@@ -230,6 +236,7 @@ pub fn run() {
             speedycharts_store_clickhouse::open().expect("SPEEDYCHARTS_CLICKHOUSE is wrong"),
         ))
         .manage(sources::Sources::default())
+        .manage(screener::Scans::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             store_list,
@@ -253,6 +260,14 @@ pub fn run() {
             sources::kite_option_chain,
             sources::kite_live_set,
             sources::kite_catch_up,
+            sources::api_has_key,
+            sources::api_save_key,
+            sources::api_forget_key,
+            sources::api_try,
+            sources::api_fetch,
+            sources::api_cancel,
+            screener::screen_run,
+            screener::screen_stop,
             sources::flow_recording,
             sources::flow_record,
             sources::flow_list,

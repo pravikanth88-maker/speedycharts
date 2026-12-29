@@ -19,17 +19,17 @@ pub fn theme(name: &str) -> Theme {
         Theme {
             bg: hex("#ffffff"),
             grid: hex("#e0e3eb"),
-            text: hex("#131722"),
+            text: hex("#1d2230"),
             up: hex("#089981"),
             down: hex("#f23645"),
         }
     } else {
         Theme {
-            bg: hex("#131722"),
-            grid: hex("#2a2e39"),
+            bg: hex("#111318"),
+            grid: hex("#232834"),
             text: hex("#b2b5be"),
-            up: hex("#26a69a"),
-            down: hex("#ef5350"),
+            up: hex("#22b07d"),
+            down: hex("#ec5a72"),
         }
     }
 }

@@ -150,8 +150,8 @@ export function diffDocs(from: DrawingDocument, to: DrawingDocument): Diff {
   return out;
 }
 
-const GREEN = "#26a69a";
-const RED = "#ef5350";
+const GREEN = "#22b07d";
+const RED = "#ec5a72";
 const AMBER = "#f5a623";
 const GREY = "#7b8190";
 
