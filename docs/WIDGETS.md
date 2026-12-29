@@ -9,7 +9,7 @@
 <fc-chart symbol="BINANCE:BTCUSDT" interval="1h" indicators="ema:20,rsi:14"></fc-chart>
 ```
 
-The package is not on npm yet. Until it is, build it (`pnpm build:wasm`, then `pnpm build:packages`) and serve the files of `packages/widgets/dist` from your own site; keep them together in one folder.
+To serve it from your own site instead, `npm install @speedycharts/widgets` and copy the files of its `dist` folder; keep them together in one folder.
 
 To see all of them, and a page that writes the code for you:
 

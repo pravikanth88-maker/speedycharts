@@ -10,7 +10,7 @@ A free, open-source stock and crypto charting app and candlestick chart library:
 
 The installers carry no paid Windows or Apple certificate, so your system warns that the developer is unknown the first time. On Windows choose **More info → Run anyway**; on macOS allow it under **System Settings → Privacy & Security**.
 
-This is an early release: please [report what breaks](https://github.com/pravikanth88-maker/speedycharts/issues). The npm packages are not published yet; until then, [build them yourself](#run-it-locally).
+This is an early release: please [report what breaks](https://github.com/pravikanth88-maker/speedycharts/issues). To put the charts in your own site or app, install [`@speedycharts/chart`](https://www.npmjs.com/package/@speedycharts/chart) or [`@speedycharts/react`](https://www.npmjs.com/package/@speedycharts/react) ([how](docs/EMBEDDING.md)), or use the [ready-made widgets](docs/WIDGETS.md).
 
 ## What it does
 

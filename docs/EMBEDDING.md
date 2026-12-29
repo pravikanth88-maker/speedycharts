@@ -7,7 +7,9 @@ For a ready-made tag with its own data loading, see [Widgets](WIDGETS.md). This 
 | `@speedycharts/chart` | Any TypeScript or JavaScript application |
 | `@speedycharts/react` | React 18 or newer |
 
-The packages are not on npm yet. Until they are, build them (`pnpm build:wasm`, `pnpm build:packages`), run `pnpm pack` in `packages/chart` and `packages/react`, and install the two files.
+```sh
+npm install @speedycharts/chart    # or @speedycharts/react, which brings it along
+```
 
 They are ES modules that load a worker and a WASM file next to them, so use a bundler that understands `new URL(…, import.meta.url)`: Vite, webpack 5, Rspack, Parcel. With Vite, keep the dev server from moving the files:
 
