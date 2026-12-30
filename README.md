@@ -105,6 +105,7 @@ pnpm install
 | `cargo test --workspace` | Rust tests |
 | `pnpm test` | TypeScript tests |
 | `pnpm build:packages` | The npm packages, ready to publish |
+| `node scripts/build-site.mjs --serve` | The website (`site/`) at http://localhost:5180 (after `pnpm build:packages`) |
 | `node examples/widgets/server.mjs` | Web widgets with made-up data at http://localhost:8787 (after `pnpm build:packages`) |
 
 ### Your own data

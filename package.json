@@ -12,6 +12,7 @@
     "dev": "pnpm build:wasm:dev && pnpm --filter @speedycharts/app dev",
     "build:viewer": "pnpm --filter @speedycharts/app build:viewer",
     "build:packages": "node scripts/build-packages.mjs",
+    "build:site": "node scripts/build-site.mjs",
     "check:size": "node scripts/size-budget.mjs",
     "build": "pnpm build:wasm && pnpm --filter @speedycharts/app build",
     "typecheck": "pnpm -r typecheck",

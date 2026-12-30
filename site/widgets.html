@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Free stock and crypto chart widgets for any website | SpeedyCharts</title>
+    <meta name="description" content="Open-source HTML widgets for market prices: ticker tape, mini chart, overview, table, heatmap and a full candlestick chart. One script, your own data, no account." />
+    <link rel="canonical" href="https://pravikanth88-maker.github.io/speedycharts/widgets.html" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="site.css" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="SpeedyCharts" />
+    <meta property="og:title" content="Free stock and crypto chart widgets for any website" />
+    <meta property="og:description" content="Ticker tape, mini chart, overview, table, heatmap and a full candlestick chart, as plain HTML tags." />
+    <meta property="og:url" content="https://pravikanth88-maker.github.io/speedycharts/widgets.html" />
+    <meta property="og:image" content="https://pravikanth88-maker.github.io/speedycharts/images/chart.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="module" src="widgets/widgets.js"></script>
+    <script type="module" src="site.js"></script>
+  </head>
+  <body>
+    <header class="bar">
+      <a class="brand" href="./"><img src="favicon.svg" alt="" width="28" height="28" />SpeedyCharts</a>
+      <nav aria-label="Main">
+        <a href="widgets.html" aria-current="page">Widgets</a>
+        <a href="https://github.com/pravikanth88-maker/speedycharts/tree/main/docs">Docs</a>
+        <a href="https://github.com/pravikanth88-maker/speedycharts">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="intro">
+        <h1>Market widgets for any website</h1>
+        <div>
+          <p>Add the script once, then place the tags where you want them. The examples show live prices from Binance; yours can come from your own server.</p>
+        </div>
+      </section>
+
+      <section>
+        <h2>The script</h2>
+        <pre tabindex="0"><code>&lt;script type="module" src="https://cdn.jsdelivr.net/npm/@speedycharts/widgets/dist/widgets.js"&gt;&lt;/script&gt;</code></pre>
+      </section>
+
+      <section>
+        <h2>Ticker tape</h2>
+        <fc-ticker-tape symbols="BINANCE:BTCUSDT,BINANCE:ETHUSDT,BINANCE:SOLUSDT,BINANCE:BNBUSDT,BINANCE:XRPUSDT,BINANCE:ADAUSDT">Prices load here.</fc-ticker-tape>
+        <pre tabindex="0"><code>&lt;fc-ticker-tape symbols="BINANCE:BTCUSDT,BINANCE:ETHUSDT,BINANCE:SOLUSDT"&gt;&lt;/fc-ticker-tape&gt;</code></pre>
+        <p>Use <code>fc-ticker</code> for the same prices in a row that stands still.</p>
+      </section>
+
+      <section>
+        <h2>Full chart</h2>
+        <fc-chart symbol="BINANCE:ETHUSDT" interval="1d" indicators="bollinger,macd:12:26:9">A daily chart of ETH / USDT.</fc-chart>
+        <pre tabindex="0"><code>&lt;fc-chart symbol="BINANCE:ETHUSDT" interval="1d" indicators="bollinger,macd:12:26:9"&gt;&lt;/fc-chart&gt;</code></pre>
+      </section>
+
+      <section class="pair">
+        <div>
+          <h2>Mini chart</h2>
+          <fc-mini-chart symbol="BINANCE:SOLUSDT" range="1M">SOL / USDT over a month.</fc-mini-chart>
+          <pre tabindex="0"><code>&lt;fc-mini-chart symbol="BINANCE:SOLUSDT"
+  range="1M"&gt;&lt;/fc-mini-chart&gt;</code></pre>
+        </div>
+        <div>
+          <h2>Overview</h2>
+          <fc-overview symbol="BINANCE:BTCUSDT" range="1Y">BTC / USDT over a year.</fc-overview>
+          <pre tabindex="0"><code>&lt;fc-overview symbol="BINANCE:BTCUSDT"
+  range="1Y"&gt;&lt;/fc-overview&gt;</code></pre>
+        </div>
+      </section>
+
+      <section>
+        <h2>Market table</h2>
+        <fc-market-table symbols="BINANCE:BTCUSDT,BINANCE:ETHUSDT,BINANCE:SOLUSDT,BINANCE:BNBUSDT,BINANCE:XRPUSDT">Prices load here.</fc-market-table>
+        <pre tabindex="0"><code>&lt;fc-market-table symbols="BINANCE:BTCUSDT,BINANCE:ETHUSDT,BINANCE:SOLUSDT"&gt;&lt;/fc-market-table&gt;</code></pre>
+      </section>
+
+      <section>
+        <h2>Heatmap</h2>
+        <fc-heatmap symbols="BINANCE:BTCUSDT,BINANCE:ETHUSDT,BINANCE:SOLUSDT,BINANCE:BNBUSDT,BINANCE:XRPUSDT,BINANCE:ADAUSDT,BINANCE:DOGEUSDT,BINANCE:LTCUSDT">Prices load here.</fc-heatmap>
+        <pre tabindex="0"><code>&lt;fc-heatmap symbols="BINANCE:BTCUSDT,BINANCE:ETHUSDT,BINANCE:SOLUSDT"&gt;&lt;/fc-heatmap&gt;</code></pre>
+      </section>
+
+      <section>
+        <h2>Your own prices</h2>
+        <p>Point <code>data-src</code> at your server, which answers two simple requests: one for quotes and one for bars.</p>
+        <pre tabindex="0"><code>&lt;fc-chart data-src="https://example.com/api" symbol="ACME" interval="1d"&gt;&lt;/fc-chart&gt;</code></pre>
+        <p>Check that your data licence allows showing prices to the public. Never put a broker's API key in a page.</p>
+        <p><a href="https://github.com/pravikanth88-maker/speedycharts/blob/main/docs/WIDGETS.md">Read the widget guide</a></p>
+      </section>
+    </main>
+
+    <footer>
+      <p>Free under the <a href="https://github.com/pravikanth88-maker/speedycharts/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/pravikanth88-maker/speedycharts/blob/main/LICENSE-APACHE">Apache 2.0</a> licence. Nothing here is investment advice.</p>
+      <p>This site sets no cookies and has no analytics. The live charts load prices from Binance, and GitHub hosts the pages, so both see your IP address.</p>
+    </footer>
+  </body>
+</html>
