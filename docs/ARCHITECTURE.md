@@ -248,7 +248,7 @@ Lists of "40+ chart types" mix four different things: chart renderers, indicator
 | Price-driven bars | Renko, range bars, Kagi, three-line break, point & figure | bar index | OHLC (approximate) or ticks (exact) | `BarBuilder` (5.6); P&F uses an X/O sprite pipeline |
 | Activity bars | Tick bars, volume bars, dollar bars | bar index | Ticks | `BarBuilder` |
 | Order flow (section 18) | Footprint, cumulative delta, delta and imbalance bars, big-trade bubbles | bar index | Trades classified as buy/sell: exact from crypto feeds, estimated from Kite snapshots | `BarBuilder` + cell pipeline |
-| Profiles (section 18) | Volume profile (visible range, fixed range, session, composite), Market Profile / TPO, delta profile; POC, value area, naked POC, initial balance | price on y, quantity on x, beside or inside the price pane | TPO: 1-minute bars (exact). Volume: 1-minute bars (approximate) or ticks (exact) | Profile pyramid; instanced bars and letter sprites |
+| Profiles (section 18) | Volume profile (visible range, fixed range, session, composite), TPO profile, delta profile; POC, value area, naked POC, initial balance | price on y, quantity on x, beside or inside the price pane | TPO: 1-minute bars (exact). Volume: 1-minute bars (approximate) or ticks (exact) | Profile pyramid; instanced bars and letter sprites |
 | Order book (section 18) | DOM ladder, liquidity heatmap, depth chart, spread, time and sales | time / price | Level-2 depth snapshots (Kite: 5 levels) | Texture heatmap pipeline (section 14) |
 | Comparison | Ratio, spread, relative strength, % change from a date, rolling correlation, rolling beta | bar index on a shared time axis | Two or more aligned series | Derived series with a time join |
 | Value axis (XY) | Option payoff and valuation, Greeks, IV smile, OI by strike, histogram, scatter, QQ plot, box and violin plots, efficient frontier | a numeric value (price, strike, return) | Varies | New **XY pane** (below) |
@@ -687,7 +687,7 @@ Every profile is a histogram over price bins: some quantity, added up per price 
 | Fixed range volume profile | A time range you draw: a drawing object anchored in time, saved with the analysis (section 9) | Volume |
 | Session volume profile | Each trading session separately (NSE 09:15–15:30, MCX by commodity; pre-open included or not, as you choose) | Volume |
 | Composite volume profile | Several sessions merged: a date range, the last *n* days, or sessions you select. Sessions can be merged and split by hand | Volume |
-| Market Profile (TPO) | Each session, cut into periods (default 30 minutes, lettered A, B, C, …) | Count of periods that traded at the price |
+| TPO profile | Each session, cut into periods (default 30 minutes, lettered A, B, C, …) | Count of periods that traded at the price |
 | Delta profile | Any of the windows above | Buy volume minus sell volume (needs order-flow data, 18.3) |
 
 Statistics computed from any profile:

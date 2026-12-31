@@ -424,7 +424,7 @@ impl Profiles {
         if wide && config.sessions == SessionProfile::Market {
             let daily = scale::median_interval(&bars.time) >= 43_200.0;
             if daily {
-                notes.push("Market Profile needs intraday bars".into());
+                notes.push("TPO profile needs intraday bars".into());
             } else {
                 for &g in &shown {
                     let (_, _, x0, x1) = span(&cache.groups[g]);
@@ -434,7 +434,7 @@ impl Profiles {
                     }
                 }
                 notes.push(format!(
-                    "Market Profile · {}-minute periods · {}",
+                    "TPO profile · {}-minute periods · {}",
                     config.period_minutes,
                     if scale::median_interval(&bars.time) <= 60.0 {
                         "exact ranges"

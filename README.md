@@ -1,6 +1,8 @@
 # SpeedyCharts
 
-A free, open-source stock and crypto charting app and candlestick chart library: Rust + WebGPU for rendering, React for the UI, and pluggable market data sources. An alternative to TradingView charts that runs on your own computer, with no account.
+Free, open-source charts, from candles to order flow to Sankey: a desktop app for stocks and crypto, and a chart library for JavaScript and React. Drawn with Rust and WebGPU. An alternative to TradingView charts that runs on your own computer, with no account.
+
+**[Website and live demo](https://pravikanth88-maker.github.io/speedycharts/)** · [All 105 chart types](https://pravikanth88-maker.github.io/speedycharts/charts.html) · [Profiles and order flow](https://pravikanth88-maker.github.io/speedycharts/order-flow.html) · [Widgets](https://pravikanth88-maker.github.io/speedycharts/widgets.html)
 
 ![SpeedyCharts showing live hourly BTCUSDT candles with moving averages, volume, RSI and MACD](docs/images/chart.png)
 
@@ -21,7 +23,8 @@ This is an early release: please [report what breaks](https://github.com/pravika
 - **Candlestick patterns:** one click finds and names 61 of them on the chart.
 - **Drawing:** 93 tools anchored in time and price, with magnet, undo, layers and alerts.
 - **Analyses:** save drawings with notes and revisions, follow their targets, replay what happened next as a GIF or video, and share one HTML file that opens offline.
-- **Volume and order flow:** volume profiles, Market Profile, footprints, cumulative delta, order book and liquidity heatmap.
+- **Volume and order flow:** volume profiles, TPO profiles, footprints, cumulative delta, order book and liquidity heatmap.
+- **105 more chart types:** bars, pies, heatmaps, treemaps, Sankey, networks, maps, 3D, Kagi, seasonality, efficient frontier and more, from stored prices, a pasted table or your own app.
 - **Options:** strategy plans with payoff, Greeks and P&L by price and date; option chain, volatility smile and open interest.
 - **Data:** Binance, Yahoo Finance, Zerodha Kite, NSE and MCX bhavcopy, CSV and Parquet, and [any price API](docs/DATA_SOURCES.md#1-an-api-by-its-address) you have a key for. Bars are kept in local Parquet files, or [in ClickHouse](docs/DATA_SOURCES.md#keeping-bars-in-clickhouse) if you run it. Every chart says whether its data is live, stale or replayed, and can mark gaps and suspect bars.
 - **For your own site:** a TypeScript library, a React component and [web widgets](docs/WIDGETS.md).
@@ -29,17 +32,29 @@ This is an early release: please [report what breaks](https://github.com/pravika
 
 ## Screenshots
 
+| Order book, depth and liquidity heatmap | Volume profile by day and visible range |
+|---|---|
+| ![One-second BTCUSDT candles over a heatmap of resting orders, with the order book beside them](docs/images/order-book.png) | ![BTCUSDT with a volume profile for each day and one at the right edge](docs/images/volume-profile.png) |
+
+| TPO profile | Footprint, delta and cumulative delta |
+|---|---|
+| ![BTCUSDT with a lettered TPO profile for each day](docs/images/tpo-profile.png) | ![BTCUSDT one-minute footprint chart with delta below](docs/images/footprint.png) |
+
+| Drawing tools | Candlestick patterns, named in one click |
+|---|---|
+| ![BTCUSDT with a Fibonacci retracement, trend line, zone and measured move](docs/images/drawings.png) | ![BTCUSDT hourly candles with candlestick patterns named](docs/images/patterns.png) |
+
 | Linked charts, with a formula as a symbol | Option strategy planner (example prices) |
 |---|---|
 | ![Four linked charts: BTCUSDT, ETHUSDT, SOLUSDT and the ratio of ETH to BTC](docs/images/layout.png) | ![An iron condor with its legs, payoff curve, breakevens and Greeks](docs/images/options.png) |
 
-105 more chart types, from your own data or the built-in examples:
+20 of the [105 more chart types](https://pravikanth88-maker.github.io/speedycharts/charts.html):
 
-![The chart gallery with a Sankey diagram open](docs/images/gallery.png)
+[![Twenty chart types, among them Sankey, 3D surface, treemap, chord, violin and gauge](docs/images/chart-types.png)](https://pravikanth88-maker.github.io/speedycharts/charts.html)
 
 ## Why
 
-Most web charting libraries redraw every visible candle on the CPU each frame. SpeedyCharts moves the work to the GPU and off the UI thread:
+Many web charts are built from page (DOM or SVG) elements, or redraw every visible candle on the page's own thread. More bars then mean more work for the page, and a busy page makes the chart stutter. SpeedyCharts adds no page elements for its bars, and moves the work to the GPU and off the UI thread:
 
 - **Rust engine compiled to WebAssembly, running in a Web Worker**, so UI work can never drop a chart frame.
 - **WebGPU instanced rendering** (WebGL2 fallback): bar data is uploaded once, and panning/zooming only moves the camera.

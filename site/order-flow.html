@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Volume profile, TPO profile, footprint and order book charts | SpeedyCharts</title>
+    <meta name="description" content="Free, open-source volume profile, TPO profile, footprint, cumulative delta, order book and liquidity heatmap charts, with live crypto data from Binance." />
+    <link rel="canonical" href="https://pravikanth88-maker.github.io/speedycharts/order-flow.html" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="site.css" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="SpeedyCharts" />
+    <meta property="og:title" content="Volume profile, TPO profile, footprint and order book charts | SpeedyCharts" />
+    <meta property="og:description" content="Free, open-source volume profile, TPO profile, footprint, cumulative delta, order book and liquidity heatmap charts, with live crypto data from Binance." />
+    <meta property="og:url" content="https://pravikanth88-maker.github.io/speedycharts/order-flow.html" />
+    <meta property="og:image" content="https://pravikanth88-maker.github.io/speedycharts/images/order-book.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <header class="bar">
+      <a class="brand" href="./"><img src="favicon.svg" alt="" width="28" height="28" />SpeedyCharts</a>
+      <nav aria-label="Main">
+        <a href="charts.html">Chart types</a>
+        <a href="order-flow.html" aria-current="page">Order flow</a>
+        <a href="widgets.html">Widgets</a>
+        <a href="https://github.com/pravikanth88-maker/speedycharts/tree/main/docs">Docs</a>
+        <a href="https://github.com/pravikanth88-maker/speedycharts">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="intro">
+        <h1>Profiles and order flow</h1>
+        <div>
+          <p>See where trading happened, who was more eager, and where orders are waiting. The pictures show live BTC / USDT prices from Binance.</p>
+        </div>
+      </section>
+
+      <section id="volume-profile" class="feature">
+        <h2>Volume profile</h2>
+        <a href="images/volume-profile.png"><img src="images/volume-profile.png" width="2160" height="1290" loading="lazy" alt="BTCUSDT with a volume profile for each day and one for the visible range at the right edge" /></a>
+        <div class="text">
+          <p>Shows how much traded at each price. Draw one for the visible range, for each day, week or month, for the last sessions together, or for a range you pick.</p>
+          <p>It marks the price with the most volume (the point of control), the value area, and points of control that price has not returned to.</p>
+        </div>
+      </section>
+
+      <section id="tpo-profile" class="feature">
+        <h2>TPO profile</h2>
+        <a href="images/tpo-profile.png"><img src="images/tpo-profile.png" width="2160" height="1290" loading="lazy" alt="BTCUSDT with a lettered TPO profile for each day" /></a>
+        <div class="text">
+          <p>TPO stands for time price opportunity. Each session is cut into periods, 30 minutes unless you change it, and every price gets a letter for each period that traded there.</p>
+          <p>It marks the initial balance, single prints, poor highs and lows, the point of control and the value area.</p>
+          <p><small>Traders often call this a Market Profile chart. Market Profile is a trademark of CME Group, which has no connection with SpeedyCharts.</small></p>
+        </div>
+      </section>
+
+      <section id="footprint" class="feature">
+        <h2>Footprint and cumulative delta</h2>
+        <a href="images/footprint.png"><img src="images/footprint.png" width="2160" height="1290" loading="lazy" alt="BTCUSDT one-minute footprint chart with delta and cumulative delta below" /></a>
+        <div class="text">
+          <p>A footprint opens up each bar to show selling and buying at every price, and marks where one side far outweighs the other.</p>
+          <p>Delta is buying less selling. See it for each bar, or added up over the session as a line or candles. Bars can also close by trades, volume, range, delta or imbalance instead of time.</p>
+        </div>
+      </section>
+
+      <section id="order-book" class="feature">
+        <h2>Order book and liquidity heatmap</h2>
+        <a href="images/order-book.png"><img src="images/order-book.png" width="2160" height="1290" loading="lazy" alt="One-second BTCUSDT candles over a heatmap of resting orders, with the order book, depth and trades beside them" /></a>
+        <div class="text">
+          <p>The heatmap shows resting orders by price as time passes: the brighter the band, the more is waiting there. Circles mark large trades.</p>
+          <p>Beside the chart are the live order book, its depth, the latest trades and their sizes.</p>
+        </div>
+      </section>
+
+      <section>
+        <h2>What the numbers are made from</h2>
+        <p>Every profile and order flow chart says what it is based on, so you know how far to trust it.</p>
+        <dl class="features">
+          <div><dt>Volume profile</dt><dd>Worked out from bars, so it is approximate. Shorter bars make it closer.</dd></div>
+          <div><dt>TPO profile</dt><dd>Exact from 1-minute bars, approximate from longer ones.</dd></div>
+          <div><dt>Binance</dt><dd>Buyers and sellers are known for every trade, so delta and footprints are exact for the trades loaded.</dd></div>
+          <div><dt>Zerodha Kite</dt><dd>Sends snapshots, not single trades, so buying and selling are estimates.</dd></div>
+        </dl>
+        <p><a class="button" href="https://github.com/pravikanth88-maker/speedycharts/releases/latest">Download the app</a></p>
+      </section>
+    </main>
+
+    <footer>
+      <p>Free under the <a href="https://github.com/pravikanth88-maker/speedycharts/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/pravikanth88-maker/speedycharts/blob/main/LICENSE-APACHE">Apache 2.0</a> licence. Nothing here is investment advice.</p>
+      <p>This site sets no cookies and has no analytics. GitHub hosts the pages, so it sees your IP address.</p>
+    </footer>
+  </body>
+</html>

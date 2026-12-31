@@ -45,7 +45,7 @@ The engine is Rust, compiled to WebAssembly. It runs in a Web Worker and draws w
 | Charts in one window | up to 8, with linked symbol, timeframe, crosshair and range |
 | Data sources | Binance, Zerodha Kite, NSE bhavcopy, MCX bhavcopy, CSV, Parquet |
 | Web widgets | 7 |
-| MCP tools | 19 |
+| MCP tools | 23 |
 | Automatic tests | 250 Rust and 40 web tests pass; 2 more need the internet or a ClickHouse server and are run by hand |
 | Best streaming result | 8 charts, each fed 200,000 trades a second: 60 fps, no dropped frames |
 
@@ -294,7 +294,7 @@ These are model values, not advice or forecasts.
 
 ### Profiles and order flow
 
-- Volume profiles for the visible range, a fixed range, each session or several sessions; Market Profile with letters, initial balance, single prints, and poor highs and lows; naked and developing points of control.
+- Volume profiles for the visible range, a fixed range, each session or several sessions; TPO profile with letters, initial balance, single prints, and poor highs and lows; naked and developing points of control.
 - Footprints, delta, cumulative delta, big trades, spread, a liquidity heatmap, the order book, and the trade list.
 - Bars closed by number of trades, volume, range, delta or imbalance.
 - Every profile says what it was made from. Buy and sell sides are exact on Binance and **estimated** on Kite, and are labelled so.
@@ -426,7 +426,7 @@ SpeedyCharts also uses 1.5 to 2.5 ms (p99) in its worker. Both held 60 frames a 
 | M8 and M8b Analyses, stories, sharing | Revisions, targets, GIF, video, shared files | Built, without a share server |
 | M9 Web widgets | 7 widgets and a builder page | Built |
 | M10 Options | Plans, chain, Greeks, plan on the chart | Built; live chain not tried in market hours |
-| M11 Profiles | Volume and Market Profile | Built |
+| M11 Profiles | Volume and TPO profiles | Built |
 | M12 Order flow | Footprints, delta, order book, recording | Built, without paid tick vendors |
 | After 0.1 | MCP server and 105 chart types | Built |
 

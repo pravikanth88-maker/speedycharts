@@ -249,14 +249,14 @@ Design: [ARCHITECTURE.md section 18](ARCHITECTURE.md#18-profiles-and-order-flow)
 - P0 Profile engine in `speedycharts-model`: price bins from tick size, volume and TPO quantities, session splitting from the exchange calendar.
 - P0 Profile pyramid: cached session profiles, weekly/monthly roll-ups, visible-range profiles within the frame budget; live updates touch only the current session.
 - P0 Volume profiles: visible range, fixed range (a drawing anchored in time), session, composite (date range, last *n* days, merge/split by hand).
-- P0 Market Profile (TPO): lettered periods, initial balance, single prints, poor highs/lows, open/close marks; letters as atlas sprites, blocks when zoomed out.
+- P0 TPO profile: lettered periods, initial balance, single prints, poor highs/lows, open/close marks; letters as atlas sprites, blocks when zoomed out.
 - P0 Statistics: POC, value area (70%, adjustable), HVN/LVN, naked POCs extended until touched; developing POC/VA as non-repainting series.
 - P0 Accuracy label on every profile (ticks / 1-minute / daily) and tests that profiles from ticks and from bars agree where they should.
 - P1 Delta profile and buy/sell-split volume profiles once order-flow data exists (M12).
 
 **Done when:** a 10-year visible-range volume profile on 1-minute data updates while panning within the 4 ms p99 frame budget, and POC/value area match a brute-force reference.
 
-**Status (2026-12-22):** done. Volume profiles of the visible range, a fixed range, each session or the last sessions; Market Profile with letters, initial balance, single prints and poor highs and lows; naked POCs, and developing POC and value area. Every profile says what it was made from. Profiles are cached by session and tested against a brute-force count. Buy and sell volume by price comes with M12's data.
+**Status (2026-12-22):** done. Volume profiles of the visible range, a fixed range, each session or the last sessions; TPO profile with letters, initial balance, single prints and poor highs and lows; naked POCs, and developing POC and value area. Every profile says what it was made from. Profiles are cached by session and tested against a brute-force count. Buy and sell volume by price comes with M12's data.
 
 ## M12: Order flow (release 0.5+)
 

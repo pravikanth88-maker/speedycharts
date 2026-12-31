@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>SpeedyCharts: free, open-source stock and crypto charts</title>
-    <meta name="description" content="A free, open-source charting app for Windows, macOS and Linux, and a candlestick chart library for JavaScript and React. 143 indicators, 93 drawing tools, no account." />
+    <title>SpeedyCharts: open-source stock charts, order flow and 105 chart types</title>
+    <meta name="description" content="Free, open-source charting app and JavaScript library: live candlesticks, volume and TPO profiles, footprint, order book, options and 105 more chart types. Drawn with WebGPU." />
     <link rel="canonical" href="https://pravikanth88-maker.github.io/speedycharts/" />
     <meta name="google-site-verification" content="fhT25ifZmHU3dhNZjbrArqv6sXlnrNzQ3KHWs8m_c4c" />
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
@@ -12,7 +12,7 @@
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="SpeedyCharts" />
     <meta property="og:title" content="SpeedyCharts: free, open-source stock and crypto charts" />
-    <meta property="og:description" content="A desktop charting app and a chart library, built with Rust and WebGPU. No account." />
+    <meta property="og:description" content="Live price charts, volume and TPO profiles, order flow, options and 105 more chart types. Built with Rust and WebGPU." />
     <meta property="og:url" content="https://pravikanth88-maker.github.io/speedycharts/" />
     <meta property="og:image" content="https://pravikanth88-maker.github.io/speedycharts/images/chart.png" />
     <meta property="og:image:alt" content="SpeedyCharts showing hourly BTCUSDT candles with moving averages, volume, RSI and MACD" />
@@ -39,6 +39,8 @@
     <header class="bar">
       <a class="brand" href="./" aria-current="page"><img src="favicon.svg" alt="" width="28" height="28" />SpeedyCharts</a>
       <nav aria-label="Main">
+        <a href="charts.html">Chart types</a>
+        <a href="order-flow.html">Order flow</a>
         <a href="widgets.html">Widgets</a>
         <a href="https://github.com/pravikanth88-maker/speedycharts/tree/main/docs">Docs</a>
         <a href="https://github.com/pravikanth88-maker/speedycharts">GitHub</a>
@@ -47,9 +49,9 @@
 
     <main>
       <section class="intro">
-        <h1>Free, <span class="whole">open-source</span> charts for stocks and crypto</h1>
+        <h1>Open-source charts, from candles to order flow</h1>
         <div>
-          <p>A desktop app for your own analysis, and a chart library for your own website. No account, and it never places orders.</p>
+          <p>Live price charts, volume and TPO profiles, footprints, options and 105 more chart types, in a free desktop app and a JavaScript library. No account, and it never places orders.</p>
           <p class="actions">
             <a class="button" href="https://github.com/pravikanth88-maker/speedycharts/releases/latest">Download the app</a>
             <a href="#library">Use the library</a>
@@ -96,56 +98,87 @@
         <p class="note">This is the real engine with live prices from Binance, not a recording. Drag to move. To zoom, click the chart and then scroll.</p>
       </section>
 
-      <section>
-        <h2>What the app does</h2>
-        <dl class="features">
-          <div><dt>143 indicators</dt><dd>They never repaint: a value on a closed bar stays as it was. You can put one on another, such as an EMA of an RSI.</dd></div>
-          <div><dt>93 drawing tools</dt><dd>Drawings are tied to time and price, so they stay in place on every timeframe. With magnet, layers, undo and alerts.</dd></div>
-          <div><dt>Formulas as symbols</dt><dd>Type <code>TCS / INFY</code> or <code>ema(9) - ema(21)</code> where you would type a symbol.</dd></div>
-          <div><dt>61 candlestick patterns</dt><dd>One click finds them and names them on the chart.</dd></div>
-          <div><dt>Volume and order flow</dt><dd>Volume profiles, Market Profile, footprints, cumulative delta and a liquidity heatmap.</dd></div>
-          <div><dt>Options</dt><dd>Plan a strategy with its payoff, Greeks and breakevens. See the option chain and volatility smile.</dd></div>
-          <div><dt>Screener</dt><dd>Find stored symbols that meet a condition, such as <code>rsi(close, 14) &lt; 30</code>.</dd></div>
-          <div><dt>Your own data</dt><dd>Binance, Yahoo Finance, Zerodha Kite, NSE and MCX files, CSV and Parquet. Bars stay in open files on your computer.</dd></div>
-        </dl>
+      <section id="types">
+        <h2>105 more chart types</h2>
+        <p>Not only for trading. Chart sales, surveys, budgets or networks from a pasted table, your own app's data or your stored prices. SpeedyCharts drew every picture here.</p>
+        <div class="strip">
+<!-- picks -->
+        </div>
+        <p><a class="button" href="charts.html">See all 105 chart types</a></p>
       </section>
 
-      <section>
-        <h2>See the app</h2>
+      <section id="kinds">
+        <h2>Tools for reading a market</h2>
         <div class="shots">
           <figure>
-            <a href="images/layout.png"><img src="images/layout.png" width="2160" height="1290" loading="lazy" alt="Four linked charts: BTCUSDT, ETHUSDT, SOLUSDT and the ratio of ETH to BTC" /></a>
-            <figcaption>Up to 8 linked charts. The last one here is a formula, ETH divided by BTC.</figcaption>
+            <a href="images/order-book.png"><img src="images/order-book.png" width="2160" height="1290" loading="lazy" alt="One-second BTCUSDT candles over a heatmap of resting orders, with the order book, depth and trades beside them" /></a>
+            <figcaption><b>Order book and liquidity heatmap.</b> Where orders rest and how that changes, with large trades marked. <a href="order-flow.html">More on order flow</a></figcaption>
+          </figure>
+          <figure>
+            <a href="images/volume-profile.png"><img src="images/volume-profile.png" width="2160" height="1290" loading="lazy" alt="BTCUSDT with a volume profile for each day and one for the visible range" /></a>
+            <figcaption><b>Volume profile.</b> Volume at each price, for a day, a range you pick or what is on screen.</figcaption>
+          </figure>
+          <figure>
+            <a href="images/tpo-profile.png"><img src="images/tpo-profile.png" width="2160" height="1290" loading="lazy" alt="BTCUSDT with a lettered TPO profile for each day" /></a>
+            <figcaption><b>TPO profile.</b> Which half hours traded at each price, with the value area and single prints.</figcaption>
+          </figure>
+          <figure>
+            <a href="images/footprint.png"><img src="images/footprint.png" width="2160" height="1290" loading="lazy" alt="BTCUSDT one-minute footprint chart with delta and cumulative delta" /></a>
+            <figcaption><b>Footprint and delta.</b> Buys against sells inside every bar.</figcaption>
           </figure>
           <figure>
             <a href="images/options.png"><img src="images/options.png" width="2160" height="1290" loading="lazy" alt="An iron condor with its legs, payoff curve, breakevens and Greeks" /></a>
-            <figcaption>The option strategy planner, with example prices.</figcaption>
+            <figcaption><b>Options.</b> Payoff, Greeks and breakevens for a strategy. Example prices.</figcaption>
           </figure>
           <figure>
-            <a href="images/gallery.png"><img src="images/gallery.png" width="2160" height="1290" loading="lazy" alt="The chart gallery with a Sankey diagram open" /></a>
-            <figcaption>105 more chart types, from your prices or a pasted table.</figcaption>
+            <a href="images/drawings.png"><img src="images/drawings.png" width="2160" height="1290" loading="lazy" alt="BTCUSDT with a Fibonacci retracement, trend line, zone and measured move" /></a>
+            <figcaption><b>93 drawing tools.</b> Tied to time and price, so they stay put on every timeframe.</figcaption>
+          </figure>
+          <figure>
+            <a href="images/patterns.png"><img src="images/patterns.png" width="2160" height="1290" loading="lazy" alt="BTCUSDT hourly candles with candlestick patterns named on the chart" /></a>
+            <figcaption><b>61 candlestick patterns.</b> One click finds and names them.</figcaption>
           </figure>
         </div>
       </section>
 
-      <section id="speed" class="split">
-        <div>
-          <h2>Built for long histories</h2>
-          <p>The engine is written in Rust. It draws with WebGPU, or WebGL2 where that is missing, and runs in its own worker so a busy page doesn't hold up the chart.</p>
-          <p>With a million bars it opened about 18 times faster than lightweight-charts. With ten thousand it was slower, because it starts its engine first. Both moved at a steady 60 frames a second.</p>
-          <p><a href="https://github.com/pravikanth88-maker/speedycharts/blob/main/bench/RESULTS.md">How it was measured</a></p>
+      <section id="speed">
+        <h2>Why it stays fast</h2>
+        <div class="why">
+          <div>
+            <h3>The usual way</h3>
+            <p>Many charts are built from page elements, one or more for every bar, or are redrawn bar by bar by the page itself. Either way the chart and the page share one thread. More bars mean more work, and a busy page makes the chart stutter.</p>
+          </div>
+          <div>
+            <h3>The SpeedyCharts way</h3>
+            <p>The live chart is one canvas and adds no page elements for its bars. A Rust engine runs in its own worker and hands the bars to the graphics card once. Moving the chart then only moves the camera, and zoomed out it draws merged bars that keep the true highs and lows.</p>
+          </div>
         </div>
         <div class="scroll">
           <table>
-            <caption>Time to open a chart. One computer with integrated graphics, one run, December 2026, against lightweight-charts 5.4.0.</caption>
-            <thead><tr><th scope="col">Bars</th><th scope="col">SpeedyCharts</th><th scope="col">lightweight-charts</th></tr></thead>
+            <caption>Against lightweight-charts 5.4.0, which also draws on a canvas. Page time is the median for one frame while zooming. SpeedyCharts' engine used another 0.6 to 0.8 ms in its worker. One computer with integrated graphics, one run, December 2026. Both moved at a steady 60 frames a second. <a href="https://github.com/pravikanth88-maker/speedycharts/blob/main/bench/RESULTS.md">How it was measured</a></caption>
+            <thead>
+              <tr><th scope="col" rowspan="2">Bars</th><th scope="colgroup" class="over" colspan="2">Time to open</th><th scope="colgroup" class="over" colspan="2">Page time per frame</th></tr>
+              <tr><th scope="col">SpeedyCharts</th><th scope="col">lightweight-charts</th><th scope="col">SpeedyCharts</th><th scope="col">lightweight-charts</th></tr>
+            </thead>
             <tbody>
-              <tr><th scope="row">10,000</th><td>102 ms</td><td class="best">25 ms</td></tr>
-              <tr><th scope="row">100,000</th><td class="best">84 ms</td><td>229 ms</td></tr>
-              <tr><th scope="row">1,000,000</th><td class="best">185 ms</td><td>3,322 ms</td></tr>
+              <tr><th scope="row">10,000</th><td>102 ms</td><td class="best">25 ms</td><td class="best">0.12 ms</td><td>0.86 ms</td></tr>
+              <tr><th scope="row">100,000</th><td class="best">84 ms</td><td>229 ms</td><td class="best">0.10 ms</td><td>1.52 ms</td></tr>
+              <tr><th scope="row">1,000,000</th><td class="best">185 ms</td><td>3,322 ms</td><td class="best">0.09 ms</td><td>7.00 ms</td></tr>
             </tbody>
           </table>
         </div>
+      </section>
+
+      <section>
+        <h2>Also in the app</h2>
+        <dl class="features">
+          <div><dt>143 indicators</dt><dd>They never repaint: a value on a closed bar stays as it was. You can put one on another, such as an EMA of an RSI.</dd></div>
+          <div><dt>Formulas as symbols</dt><dd>Type <code>TCS / INFY</code> or <code>ema(9) - ema(21)</code> where you would type a symbol.</dd></div>
+          <div><dt>8 linked charts</dt><dd>Share the symbol, timeframe, crosshair and range between them, and save the layout.</dd></div>
+          <div><dt>Screener</dt><dd>Find stored symbols that meet a condition, such as <code>rsi(close, 14) &lt; 30</code>.</dd></div>
+          <div><dt>Analyses</dt><dd>Save drawings with notes, replay what happened next as a GIF or video, or share one file that opens offline.</dd></div>
+          <div><dt>Your own data</dt><dd>Binance, Yahoo Finance, Zerodha Kite, NSE and MCX files, CSV and Parquet. Bars stay in open files on your computer.</dd></div>
+        </dl>
       </section>
 
       <section id="library">

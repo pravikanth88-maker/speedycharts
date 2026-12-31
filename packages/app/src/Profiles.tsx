@@ -1,4 +1,4 @@
-// "Profiles" toolbar menu: volume profiles and Market Profile.
+// "Profiles" toolbar menu: volume and TPO profiles.
 import type { ProfileConfig } from "@speedycharts/chart";
 import { usePopover } from "./Layout";
 
@@ -44,7 +44,7 @@ export function ProfilesMenu({ value, onChange }: { value: ProfileConfig; onChan
   );
   return (
     <div className="menu-anchor" ref={ref}>
-      <button type="button" className={profilesOn(value) ? "on" : ""} title="Volume profiles and Market Profile" onClick={() => setOpen(!open)}>
+      <button type="button" className={profilesOn(value) ? "on" : ""} title="Volume and TPO profiles" onClick={() => setOpen(!open)}>
         Profiles ▾
       </button>
       {open && (
@@ -60,7 +60,7 @@ export function ProfilesMenu({ value, onChange }: { value: ProfileConfig; onChan
           <select aria-label="Session profile" value={value.sessions} onChange={(e) => set({ sessions: e.target.value as ProfileConfig["sessions"] })}>
             <option value="off">Off</option>
             <option value="volume">Volume profile</option>
-            <option value="market">Market Profile (TPO)</option>
+            <option value="market">TPO profile</option>
           </select>
           <label>
             One per

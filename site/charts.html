@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>105 open-source chart types: Sankey, treemap, Kagi, 3D and more | SpeedyCharts</title>
+    <meta name="description" content="Every SpeedyCharts chart type with a picture: bars, pies, heatmaps, Sankey, networks, maps, 3D, Renko, Kagi, seasonality, efficient frontier and more. Free and open source." />
+    <link rel="canonical" href="https://pravikanth88-maker.github.io/speedycharts/charts.html" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="site.css" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="SpeedyCharts" />
+    <meta property="og:title" content="105 open-source chart types: Sankey, treemap, Kagi, 3D and more | SpeedyCharts" />
+    <meta property="og:description" content="Every SpeedyCharts chart type with a picture: bars, pies, heatmaps, Sankey, networks, maps, 3D, Renko, Kagi, seasonality, efficient frontier and more. Free and open source." />
+    <meta property="og:url" content="https://pravikanth88-maker.github.io/speedycharts/charts.html" />
+    <meta property="og:image" content="https://pravikanth88-maker.github.io/speedycharts/images/chart-types.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <header class="bar">
+      <a class="brand" href="./"><img src="favicon.svg" alt="" width="28" height="28" />SpeedyCharts</a>
+      <nav aria-label="Main">
+        <a href="charts.html" aria-current="page">Chart types</a>
+        <a href="order-flow.html">Order flow</a>
+        <a href="widgets.html">Widgets</a>
+        <a href="https://github.com/pravikanth88-maker/speedycharts/tree/main/docs">Docs</a>
+        <a href="https://github.com/pravikanth88-maker/speedycharts">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="intro">
+        <h1>105 chart types</h1>
+        <div>
+          <p>Draw them in the app from stored prices or a pasted table, or in your own page with the JavaScript library. All of these use made-up example data.</p>
+        </div>
+      </section>
+
+      <nav class="groups" aria-label="Kinds of chart">
+<!-- groups -->
+      </nav>
+
+<!-- types -->
+
+      <section id="use">
+        <h2>Draw one in your own page</h2>
+        <p>Name a type, give it rows, and you get a chart on a canvas or an SVG picture.</p>
+        <pre tabindex="0"><code>import { loadPlots, paintPlot } from "@speedycharts/chart";
+
+const plots = await loadPlots();
+paintPlot(canvas, plots.draw({
+  type: "bar",
+  data: [{ city: "Pune", sales: 12 }, { city: "Delhi", sales: 19 }],
+  width: 640, height: 360,
+}));</code></pre>
+        <p><a href="https://github.com/pravikanth88-maker/speedycharts/blob/main/docs/EMBEDDING.md#other-chart-types">Read the guide</a></p>
+      </section>
+    </main>
+
+    <footer>
+      <p>Free under the <a href="https://github.com/pravikanth88-maker/speedycharts/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/pravikanth88-maker/speedycharts/blob/main/LICENSE-APACHE">Apache 2.0</a> licence. Nothing here is investment advice.</p>
+      <p>This site sets no cookies and has no analytics. GitHub hosts the pages, so it sees your IP address.</p>
+    </footer>
+  </body>
+</html>
