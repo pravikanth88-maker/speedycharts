@@ -9,7 +9,7 @@ It is view-only. SpeedyCharts has no trading, and nothing here can place or chan
 
 ## Get it
 
-**Download:** releases after 0.2.0 include it. From the [newest release](https://github.com/pravikanth88-maker/speedycharts/releases/latest), take the `speedycharts-mcp` file for your system and unpack it into a folder you will keep:
+**Download:** releases from 0.2.1 on include it. From the [newest release](https://github.com/pravikanth88-maker/speedycharts/releases/latest), take the `speedycharts-mcp` file for your system and unpack it into a folder you will keep:
 
 | System | File ends in |
 |---|---|
