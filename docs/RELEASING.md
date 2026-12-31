@@ -24,6 +24,7 @@ The desktop app installs an update only if it is signed with the project's key. 
 2. Wait for CI to pass on that commit.
 3. Tag it (`v0.1.0`) and push the tag. The Release workflow checks that the tag matches the app's version, then builds:
    - Windows `.msi`, macOS `.dmg` (Apple silicon and Intel), Linux `.AppImage`;
+   - the MCP server for each system, `speedycharts-mcp-*.zip` or `.tar.gz`;
    - the three npm packages;
    - `latest.json`, which installed copies read, if there is a key;
    - `SHA256SUMS.txt`.

@@ -7,13 +7,26 @@
 
 It is view-only. SpeedyCharts has no trading, and nothing here can place or change an order anywhere.
 
-## Build
+## Get it
+
+**Download:** releases after 0.2.0 include it. From the [newest release](https://github.com/pravikanth88-maker/speedycharts/releases/latest), take the `speedycharts-mcp` file for your system and unpack it into a folder you will keep:
+
+| System | File ends in |
+|---|---|
+| Windows | `windows-x64.zip` |
+| Mac with Apple silicon | `macos-aarch64.tar.gz` |
+| Mac with Intel | `macos-x64.tar.gz` |
+| Linux | `linux-x64.tar.gz` |
+
+Like the app, it carries no paid Windows or Apple certificate, so your system may warn that the developer is unknown.
+
+**Or build it** from this repository. The program is then `target/release/speedycharts-mcp` (`.exe` on Windows):
 
 ```powershell
 cargo build -p speedycharts-mcp --release
 ```
 
-The binary is `target/release/speedycharts-mcp` (`.exe` on Windows). It talks over stdin/stdout, so the assistant starts it for you. You don't run it yourself.
+It talks over stdin/stdout, so the assistant starts it for you. You don't run it yourself.
 
 ### Which store it reads
 
@@ -24,14 +37,14 @@ The binary is `target/release/speedycharts-mcp` (`.exe` on Windows). It talks ov
 | Release | the desktop app's store in your user data folder |
 | Debug | `data/store/` in the repository |
 
-To give a release build the development store, pass `--store <repo>/data/store`.
+A downloaded server is a release build, so it reads what the desktop app has stored. To give a release build the development store, pass `--store <repo>/data/store`.
 
 ## Connect an assistant
 
-**Claude Code** (replace the paths with yours):
+**Claude Code** (replace the path with yours):
 
 ```powershell
-claude mcp add speedycharts -- C:\path\to\speedycharts\target\release\speedycharts-mcp.exe --store C:\path\to\speedycharts\data\store
+claude mcp add speedycharts -- C:\path\to\speedycharts-mcp.exe
 ```
 
 **Claude Desktop**: add this to `claude_desktop_config.json` (Settings → Developer → Edit config), then restart Claude Desktop:
@@ -40,8 +53,7 @@ claude mcp add speedycharts -- C:\path\to\speedycharts\target\release\speedychar
 {
   "mcpServers": {
     "speedycharts": {
-      "command": "C:\\path\\to\\speedycharts\\target\\release\\speedycharts-mcp.exe",
-      "args": ["--store", "C:\\path\\to\\speedycharts\\data\\store"]
+      "command": "C:\\path\\to\\speedycharts-mcp.exe"
     }
   }
 }

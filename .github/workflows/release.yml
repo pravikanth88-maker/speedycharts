@@ -1,7 +1,7 @@
 name: Release
 
-# Builds the installers and npm packages for a version tag and puts them in a draft
-# release. Publishing the draft, and the npm packages, is done by hand (docs/RELEASING.md).
+# Builds the installers, the MCP server and the npm packages for a version tag and puts
+# them in a draft release. Publishing the draft, and the npm packages, is done by hand (docs/RELEASING.md).
 on:
   push:
     tags: ["v*"]
@@ -75,6 +75,16 @@ jobs:
           arch="${NAME#macos-}"
           for f in $(find target -path '*release/bundle/macos/*' -name '*.app.tar.gz*'); do cp "$f" "out/SpeedyCharts_$arch.app.tar.gz${f##*.app.tar.gz}"; done
           ls -l out
+      - name: MCP server
+        shell: bash
+        env:
+          NAME: ${{ matrix.name }}
+          ARGS: ${{ matrix.args }}
+        run: |
+          cargo build -p speedycharts-mcp --release --locked $ARGS
+          target="${ARGS#--target }"
+          case "$NAME" in windows | linux) platform="$NAME-x64" ;; *) platform="$NAME" ;; esac
+          node scripts/package-mcp.mjs "$platform" out $target
       - uses: actions/upload-artifact@v7
         with:
           name: installers-${{ matrix.name }}

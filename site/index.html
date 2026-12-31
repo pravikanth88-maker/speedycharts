@@ -160,6 +160,26 @@ npm install @speedycharts/react</code></pre>
         <p><a href="https://github.com/pravikanth88-maker/speedycharts/blob/main/docs/EMBEDDING.md">Read the embedding guide</a></p>
       </section>
 
+      <section id="mcp" class="split">
+        <div>
+          <h2>Ask an AI assistant about your charts</h2>
+          <p>SpeedyCharts comes with an MCP server, which lets Claude and other assistants read the prices you have stored, calculate indicators, find patterns and make chart pictures.</p>
+          <p>Link it to the open app and it can also open charts, add indicators and draw levels for you. It can't place orders.</p>
+          <p>The server runs on your computer. What it reads for you goes to the assistant you use.</p>
+          <p><a href="https://github.com/pravikanth88-maker/speedycharts/blob/main/docs/MCP.md">Set it up</a></p>
+        </div>
+        <div class="asks">
+          <h3>Things to ask</h3>
+          <ul>
+            <li>Show me RELIANCE daily for the last 6 months with EMA 20 and RSI, and mark 1,300.</li>
+            <li>Compute the 14-day ATR for NIFTY BANK and compare it with a month ago.</li>
+            <li>Open NIFTY 50 at 15 minutes in my app, add VWAP, and draw yesterday's high and low.</li>
+          </ul>
+          <h3>Add it to Claude Code</h3>
+          <pre tabindex="0"><code>claude mcp add speedycharts -- C:\path\to\speedycharts-mcp.exe</code></pre>
+        </div>
+      </section>
+
       <section id="download">
         <h2>Get the app</h2>
         <p>Installers for Windows, macOS and Linux are on the <a href="https://github.com/pravikanth88-maker/speedycharts/releases/latest">newest release</a>. It is an early version, so please <a href="https://github.com/pravikanth88-maker/speedycharts/issues">report what breaks</a>.</p>

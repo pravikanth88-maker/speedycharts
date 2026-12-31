@@ -145,7 +145,7 @@ Release builds keep the store in the user's data folder, so give release builds 
 
 ### AI assistants (MCP)
 
-`speedycharts-mcp` lets an AI assistant work with your charts through the Model Context Protocol. It can list your stored series, read bars, compute indicators, render chart snapshots and draw any of the 105 chart types from your prices or its own table, with no app running. With the app linked (`?mcp=1`, or **AI assistant bridge (MCP)** in the command palette), it can also open charts, add indicators and draw levels and trendlines in your window. It is view-only. See [docs/MCP.md](docs/MCP.md) for how to set it up.
+`speedycharts-mcp` lets an AI assistant work with your charts through the Model Context Protocol. It can list your stored series, read bars, compute indicators, render chart snapshots and draw any of the 105 chart types from your prices or its own table, with no app running. With the app linked (`?mcp=1`, or **AI assistant bridge (MCP)** in the command palette), it can also open charts, add indicators and draw levels and trendlines in your window. It is view-only. Releases after 0.2.0 include it ready to use; see [docs/MCP.md](docs/MCP.md) for how to set it up. To build it and use the development store:
 
 ```powershell
 cargo build -p speedycharts-mcp --release

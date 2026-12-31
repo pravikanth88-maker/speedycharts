@@ -17,7 +17,7 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.6 syst
 
 a { color: var(--accent); text-underline-offset: 3px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-h1, h2, p, dl, dd, figure, pre { margin: 0; }
+h1, h2, h3, p, dl, dd, ul, figure, pre { margin: 0; }
 h1 { font-size: clamp(2.1rem, 5vw, 3.5rem); line-height: 1.08; letter-spacing: -0.025em; font-weight: 700; text-wrap: balance; }
 h2 { font-size: 1.6rem; line-height: 1.25; letter-spacing: -0.015em; text-wrap: balance; }
 p { max-width: 66ch; }
@@ -75,6 +75,11 @@ pre code { font-size: 14px; }
 
 .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 48px 32px; align-items: start; }
 .pair > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+
+.asks { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.asks h3 { font-size: 1rem; font-weight: 650; }
+.asks ul { list-style: none; padding: 0; margin-bottom: 14px; }
+.asks li { padding-block: 12px; border-top: 1px solid var(--line); color: var(--muted); }
 
 footer { border-top: 1px solid var(--line); padding-block: 28px 48px; color: var(--muted); font-size: 15px; display: grid; gap: 8px; }
 
