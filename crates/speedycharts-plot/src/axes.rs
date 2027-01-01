@@ -310,21 +310,79 @@ pub struct Frame {
     pub area: Area,
     pub x: Axis,
     pub y: Axis,
+    pub y_right: Option<Axis>,
 }
 
 impl Frame {
     pub fn at(&self, x: f64, y: f64) -> Point {
         (self.x.at(x), self.y.at(y))
     }
+    pub fn at_right(&self, x: f64, y: f64) -> Point {
+        let ya = self.y_right.as_ref().unwrap_or(&self.y);
+        (self.x.at(x), ya.at(y))
+    }
+    pub fn axis_meta(
+        &self,
+        series: Vec<crate::scene::SeriesMeta>,
+        crosshair: Vec<crate::scene::CrosshairSeries>,
+    ) -> crate::scene::PlotMeta {
+        let (x_kind, x_min, x_max, cats) = match &self.x.dom {
+            Dom::Num(a, b) => ("num", Some(*a), Some(*b), None),
+            Dom::Time(a, b) => ("time", Some(*a), Some(*b), None),
+            Dom::Log(a, b) => ("log", Some(*a), Some(*b), None),
+            Dom::Band(c) => ("band", None, None, Some(c.clone())),
+        };
+        let dom_bounds = |d: &Dom| match d {
+            Dom::Num(a, b) | Dom::Time(a, b) => (Some(*a), Some(*b), false),
+            Dom::Log(a, b) => (Some(*a), Some(*b), true),
+            Dom::Band(_) => (None, None, false),
+        };
+        let (y_min, y_max, y_log) = dom_bounds(&self.y.dom);
+        let (y_right_min, y_right_max, y_right_log) = self
+            .y_right
+            .as_ref()
+            .map_or((None, None, false), |ax| dom_bounds(&ax.dom));
+        crate::scene::PlotMeta {
+            left: self.area.l,
+            top: self.area.t,
+            right: self.area.r,
+            bottom: self.area.b,
+            x_kind,
+            x_min,
+            x_max,
+            cats,
+            y_min,
+            y_max,
+            y_log,
+            y_right_min,
+            y_right_max,
+            y_right_log,
+            series,
+            crosshair,
+        }
+    }
 }
 
 /// Lay out and draw both axes in `room`. Categories on `y` run from the top.
 pub fn frame(sc: &mut Scene, s: &Spec, room: Area, x: Dom, y: Dom) -> Frame {
+    frame_dual(sc, s, room, x, y, None, None)
+}
+
+/// Lay out and draw x, left y, and optional right y axes in `room`.
+pub fn frame_dual(
+    sc: &mut Scene,
+    s: &Spec,
+    room: Area,
+    x: Dom,
+    y: Dom,
+    y_right: Option<Dom>,
+    right_color: Option<Color>,
+) -> Frame {
     let th = sc.theme.clone();
     let title = |k: &str| s.str(k).map(String::from);
-    let (xt, yt) = (title("xTitle"), title("yTitle"));
+    let (xt, yt, yrt) = (title("xTitle"), title("yTitle"), title("yRightTitle"));
     let mut a = Area {
-        t: room.t + if yt.is_some() { 18.0 } else { 4.0 },
+        t: room.t + if yt.is_some() || yrt.is_some() { 18.0 } else { 4.0 },
         b: room.b - if xt.is_some() { 38.0 } else { 20.0 },
         ..room
     };
@@ -349,7 +407,32 @@ pub fn frame(sc: &mut Scene, s: &Spec, room: Area, x: Dom, y: Dom) -> Frame {
         .fold(0.0, f64::max);
     let left = widest.min(a.w() * 0.3);
     a.l += left + 8.0;
-    a.r -= 6.0;
+
+    let mut right_width = 0.0;
+    let yr_ticks = if let Some(ref yr_dom) = y_right {
+        let tmp = Axis {
+            dom: yr_dom.clone(),
+            a: a.b,
+            b: a.t,
+        };
+        let list = tmp.ticks((a.h() / 45.0).clamp(2.0, 10.0));
+        right_width = list
+            .iter()
+            .map(|t| text_width(&t.1, 11.0))
+            .fold(0.0, f64::max)
+            .min(a.w() * 0.25);
+        a.r -= right_width + 12.0;
+        list
+    } else {
+        a.r -= 6.0;
+        Vec::new()
+    };
+
+    let yr_axis = y_right.map(|dom| Axis {
+        dom,
+        a: a.b,
+        b: a.t,
+    });
     let xa = Axis {
         dom: x,
         a: a.l,
@@ -369,6 +452,19 @@ pub fn frame(sc: &mut Scene, s: &Spec, room: Area, x: Dom, y: Dom) -> Frame {
                 11.0,
                 Align::Right,
                 th.muted,
+            );
+        }
+    }
+    if let Some(ref yra) = yr_axis {
+        let rc = right_color.unwrap_or(th.muted);
+        for (v, t) in &yr_ticks {
+            let py = yra.at(*v);
+            sc.text(
+                (a.r + 7.0, py),
+                fit(t, 11.0, right_width),
+                11.0,
+                Align::Left,
+                rc,
             );
         }
     }
@@ -403,6 +499,15 @@ pub fn frame(sc: &mut Scene, s: &Spec, room: Area, x: Dom, y: Dom) -> Frame {
     if let Some(t) = yt {
         sc.text((room.l, room.t + 6.0), t, 11.0, Align::Left, th.muted);
     }
+    if let Some(t) = yrt {
+        sc.text(
+            (room.r, room.t + 6.0),
+            t,
+            11.0,
+            Align::Right,
+            right_color.unwrap_or(th.muted),
+        );
+    }
     if let Some(t) = xt {
         sc.text((a.mid().0, room.b - 7.0), t, 11.0, Align::Center, th.muted);
     }
@@ -410,6 +515,121 @@ pub fn frame(sc: &mut Scene, s: &Spec, room: Area, x: Dom, y: Dom) -> Frame {
         area: a,
         x: xa,
         y: ya,
+        y_right: yr_axis,
+    }
+}
+
+fn parse_axis_val(v: &serde_json::Value, is_time: bool) -> Option<f64> {
+    if let Some(n) = v.as_f64() {
+        return n.is_finite().then_some(n);
+    }
+    if let Some(s) = v.as_str() {
+        if is_time && let Some(t) = crate::spec::parse_time(s) {
+            return Some(t);
+        }
+        return s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+    }
+    None
+}
+
+/// Draw vertical or horizontal shaded bands (`bands: [{ from, to, color?, opacity?, label?, axis? }]`).
+pub fn draw_bands(sc: &mut Scene, s: &Spec, f: &Frame) {
+    let Some(list) = s.o.get("bands").and_then(|v| v.as_array()) else {
+        return;
+    };
+    let th = sc.theme.clone();
+    for b in list {
+        let Some(o) = b.as_object() else { continue };
+        let axis_name = o.get("axis").and_then(|v| v.as_str()).unwrap_or("x");
+        let ax = match axis_name {
+            "y" => &f.y,
+            "yRight" | "y2" => f.y_right.as_ref().unwrap_or(&f.y),
+            _ => &f.x,
+        };
+        let is_time = matches!(ax.dom, Dom::Time(..));
+        let (Some(from_v), Some(to_v)) = (
+            o.get("from").and_then(|v| parse_axis_val(v, is_time)),
+            o.get("to").and_then(|v| parse_axis_val(v, is_time)),
+        ) else {
+            continue;
+        };
+        let col = o
+            .get("color")
+            .and_then(|v| v.as_str())
+            .and_then(Color::parse)
+            .unwrap_or(th.muted);
+        let op = o
+            .get("opacity")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.14)
+            .clamp(0.01, 0.9);
+        let fill = col.alpha(op);
+        let label = o.get("label").and_then(|v| v.as_str());
+        if axis_name == "x" {
+            let (p0, p1) = (ax.at(from_v), ax.at(to_v));
+            let (x0, x1) = (p0.min(p1).max(f.area.l), p0.max(p1).min(f.area.r));
+            if x1 > x0 {
+                sc.rect((x0, f.area.t), (x1, f.area.b), fill, label.map(String::from));
+                if let Some(lab) = label {
+                    sc.text(((x0 + x1) / 2.0, f.area.t + 9.0), fit(lab, 10.0, x1 - x0 - 4.0), 10.0, Align::Center, th.muted);
+                }
+            }
+        } else {
+            let (p0, p1) = (ax.at(from_v), ax.at(to_v));
+            let (y0, y1) = (p0.min(p1).max(f.area.t), p0.max(p1).min(f.area.b));
+            if y1 > y0 {
+                sc.rect((f.area.l, y0), (f.area.r, y1), fill, label.map(String::from));
+                if let Some(lab) = label {
+                    sc.text((f.area.l + 6.0, (y0 + y1) / 2.0), lab, 10.0, Align::Left, th.muted);
+                }
+            }
+        }
+    }
+}
+
+/// Draw vertical or horizontal reference lines (`refLines: [{ value, axis?, color?, dash?, label?, width? }]`).
+pub fn draw_ref_lines(sc: &mut Scene, s: &Spec, f: &Frame) {
+    let Some(list) = s.o.get("refLines").and_then(|v| v.as_array()) else {
+        return;
+    };
+    let th = sc.theme.clone();
+    for item in list {
+        let Some(o) = item.as_object() else { continue };
+        let axis_name = o.get("axis").and_then(|v| v.as_str()).unwrap_or("y");
+        let ax = match axis_name {
+            "x" => &f.x,
+            "yRight" | "y2" => f.y_right.as_ref().unwrap_or(&f.y),
+            _ => &f.y,
+        };
+        let is_time = matches!(ax.dom, Dom::Time(..));
+        let Some(val) = o.get("value").and_then(|v| parse_axis_val(v, is_time)) else {
+            continue;
+        };
+        let col = o
+            .get("color")
+            .and_then(|v| v.as_str())
+            .and_then(Color::parse)
+            .unwrap_or(th.muted);
+        let dash = o.get("dash").and_then(|v| v.as_bool()).unwrap_or(true);
+        let width = o.get("width").and_then(|v| v.as_f64()).unwrap_or(1.2).clamp(0.5, 6.0);
+        let label = o.get("label").and_then(|v| v.as_str());
+        if axis_name == "x" {
+            let px = ax.at(val);
+            if px >= f.area.l && px <= f.area.r {
+                sc.line_styled(&[(px, f.area.t), (px, f.area.b)], col, width, dash);
+                if let Some(lab) = label {
+                    sc.text((px + 4.0, f.area.t + 10.0), lab, 10.0, Align::Left, col);
+                }
+            }
+        } else {
+            let py = ax.at(val);
+            if py >= f.area.t && py <= f.area.b {
+                sc.line_styled(&[(f.area.l, py), (f.area.r, py)], col, width, dash);
+                if let Some(lab) = label {
+                    sc.text((f.area.r - 4.0, py - 8.0), lab, 10.0, Align::Right, col);
+                }
+            }
+        }
     }
 }
 

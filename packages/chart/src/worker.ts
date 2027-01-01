@@ -13,7 +13,9 @@ import type {
   FeedSpec,
   FlowData,
   FromWorker,
+  HoverInfo,
   IndicatorSpec,
+  PriceLine,
   RendererInfo,
   ToWorker,
 } from "./protocol";
@@ -48,6 +50,7 @@ function serve(port: Port) {
   let pendingPlan: PlanOverlay | null = null;
   let pendingProfileBars: BarColumns | null = null;
   let pendingMarks: ChartMark[] | null = null;
+  let pendingPriceLines: PriceLine[] | null = null;
   let look: ChartLook = {};
   let engineRef: ChartEngine | null = null;
   const indicators = new Map<number, IndicatorSpec>();
@@ -97,7 +100,7 @@ function serve(port: Port) {
             (r) => post({ type: "feedReport", ...r }),
             (state) => post({ type: "drawings", state }),
             {
-              onHover: (time) => post({ type: "hover", time }),
+              onHover: (time, info) => post({ type: "hover", time, info }),
               onView: (left, right) => post({ type: "view", left, right }),
             },
             msg.canvas,
@@ -121,6 +124,8 @@ function serve(port: Port) {
           for (const d of pendingFlow.splice(0)) loop.flow(d);
           if (pendingMarks) loop.marks(pendingMarks);
           pendingMarks = null;
+          if (pendingPriceLines) loop.priceLines(pendingPriceLines);
+          pendingPriceLines = null;
           for (const [name, bars, tail] of pendingSymbols.splice(0)) applySymbol(engine, name, bars, tail);
           for (const [id, spec] of indicators) indicator(id, spec);
           for (const c of pendingDrawing.splice(0)) drawing(c);
@@ -186,6 +191,10 @@ function serve(port: Port) {
       case "marks":
         if (loop) loop.marks(msg.marks);
         else pendingMarks = msg.marks;
+        break;
+      case "priceLines":
+        if (loop) loop.priceLines(msg.lines);
+        else pendingPriceLines = msg.lines;
         break;
       case "look":
         look = { ...look, ...msg.look };

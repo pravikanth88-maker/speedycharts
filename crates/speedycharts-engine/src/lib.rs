@@ -143,8 +143,18 @@ pub struct SeriesInfo {
     pub utc_offset_secs: i64,
 }
 
-/// An event on the time axis (a futures roll, a price adjustment, a target hit),
-/// marked on the price pane.
+/// Visual shape of a chart mark on the price pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkKind {
+    #[default]
+    Flag,
+    ArrowUp,
+    ArrowDown,
+    Dot,
+}
+
+/// An event on the time axis (a futures roll, a price adjustment, a target hit,
+/// a signal arrow), marked on the price pane.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
     /// UTC seconds; the mark sits on the bar containing it.
@@ -152,6 +162,21 @@ pub struct Mark {
     pub text: String,
     /// `#rrggbb`.
     pub color: String,
+    /// Marker shape (default `Flag`: vertical line + foot square).
+    pub kind: MarkKind,
+    /// Optional price anchor (defaults to bar low for `ArrowUp`, high for `ArrowDown`/`Dot`).
+    pub price: Option<f64>,
+}
+
+/// A horizontal reference/target price line on the price pane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PriceLine {
+    pub price: f64,
+    /// `#rrggbb`.
+    pub color: String,
+    /// Optional label shown on the price axis.
+    pub title: String,
+    pub dashed: bool,
 }
 
 /// How the main series is drawn.
@@ -316,6 +341,8 @@ pub struct Engine {
     health: health::Health,
     /// Events marked on the chart, by time.
     marks: Vec<Mark>,
+    /// Horizontal reference/target lines on the price pane.
+    price_lines: Vec<PriceLine>,
     profiles: profiles::Profiles,
     flow: flow::Flow,
     /// An option plan drawn to the right of the last bar.
@@ -396,6 +423,7 @@ impl Engine {
             pending_view: None,
             health: health::Health::default(),
             marks: Vec::new(),
+            price_lines: Vec::new(),
             profiles: profiles::Profiles::default(),
             flow: flow::Flow::default(),
             plan: None,
@@ -454,6 +482,12 @@ impl Engine {
     pub fn set_marks(&mut self, mut marks: Vec<Mark>) {
         marks.sort_by_key(|m| m.time);
         self.marks = marks;
+        self.dirty = true;
+    }
+
+    /// Show these horizontal reference/target lines on the price pane (replacing earlier ones).
+    pub fn set_price_lines(&mut self, lines: Vec<PriceLine>) {
+        self.price_lines = lines.into_iter().filter(|l| l.price.is_finite()).collect();
         self.dirty = true;
     }
 
@@ -756,6 +790,38 @@ impl Engine {
     /// Time of the bar under the crosshair, while the pointer is over the plot.
     pub fn hover_time(&self) -> Option<f64> {
         self.hover_time
+    }
+
+    /// Structured OHLCV + indicator readout for the bar under the crosshair, as JSON.
+    pub fn hover_info_json(&self) -> Option<String> {
+        let t = self.hover_time?;
+        let b = &self.source.bars;
+        if b.is_empty() {
+            return None;
+        }
+        let i = b.time.partition_point(|&x| (x as f64) <= t).checked_sub(1)?;
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let num = |v: f64| if v.is_finite() { format!("{v}") } else { "null".into() };
+        let mut studies = Vec::new();
+        for s in &self.studies {
+            let vals: Vec<String> = s
+                .columns()
+                .iter()
+                .map(|c| c.get(i).copied().map(num).unwrap_or_else(|| "null".into()))
+                .collect();
+            studies.push(format!(r#"{{"title":"{}","values":[{}]}}"#, esc(&s.title()), vals.join(",")));
+        }
+        Some(format!(
+            r#"{{"time":{},"index":{},"open":{},"high":{},"low":{},"close":{},"volume":{},"studies":[{}]}}"#,
+            b.time[i],
+            i,
+            num(b.open[i]),
+            num(b.high[i]),
+            num(b.low[i]),
+            num(b.close[i]),
+            num(b.volume[i]),
+            studies.join(","),
+        ))
     }
 
     /// The bar `step` bars from the one containing `time` (from the newest when None), and

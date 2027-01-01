@@ -28,9 +28,50 @@ pub mod spec;
 pub mod stats;
 mod tree;
 
-pub use scene::{Align, Color, Mark, Scene, Theme};
+pub use scene::{Align, Color, CrosshairPoint, CrosshairSeries, HitInfo, Mark, PlotMeta, Scene, SeriesMeta, Theme};
 use serde_json::{Value, json};
 use spec::{Res, Spec, Table};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+fn geo_cache() -> &'static Mutex<HashMap<String, Arc<Value>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<Value>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Register a GeoJSON FeatureCollection or TopoJSON Topology under `name` for reuse via `"geoRef"`.
+pub fn register_geo(name: impl Into<String>, value: Value) {
+    if let Ok(mut map) = geo_cache().lock() {
+        map.insert(name.into(), Arc::new(value));
+    }
+}
+
+/// Fetch a previously registered map geometry.
+pub fn get_geo(name: &str) -> Option<Arc<Value>> {
+    geo_cache().lock().ok()?.get(name).cloned()
+}
+
+/// Remove a registered map geometry.
+pub fn unregister_geo(name: &str) -> bool {
+    geo_cache()
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(name))
+        .is_some()
+}
+
+/// List all registered map geometry names.
+pub fn list_geo() -> Vec<String> {
+    geo_cache()
+        .lock()
+        .ok()
+        .map(|m| {
+            let mut keys: Vec<String> = m.keys().cloned().collect();
+            keys.sort();
+            keys
+        })
+        .unwrap_or_default()
+}
 
 pub struct Type {
     pub id: &'static str,
@@ -105,7 +146,7 @@ pub fn draw(v: &Value) -> Res<Scene> {
             .clamp(160.0, 4000.0)
             .round()
     };
-    let theme = Theme::named(o.get("theme").and_then(Value::as_str).unwrap_or("dark"));
+    let theme = Theme::named(o.get("theme").and_then(Value::as_str).unwrap_or("dark")).with_overrides(&o);
     let mut sc = Scene::new(side("width", 900.0), side("height", 540.0), theme.clone());
     let s = Spec {
         t: Table::parse(&data)?,

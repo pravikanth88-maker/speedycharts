@@ -22,7 +22,11 @@ import type {
   Backend,
   BarData,
   ChartLook,
+  ChartMark,
+  ChartMarkKind,
   ChartStyle,
+  HoverInfo,
+  PriceLine,
   DataCommand,
   Drawing,
   DrawingAnchor,
@@ -40,7 +44,6 @@ import type {
   LineStyle,
   BarColumns,
   PlanOverlay,
-  ChartMark,
   ProfileConfig,
   DescribedBar,
   FeedSpec,
@@ -68,15 +71,36 @@ export { TOOL_CAPS } from "./protocol";
 export { loadOptions } from "./options";
 export { loadFormulas } from "./formula";
 export type { FormulaError, FormulaInfo, FormulasApi, SymbolBook } from "./formula";
-export { loadPlots, paintPlot, plotTip } from "./plots";
-export type { PlotData, PlotMark, PlotsApi, PlotScene, PlotSpec, PlotType } from "./plots";
+export { createSurface3D } from "./surface3d";
+export type { Surface3DHandle, Surface3DOptions, Surface3DStyle } from "./surface3d";
+export { loadPlots, mountPlot, paintPlot, plotHit, plotTip } from "./plots";
+export type {
+  MountPlotOptions,
+  MountedPlot,
+  PlotCrosshairPoint,
+  PlotCrosshairSeries,
+  PlotData,
+  PlotHit,
+  PlotHitInfo,
+  PlotMark,
+  PlotMeta,
+  PlotsApi,
+  PlotScene,
+  PlotSeriesMeta,
+  PlotSpec,
+  PlotType,
+} from "./plots";
 export type { ChainAnalysis, ChainQuote, ChainRow, ChainSide, OptionGreeks, PlanAnalysis, PlanLeg, PlanRequest, StrikePick, TemplateRequest, OptionsAnalysis, OptionsApi, OptionsRequest, OptionStrategy } from "./options";
 
 export type {
   Backend,
   BarData,
   ChartLook,
+  ChartMark,
+  ChartMarkKind,
   ChartStyle,
+  HoverInfo,
+  PriceLine,
   Drawing,
   DrawingAnchor,
   DrawingCatalog,
@@ -93,7 +117,6 @@ export type {
   LineStyle,
   BarColumns,
   PlanOverlay,
-  ChartMark,
   ProfileConfig,
   DescribedBar,
   FeedSpec,
@@ -136,6 +159,8 @@ export interface ChartOptions {
   onDrawingError?: (message: string) => void;
   /** Linked charts: the time under this chart's crosshair (UTC seconds), or null. */
   onHover?: (time: number | null) => void;
+  /** Structured OHLCV + indicator readout for the bar under the crosshair. */
+  onHoverInfo?: (info: HoverInfo | null) => void;
   /** Linked charts: the user panned or zoomed; the times at the plot's edges. */
   onView?: (left: number, right: number) => void;
   /** Trades and the order book of a Binance feed with `flow`, a few times a second, after `setTape(true)`. */
@@ -175,6 +200,8 @@ export interface ChartHandle {
   describe(time: number | null, step?: number): Promise<DescribedBar | null>;
   /** Mark events on the price pane, replacing earlier marks. */
   setMarks(marks: ChartMark[]): void;
+  /** Horizontal reference/target lines on the price pane, replacing earlier ones. */
+  setPriceLines(lines: PriceLine[]): void;
   /** The next frame as a picture, at the canvas's own resolution. Close it when done. */
   capture(): Promise<ImageBitmap>;
   /** Bar positions of UTC times: fractional between bars, running on past the last one, which null stands for. */
@@ -555,7 +582,10 @@ function workerHost(
       } else if (m.type === "answer") {
         asks.get(m.id)?.(m.value, m.error);
         asks.delete(m.id);
-      } else if (m.type === "hover") opts.onHover?.(m.time);
+      } else if (m.type === "hover") {
+        opts.onHover?.(m.time);
+        opts.onHoverInfo?.(m.info ?? null);
+      }
       else if (m.type === "tape") opts.onTape?.(m.tape);
       else if (m.type === "view") opts.onView?.(m.left, m.right);
     });
@@ -594,6 +624,7 @@ function workerHost(
         }),
     ),
     setMarks: (marks) => send({ type: "marks", marks }),
+    setPriceLines: (lines) => send({ type: "priceLines", lines }),
     setProfileBars: ({ time, open, high, low, close, volume }) =>
       send({ type: "profileBars", bars: { time, open, high, low, close, volume } }, [time, open, high, low, close, volume].map((c) => c.buffer as ArrayBuffer)),
     setLook: (look) => send({ type: "look", look }),
@@ -662,6 +693,7 @@ function mainThreadHost(
   let pendingPlan: PlanOverlay | null = null;
   let pendingProfileBars: BarColumns | null = null;
   let pendingMarks: ChartMark[] | null = null;
+  let pendingPriceLines: PriceLine[] | null = null;
   const pendingFlow: FlowData[] = [];
   let tapeOn = false;
   let look: ChartLook = opts.look ?? {};
@@ -707,7 +739,13 @@ function mainThreadHost(
       (c) => (canvas.style.cursor = c),
       (r) => opts.onFeedReport?.(r),
       (st) => opts.onDrawings?.(st),
-      { onHover: (t) => opts.onHover?.(t), onView: (l, r) => opts.onView?.(l, r) },
+      {
+        onHover: (t, info) => {
+          opts.onHover?.(t);
+          opts.onHoverInfo?.(info ?? null);
+        },
+        onView: (l, r) => opts.onView?.(l, r),
+      },
       canvas,
       (t) => opts.onTape?.(t),
     );
@@ -725,6 +763,8 @@ function mainThreadHost(
     for (const d of pendingFlow.splice(0)) loop.flow(d);
     if (pendingMarks) loop.marks(pendingMarks);
     pendingMarks = null;
+    if (pendingPriceLines) loop.priceLines(pendingPriceLines);
+    pendingPriceLines = null;
     if (pendingFeed) loop.feed(pendingFeed);
     pendingFeed = null;
     return engine.info() as RendererInfo;
@@ -774,6 +814,10 @@ function mainThreadHost(
     setMarks: (marks) => {
       if (loop) loop.marks(marks);
       else pendingMarks = marks;
+    },
+    setPriceLines: (lines) => {
+      if (loop) loop.priceLines(lines);
+      else pendingPriceLines = lines;
     },
     setLook: (l) => {
       look = { ...look, ...l };

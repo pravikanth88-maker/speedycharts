@@ -1,8 +1,8 @@
 //! Bars, lines, areas and their relatives.
 
-use crate::axes::{Area, Axis, Dom, Frame, extent, frame, head, named};
-use crate::scene::{Align, Point, Scene, fit, text_width};
-use crate::spec::{Kind, Matrix, Res, Series, Spec, date_text, fmt, unique};
+use crate::axes::{Area, Dom, Frame, draw_bands, draw_ref_lines, extent, frame, frame_dual, head, named};
+use crate::scene::{Align, CrosshairPoint, CrosshairSeries, HitInfo, Point, Scene, SeriesMeta, fit, text_width};
+use crate::spec::{Kind, Matrix, Res, Series, Spec, date_text, fmt, parse_time, unique};
 
 pub fn x_text(s: &Series, x: f64) -> String {
     match (&s.cats, s.kind) {
@@ -60,9 +60,18 @@ fn steps(p: &[Point]) -> Vec<Point> {
 }
 
 /// Runs of points without a missing value, in x order.
-fn runs(l: &[(f64, f64, usize)]) -> Vec<Vec<(f64, f64)>> {
+/// When `span_gaps` is true, missing values are dropped so the line bridges across gaps.
+fn runs(l: &[(f64, f64, usize)], span_gaps: bool) -> Vec<Vec<(f64, f64)>> {
     let mut l = l.to_vec();
     l.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if span_gaps {
+        let kept: Vec<(f64, f64)> = l
+            .into_iter()
+            .filter(|p| p.1.is_finite())
+            .map(|p| (p.0, p.1))
+            .collect();
+        return if kept.is_empty() { vec![] } else { vec![kept] };
+    }
     l.split(|p| !p.1.is_finite())
         .filter(|r| !r.is_empty())
         .map(|r| r.iter().map(|p| (p.0, p.1)).collect())
@@ -77,21 +86,42 @@ pub fn dots(
     color: impl Fn(usize) -> crate::scene::Color,
     r: f64,
 ) {
+    dots_dual(sc, s, f, &[], color, r);
+}
+
+pub fn dots_dual(
+    sc: &mut Scene,
+    s: &Series,
+    f: &Frame,
+    right_names: &[String],
+    color: impl Fn(usize) -> crate::scene::Color,
+    r: f64,
+) {
     if s.lines.iter().map(|l| l.1.len()).sum::<usize>() > 2000 {
         return;
     }
     for (i, (name, l)) in s.lines.iter().enumerate() {
-        for p in l.iter().filter(|p| p.1.is_finite()) {
+        let is_right = right_names.iter().any(|rn| rn == name);
+        for (idx, p) in l.iter().enumerate().filter(|(_, p)| p.1.is_finite()) {
             let c = if r > 0.0 {
                 color(i)
             } else {
                 color(i).alpha(0.0)
             };
-            sc.circle(
-                f.at(p.0, p.1),
+            let pt = if is_right { f.at_right(p.0, p.1) } else { f.at(p.0, p.1) };
+            let xl = x_text(s, p.0);
+            sc.circle_hit(
+                pt,
                 if r > 0.0 { r } else { 5.0 },
                 c,
-                format!("{name}\n{}: {}", x_text(s, p.0), fmt(p.1)),
+                format!("{name}\n{xl}: {}", fmt(p.1)),
+                Some(HitInfo {
+                    series: Some(name.clone()),
+                    index: Some(idx),
+                    x: Some(xl),
+                    y: Some(p.1),
+                    ..HitInfo::default()
+                }),
             );
         }
     }
@@ -104,66 +134,208 @@ enum Join {
     Smooth,
 }
 
-fn y_dom(s: &Spec, v: impl IntoIterator<Item = f64>, zero: bool) -> Dom {
+fn parse_bound(s: &Spec, key: &str, is_time: bool) -> Option<f64> {
+    let v = s.o.get(key)?;
+    if let Some(n) = v.as_f64() {
+        return n.is_finite().then_some(n);
+    }
+    if let Some(st) = v.as_str() {
+        if is_time && let Some(t) = parse_time(st) {
+            return Some(t);
+        }
+        return st.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+    }
+    None
+}
+
+fn y_dom_keys(
+    s: &Spec,
+    v: impl IntoIterator<Item = f64>,
+    zero: bool,
+    log_key: &str,
+    zero_key: &str,
+) -> Dom {
     let v: Vec<f64> = v.into_iter().collect();
-    if s.flag("log")
+    if s.flag(log_key)
         && let Some((lo, hi)) = extent(v.iter().copied().filter(|v| *v > 0.0))
     {
         return Dom::Log(lo * 0.9, hi * 1.1);
     }
-    let zero = s.o.get("zero").and_then(|z| z.as_bool()).unwrap_or(zero);
+    let zero = s.o.get(zero_key).and_then(|z| z.as_bool()).unwrap_or(zero);
     Dom::around(v, zero)
 }
 
-fn xy(s: &Spec, sc: &mut Scene, zero: bool) -> Res<(Series, Frame)> {
-    let d = s.series()?;
-    let names: Vec<String> = d.lines.iter().map(|l| l.0.clone()).collect();
-    let room = head(sc, s, &named(s, &names));
-    let y = y_dom(
-        s,
-        d.lines.iter().flat_map(|l| l.1.iter().map(|p| p.1)),
-        zero,
-    );
-    let x = Dom::of_x(
-        d.kind,
-        &d.cats,
-        d.lines.iter().flat_map(|l| l.1.iter().map(|p| p.0)),
-    );
-    let f = frame(sc, s, room, x, y);
-    Ok((d, f))
+fn y_dom(s: &Spec, v: impl IntoIterator<Item = f64>, zero: bool) -> Dom {
+    y_dom_keys(s, v, zero, "log", "zero")
+}
+
+fn clip_point(p: Point, a: Area) -> bool {
+    p.0 >= a.l - 0.5 && p.0 <= a.r + 0.5 && p.1 >= a.t - 0.5 && p.1 <= a.b + 0.5
 }
 
 fn lines(s: &Spec, sc: &mut Scene, join: Join, fill: bool) -> Res<()> {
-    let (d, f) = xy(s, sc, fill)?;
+    let mut d = s.series()?;
+    let hidden = s.list("hidden");
+    let right_names = s.list("yRight");
+    let dashed_names = s.list("dashed");
+    let span_gaps = s.flag("spanGaps");
+    let is_time = d.kind == Kind::Time;
+    let x_min_opt = parse_bound(s, "xMin", is_time);
+    let x_max_opt = parse_bound(s, "xMax", is_time);
+
+    // Filter series points to the requested x view window while keeping full series names for the legend.
+    let all_names: Vec<String> = d.lines.iter().map(|l| l.0.clone()).collect();
+    let series_colors: Vec<crate::scene::Color> =
+        (0..all_names.len()).map(|i| s.color(i)).collect();
+    if x_min_opt.is_some() || x_max_opt.is_some() {
+        let lo = x_min_opt.unwrap_or(f64::NEG_INFINITY);
+        let hi = x_max_opt.unwrap_or(f64::INFINITY);
+        for (_, pts) in &mut d.lines {
+            pts.retain(|p| p.0 >= lo && p.0 <= hi);
+        }
+    }
+
+    let is_hidden = |name: &str| hidden.iter().any(|h| h == name);
+    let is_right = |name: &str| right_names.iter().any(|r| r == name);
+    let is_dashed = |name: &str| dashed_names.iter().any(|dn| dn == name);
+
+    let room = head(sc, s, &named(s, &all_names));
+    let left_vals: Vec<f64> = d
+        .lines
+        .iter()
+        .filter(|(n, _)| !is_hidden(n) && !is_right(n))
+        .flat_map(|(_, l)| l.iter().map(|p| p.1))
+        .collect();
+    let right_vals: Vec<f64> = d
+        .lines
+        .iter()
+        .filter(|(n, _)| !is_hidden(n) && is_right(n))
+        .flat_map(|(_, l)| l.iter().map(|p| p.1))
+        .collect();
+    let has_right = !right_vals.is_empty();
+    let y_left = if left_vals.is_empty() && has_right {
+        y_dom(s, right_vals.iter().copied(), fill)
+    } else {
+        y_dom(s, left_vals, fill)
+    };
+    let y_right_dom = has_right.then(|| y_dom_keys(s, right_vals, false, "logRight", "zeroRight"));
+    let right_color = d
+        .lines
+        .iter()
+        .position(|(n, _)| is_right(n))
+        .map(|i| series_colors[i]);
+
+    let x_dom = if let (None, Some(lo), Some(hi)) = (&d.cats, x_min_opt, x_max_opt)
+        && hi > lo
+    {
+        if is_time { Dom::Time(lo, hi) } else { Dom::Num(lo, hi) }
+    } else {
+        Dom::of_x(
+            d.kind,
+            &d.cats,
+            d.lines
+                .iter()
+                .filter(|(n, _)| !is_hidden(n))
+                .flat_map(|(_, l)| l.iter().map(|p| p.0)),
+        )
+    };
+    let f = frame_dual(sc, s, room, x_dom, y_left, y_right_dom, right_color);
+    draw_bands(sc, s, &f);
+
     let join = if s.flag("smooth") { Join::Smooth } else { join };
-    for (i, (_, l)) in d.lines.iter().enumerate() {
-        for run in runs(l) {
-            let px: Vec<Point> = run.iter().map(|p| f.at(p.0, p.1)).collect();
+    let mut visible_lines: Vec<(String, Vec<(f64, f64, usize)>)> = Vec::new();
+    let mut crosshair_data: Vec<CrosshairSeries> = Vec::new();
+    let mut series_meta: Vec<SeriesMeta> = Vec::new();
+
+    for (i, (name, l)) in d.lines.iter().enumerate() {
+        let hid = is_hidden(name);
+        let right = is_right(name);
+        series_meta.push(SeriesMeta {
+            name: name.clone(),
+            color: series_colors[i],
+            axis: if right { "right" } else { "left" },
+            hidden: hid,
+        });
+        if hid {
+            continue;
+        }
+        let col = series_colors[i];
+        let dashed = is_dashed(name);
+        let map_pt = |p: (f64, f64)| {
+            if right { f.at_right(p.0, p.1) } else { f.at(p.0, p.1) }
+        };
+        for run in runs(l, span_gaps) {
+            let px: Vec<Point> = run.iter().map(|p| map_pt(*p)).collect();
             let px = match join {
                 Join::Straight => px,
                 Join::Step => steps(&px),
                 Join::Smooth => smooth(&px),
             };
-            if px.len() == 1 {
-                sc.circle(px[0], 3.0, s.color(i), None);
+            if px.len() == 1 && clip_point(px[0], f.area) {
+                sc.circle(px[0], 3.0, col, None);
             }
-            if fill {
-                let base = f.y.at(0.0).clamp(f.area.t, f.area.b);
+            if fill && px.len() > 1 {
+                let y_ax = if right { f.y_right.as_ref().unwrap_or(&f.y) } else { &f.y };
+                let base = y_ax.at(0.0).clamp(f.area.t, f.area.b);
                 let mut p = px.clone();
                 p.push((px[px.len() - 1].0, base));
                 p.push((px[0].0, base));
-                sc.poly(&p, s.color(i).alpha(0.25), None);
+                sc.poly(&p, col.alpha(0.25), None);
             }
-            sc.line(&px, s.color(i), 2.0);
+            sc.line_styled(&px, col, 2.0, dashed);
         }
+        // Downsample crosshair points cleanly so huge series stay fast.
+        let finite: Vec<(f64, f64)> = {
+            let mut tmp: Vec<(f64, f64)> = l.iter().filter(|p| p.1.is_finite()).map(|p| (p.0, p.1)).collect();
+            tmp.sort_by(|a, b| a.0.total_cmp(&b.0));
+            tmp
+        };
+        let step = (finite.len() / 2000).max(1);
+        let pts = finite
+            .iter()
+            .step_by(step)
+            .map(|(xv, yv)| {
+                let pt = map_pt((*xv, *yv));
+                CrosshairPoint {
+                    x: *xv,
+                    px: pt.0 as f32,
+                    py: pt.1 as f32,
+                    x_label: x_text(&d, *xv),
+                    y: *yv,
+                }
+            })
+            .collect();
+        crosshair_data.push(CrosshairSeries {
+            name: name.clone(),
+            color: col,
+            axis: if right { "right" } else { "left" },
+            points: pts,
+        });
+        visible_lines.push((name.clone(), l.clone()));
     }
-    dots(
+    draw_ref_lines(sc, s, &f);
+
+    let vis_series = Series {
+        x: d.x.clone(),
+        y: d.y.clone(),
+        kind: d.kind,
+        cats: d.cats.clone(),
+        lines: visible_lines,
+    };
+    let show_pts = s.flag("points");
+    dots_dual(
         sc,
-        &d,
+        &vis_series,
         &f,
-        |i| s.color(i),
-        if s.flag("points") { 3.0 } else { 0.0 },
+        &right_names,
+        |idx| {
+            let name = &vis_series.lines[idx].0;
+            let orig = all_names.iter().position(|n| n == name).unwrap_or(idx);
+            series_colors[orig]
+        },
+        if show_pts { 3.0 } else { 0.0 },
     );
+    sc.set_plot(f.axis_meta(series_meta, crosshair_data));
     Ok(())
 }
 
@@ -326,6 +498,7 @@ fn bar_at(
     v: (f64, f64),
     color: crate::scene::Color,
     tip: String,
+    hit: Option<HitInfo>,
 ) {
     let (band, value) = if flat { (&f.y, &f.x) } else { (&f.x, &f.y) };
     let mid = band.at(c as f64);
@@ -337,7 +510,7 @@ fn bar_at(
     } else {
         ((a, p), (b, q))
     };
-    sc.rect(p, q, color, tip);
+    sc.rect_hit(p, q, color, tip, hit);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -384,6 +557,7 @@ fn bars(s: &Spec, sc: &mut Scene, how: Bars) -> Res<()> {
     };
     let room = head(sc, s, &named(s, &m.names));
     let f = cat_frame(sc, s, room, &m.cats, y, flat);
+    draw_bands(sc, s, &f);
     let n = m.names.len() as f64;
     let mut sums = vec![(0.0, 0.0); m.cats.len()];
     let own = m.names.len() == 1 && s.o.contains_key("colors");
@@ -396,6 +570,13 @@ fn bars(s: &Spec, sc: &mut Scene, how: Bars) -> Res<()> {
                 format!("{}: {}{unit}", m.cats[c], fmt(*v))
             };
             let color = s.color(if own { c } else { k });
+            let hit = Some(HitInfo {
+                series: Some(m.names[k].clone()),
+                index: Some(c),
+                x: Some(m.cats[c].clone()),
+                y: Some(*v),
+                ..HitInfo::default()
+            });
             if how == Bars::Side {
                 let w = 0.8 / n;
                 bar_at(
@@ -408,6 +589,7 @@ fn bars(s: &Spec, sc: &mut Scene, how: Bars) -> Res<()> {
                     (0.0, *v),
                     color,
                     tip,
+                    hit,
                 );
             } else {
                 let sum = if *v < 0.0 {
@@ -417,11 +599,24 @@ fn bars(s: &Spec, sc: &mut Scene, how: Bars) -> Res<()> {
                 };
                 let from = *sum;
                 *sum += v;
-                bar_at(sc, &f, flat, c, 0.12, 0.88, (from, *sum), color, tip);
+                bar_at(sc, &f, flat, c, 0.12, 0.88, (from, *sum), color, tip, hit);
             }
         }
     }
+    draw_ref_lines(sc, s, &f);
     zero_line(sc, &f, flat);
+    let smeta = m
+        .names
+        .iter()
+        .enumerate()
+        .map(|(k, nm)| SeriesMeta {
+            name: nm.clone(),
+            color: s.color(k),
+            axis: "left",
+            hidden: false,
+        })
+        .collect();
+    sc.set_plot(f.axis_meta(smeta, Vec::new()));
     Ok(())
 }
 
@@ -452,37 +647,18 @@ pub fn combo(s: &Spec, sc: &mut Scene) -> Res<()> {
     if m.names.len() < 2 {
         return Err("a combo chart needs two columns of numbers: bars, then lines".into());
     }
-    let mut room = head(sc, s, &named(s, &m.names));
-    let second = Axis {
-        dom: Dom::around(m.values[1..].concat(), false),
-        a: 0.0,
-        b: 0.0,
-    };
-    room.r -= 48.0;
-    let f = frame(
+    let room = head(sc, s, &named(s, &m.names));
+    let y2_dom = y_dom_keys(s, m.values[1..].concat(), false, "logRight", "zeroRight");
+    let f = frame_dual(
         sc,
         s,
         room,
         Dom::Band(m.cats.clone()),
         Dom::around(m.values[0].iter().copied(), true),
+        Some(y2_dom),
+        Some(s.color(1)),
     );
-    let y2 = Axis {
-        a: f.y.a,
-        b: f.y.b,
-        ..second
-    };
-    if let Dom::Num(lo, hi) = y2.dom {
-        for i in 0..=4 {
-            let v = lo + (hi - lo) * i as f64 / 4.0;
-            sc.text(
-                (f.area.r + 7.0, y2.at(v)),
-                fmt(v),
-                11.0,
-                Align::Left,
-                s.color(1),
-            );
-        }
-    }
+    draw_bands(sc, s, &f);
     for (c, v) in m.values[0]
         .iter()
         .enumerate()
@@ -498,6 +674,13 @@ pub fn combo(s: &Spec, sc: &mut Scene) -> Res<()> {
             (0.0, *v),
             s.color(0).alpha(0.8),
             format!("{}\n{}: {}", m.cats[c], m.names[0], fmt(*v)),
+            Some(HitInfo {
+                series: Some(m.names[0].clone()),
+                index: Some(c),
+                x: Some(m.cats[c].clone()),
+                y: Some(*v),
+                ..HitInfo::default()
+            }),
         );
     }
     for (k, r) in m.values.iter().enumerate().skip(1) {
@@ -505,18 +688,38 @@ pub fn combo(s: &Spec, sc: &mut Scene) -> Res<()> {
             .iter()
             .enumerate()
             .filter(|(_, v)| v.is_finite())
-            .map(|(c, v)| (f.x.at(c as f64), y2.at(*v)))
+            .map(|(c, v)| f.at_right(c as f64, *v))
             .collect();
         sc.line(&p, s.color(k), 2.0);
         for (c, v) in r.iter().enumerate().filter(|(_, v)| v.is_finite()) {
-            sc.circle(
-                (f.x.at(c as f64), y2.at(*v)),
+            sc.circle_hit(
+                f.at_right(c as f64, *v),
                 3.0,
                 s.color(k),
                 format!("{}\n{}: {}", m.cats[c], m.names[k], fmt(*v)),
+                Some(HitInfo {
+                    series: Some(m.names[k].clone()),
+                    index: Some(c),
+                    x: Some(m.cats[c].clone()),
+                    y: Some(*v),
+                    ..HitInfo::default()
+                }),
             );
         }
     }
+    draw_ref_lines(sc, s, &f);
+    let smeta = m
+        .names
+        .iter()
+        .enumerate()
+        .map(|(k, nm)| SeriesMeta {
+            name: nm.clone(),
+            color: s.color(k),
+            axis: if k == 0 { "left" } else { "right" },
+            hidden: false,
+        })
+        .collect();
+    sc.set_plot(f.axis_meta(smeta, Vec::new()));
     sc.note("The lines use the scale on the right.");
     Ok(())
 }
@@ -725,7 +928,7 @@ pub fn waterfall(s: &Spec, sc: &mut Scene) -> Res<()> {
                 fmt(*to)
             )
         };
-        bar_at(sc, &f, false, i, 0.15, 0.85, (*from, *to), color, tip);
+        bar_at(sc, &f, false, i, 0.15, 0.85, (*from, *to), color, tip, None);
         if i + 1 < bars.len() {
             let y = f.y.at(*to);
             sc.dashed(
@@ -772,7 +975,7 @@ pub fn pareto(s: &Spec, sc: &mut Scene) -> Res<()> {
             fmt(v / total * 100.0),
             fmt(sum / total * 100.0)
         );
-        bar_at(sc, &f, false, i, 0.08, 0.92, (0.0, *v), s.color(0), share);
+        bar_at(sc, &f, false, i, 0.08, 0.92, (0.0, *v), s.color(0), share, None);
         p.push(f.at(i as f64, sum));
     }
     sc.line(&p, s.color(1), 2.0);
@@ -823,6 +1026,7 @@ pub fn range_bar(s: &Spec, sc: &mut Scene) -> Res<()> {
             (lo[i], hi[i]),
             s.color(0),
             format!("{}: {} to {}", names[i], fmt(lo[i]), fmt(hi[i])),
+            None,
         );
     }
     Ok(())

@@ -33,6 +33,26 @@ pub fn plot_svg(json: &str) -> Result<String, JsError> {
     scene(json).map(|s| s.svg()).map_err(|e| JsError::new(&e))
 }
 
+/// Register a GeoJSON FeatureCollection or TopoJSON Topology under `name` for reuse via `geoRef`.
+#[wasm_bindgen(js_name = registerGeo)]
+pub fn register_geo(name: &str, json: &str) -> Result<(), JsError> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
+    speedycharts_plot::register_geo(name, v);
+    Ok(())
+}
+
+/// Remove a previously registered map geometry.
+#[wasm_bindgen(js_name = unregisterGeo)]
+pub fn unregister_geo(name: &str) -> bool {
+    speedycharts_plot::unregister_geo(name)
+}
+
+/// List registered map geometry names as JSON array.
+#[wasm_bindgen(js_name = listGeo)]
+pub fn list_geo() -> String {
+    serde_json::json!(speedycharts_plot::list_geo()).to_string()
+}
+
 /// What a formula is, as JSON: the symbols it reads, a name per line it draws and whether
 /// it lies on the price; or `{"error": …, "at": character}`.
 #[wasm_bindgen(js_name = checkFormula)]

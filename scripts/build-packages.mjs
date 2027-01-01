@@ -33,9 +33,9 @@ function addExtensions(dir) {
   }
 }
 
-for (const name of ["chart", "react", "widgets"]) rmSync(join(pkg(name), "dist"), { recursive: true, force: true });
+for (const name of ["chart", "react", "widgets", "grid"]) rmSync(join(pkg(name), "dist"), { recursive: true, force: true });
 
-for (const name of ["chart", "react"]) {
+for (const name of ["chart", "react", "grid"]) {
   run(name, "tsc", ["-p", "tsconfig.build.json"]);
   const dist = join(pkg(name), "dist");
   if (name === "chart") cpSync(wasm, join(dist, "wasm"), { recursive: true, filter: (f) => !f.endsWith(".gitignore") });
@@ -43,7 +43,7 @@ for (const name of ["chart", "react"]) {
 }
 run("widgets", "vite", ["build", "--logLevel", "warn"]);
 run("widgets", "tsc", ["-p", ".", "--emitDeclarationOnly", "--declaration", "--rootDir", "..", "--outDir", "dist/types"]);
-for (const name of ["chart", "react", "widgets"]) {
+for (const name of ["chart", "react", "widgets", "grid"]) {
   for (const f of ["LICENSE-MIT", "LICENSE-APACHE"]) cpSync(join(root, f), join(pkg(name), "dist", f));
 }
 console.log("Built packages/chart, packages/react and packages/widgets.");

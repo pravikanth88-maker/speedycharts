@@ -1,6 +1,6 @@
 use speedycharts_engine::{
-    Align, ChartType, Engine, FeedKind, FrameOutcome, Gpu, InputState, Interval, Mark, Renderer,
-    ScaleMode, SeriesInfo, Session, Theme, Tick, VolumeMode,
+    Align, ChartType, Engine, FeedKind, FrameOutcome, Gpu, InputState, Interval, Mark, MarkKind,
+    PriceLine, Renderer, ScaleMode, SeriesInfo, Session, Theme, Tick, VolumeMode,
 };
 use speedycharts_model::{Bars, synthetic};
 use wasm_bindgen::prelude::*;
@@ -778,9 +778,67 @@ impl ChartEngine {
                 time: t as i64,
                 text,
                 color,
+                kind: MarkKind::Flag,
+                price: None,
             })
             .collect();
         self.engine.set_marks(marks);
+    }
+
+    /// Events to mark on the price pane as JSON: `[{ time, text, color, kind?, price? }]`.
+    #[wasm_bindgen(js_name = setMarksJson)]
+    pub fn set_marks_json(&mut self, json: &str) -> Result<(), JsValue> {
+        let list: Vec<serde_json::Value> = serde_json::from_str(json).map_err(err)?;
+        let marks = list
+            .into_iter()
+            .filter_map(|v| {
+                let time = v.get("time")?.as_f64()? as i64;
+                let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("").into();
+                let color = v
+                    .get("color")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("#38bdf8")
+                    .into();
+                let kind = match v.get("kind").and_then(|x| x.as_str()) {
+                    Some("arrowUp" | "arrow_up" | "buy") => MarkKind::ArrowUp,
+                    Some("arrowDown" | "arrow_down" | "sell") => MarkKind::ArrowDown,
+                    Some("dot" | "shock") => MarkKind::Dot,
+                    _ => MarkKind::Flag,
+                };
+                let price = v.get("price").and_then(|x| x.as_f64()).filter(|p| p.is_finite());
+                Some(Mark { time, text, color, kind, price })
+            })
+            .collect();
+        self.engine.set_marks(marks);
+        Ok(())
+    }
+
+    /// Horizontal reference/target price lines as JSON: `[{ price, color?, title?, dashed? }]`.
+    #[wasm_bindgen(js_name = setPriceLines)]
+    pub fn set_price_lines(&mut self, json: &str) -> Result<(), JsValue> {
+        let list: Vec<serde_json::Value> = serde_json::from_str(json).map_err(err)?;
+        let lines = list
+            .into_iter()
+            .filter_map(|v| {
+                let price = v.get("price")?.as_f64()?;
+                let color = v
+                    .get("color")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("#94a3b8")
+                    .into();
+                let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").into();
+                let dashed = v.get("dashed").and_then(|x| x.as_bool()).unwrap_or(true);
+                Some(PriceLine { price, color, title, dashed })
+            })
+            .collect();
+        self.engine.set_price_lines(lines);
+        Ok(())
+    }
+
+    /// Structured OHLCV + indicator readout for the hovered bar as JSON, or empty string.
+    #[wasm_bindgen(js_name = hoverInfo)]
+    pub fn hover_info(&self) -> String {
+        self.engine.hover_info_json().unwrap_or_default()
     }
 
     /// Linked charts: show another chart's crosshair at `time` (UTC seconds); NaN clears it.

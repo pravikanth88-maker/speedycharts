@@ -348,9 +348,10 @@ pub fn bars3(s: &Spec, sc: &mut Scene) -> Res<()> {
     Ok(())
 }
 
-struct Land {
-    name: String,
-    rings: Vec<Vec<Point>>,
+pub struct Land {
+    pub id: String,
+    pub name: String,
+    pub rings: Vec<Vec<Point>>,
 }
 
 fn ring(v: &Value) -> Vec<Point> {
@@ -360,59 +361,205 @@ fn ring(v: &Value) -> Vec<Point> {
         .unwrap_or_default()
 }
 
-/// The GeoJSON in `geo`: areas with the property that names them.
-fn lands(s: &Spec, wanted: &[String]) -> Res<Vec<Land>> {
-    let Some(g) = s.o.get("geo") else {
-        return Ok(Vec::new());
-    };
-    let list = g
-        .get("features")
+fn decode_topojson_arcs(topo: &Value) -> Vec<Vec<Point>> {
+    let tr = topo.get("transform").and_then(Value::as_object);
+    let (sx, sy) = tr
+        .and_then(|t| t.get("scale").and_then(Value::as_array))
+        .and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)))
+        .unwrap_or((1.0, 1.0));
+    let (tx, ty) = tr
+        .and_then(|t| t.get("translate").and_then(Value::as_array))
+        .and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)))
+        .unwrap_or((0.0, 0.0));
+    let has_tr = tr.is_some();
+    topo.get("arcs")
         .and_then(Value::as_array)
-        .ok_or("geo must be a GeoJSON FeatureCollection")?;
-    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
-    // The property most of the wanted names are found in, unless `key` says which.
-    let key = s.str("key").map(String::from).or_else(|| {
-        let mut score: std::collections::BTreeMap<&String, usize> = Default::default();
-        for f in list {
-            for (k, v) in f
-                .get("properties")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flatten()
-            {
-                let hit = wanted.iter().any(|w| w.eq_ignore_ascii_case(&text(v)));
-                *score.entry(k).or_default() += usize::from(hit);
+        .map(|arcs| {
+            arcs.iter()
+                .map(|arc| {
+                    let mut x = 0.0;
+                    let mut y = 0.0;
+                    let mut pts = Vec::new();
+                    if let Some(list) = arc.as_array() {
+                        for p in list {
+                            let (Some(dx), Some(dy)) = (
+                                p.get(0).and_then(Value::as_f64),
+                                p.get(1).and_then(Value::as_f64),
+                            ) else {
+                                continue;
+                            };
+                            if has_tr {
+                                x += dx;
+                                y += dy;
+                                pts.push((x * sx + tx, y * sy + ty));
+                            } else {
+                                pts.push((dx, dy));
+                            }
+                        }
+                    }
+                    pts
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn stitch_arc_ring(arcs: &[Vec<Point>], indices: &[Value]) -> Vec<Point> {
+    let mut out = Vec::new();
+    for v in indices {
+        let Some(raw) = v.as_i64() else { continue };
+        let (rev, idx) = if raw < 0 { (true, (!raw) as usize) } else { (false, raw as usize) };
+        let Some(seg) = arcs.get(idx) else { continue };
+        if rev {
+            for (k, p) in seg.iter().rev().enumerate() {
+                if k == 0 && !out.is_empty() {
+                    continue;
+                }
+                out.push(*p);
+            }
+        } else {
+            for (k, p) in seg.iter().enumerate() {
+                if k == 0 && !out.is_empty() {
+                    continue;
+                }
+                out.push(*p);
             }
         }
-        score.into_iter().max_by_key(|p| p.1).map(|p| p.0.clone())
-    });
+    }
+    out
+}
+
+/// Convert a TopoJSON Topology object (or its named object) into GeoJSON-like feature entries.
+fn expand_topojson(topo: &Value, object_name: Option<&str>) -> Res<Vec<(String, serde_json::Map<String, Value>, Vec<Vec<Point>>)>> {
+    let objects = topo
+        .get("objects")
+        .and_then(Value::as_object)
+        .ok_or("TopoJSON must have an \"objects\" map")?;
+    let obj = match object_name {
+        Some(n) => objects
+            .get(n)
+            .ok_or_else(|| format!("TopoJSON has no object \"{n}\""))?,
+        None => objects
+            .values()
+            .next()
+            .ok_or("TopoJSON \"objects\" is empty")?,
+    };
+    let arcs = decode_topojson_arcs(topo);
+    let geoms: Vec<&Value> = if obj.get("type").and_then(Value::as_str) == Some("GeometryCollection") {
+        obj.get("geometries")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().collect())
+            .unwrap_or_default()
+    } else {
+        vec![obj]
+    };
+    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
     let mut out = Vec::new();
-    for f in list {
-        let name = key
-            .as_ref()
-            .and_then(|k| f.get("properties")?.get(k))
-            .map(text)
+    for g in geoms {
+        let id = g.get("id").map(text).unwrap_or_default();
+        let props = g
+            .get("properties")
+            .and_then(Value::as_object)
+            .cloned()
             .unwrap_or_default();
-        let Some(geo) = f.get("geometry") else {
-            continue;
-        };
-        let c = geo.get("coordinates").and_then(Value::as_array);
-        let rings: Vec<Vec<Point>> = match geo.get("type").and_then(Value::as_str) {
-            Some("Polygon") => c.into_iter().flatten().map(ring).collect(),
-            Some("MultiPolygon") => c
+        let rings: Vec<Vec<Point>> = match g.get("type").and_then(Value::as_str) {
+            Some("Polygon") => g
+                .get("arcs")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_array)
+                .map(|r| stitch_arc_ring(&arcs, r))
+                .collect(),
+            Some("MultiPolygon") => g
+                .get("arcs")
+                .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_array)
                 .flatten()
-                .map(ring)
+                .filter_map(Value::as_array)
+                .map(|r| stitch_arc_ring(&arcs, r))
                 .collect(),
             _ => continue,
         };
         let rings: Vec<_> = rings.into_iter().filter(|r| r.len() > 2).collect();
         if !rings.is_empty() {
-            out.push(Land { name, rings });
+            out.push((id, props, rings));
         }
     }
+    Ok(out)
+}
+
+/// Extract lands from GeoJSON FeatureCollection or TopoJSON Topology.
+fn parse_geo_features(g: &Value, wanted: &[String], key_opt: Option<&str>, object_opt: Option<&str>) -> Res<Vec<Land>> {
+    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
+    let raw: Vec<(String, serde_json::Map<String, Value>, Vec<Vec<Point>>)> =
+        if g.get("type").and_then(Value::as_str) == Some("Topology") {
+            expand_topojson(g, object_opt)?
+        } else {
+            let list = g
+                .get("features")
+                .and_then(Value::as_array)
+                .ok_or("geo must be a GeoJSON FeatureCollection or TopoJSON Topology")?;
+            let mut out = Vec::new();
+            for f in list {
+                let id = f.get("id").map(text).unwrap_or_default();
+                let props = f
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let Some(geo) = f.get("geometry") else {
+                    continue;
+                };
+                let c = geo.get("coordinates").and_then(Value::as_array);
+                let rings: Vec<Vec<Point>> = match geo.get("type").and_then(Value::as_str) {
+                    Some("Polygon") => c.into_iter().flatten().map(ring).collect(),
+                    Some("MultiPolygon") => c
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_array)
+                        .flatten()
+                        .map(ring)
+                        .collect(),
+                    _ => continue,
+                };
+                let rings: Vec<_> = rings.into_iter().filter(|r| r.len() > 2).collect();
+                if !rings.is_empty() {
+                    out.push((id, props, rings));
+                }
+            }
+            out
+        };
+
+    // Choose the property (or feature id) matching most wanted names, unless `key` specifies it.
+    let key = key_opt.map(String::from).or_else(|| {
+        let mut score: std::collections::BTreeMap<&String, usize> = Default::default();
+        for (_, props, _) in &raw {
+            for (k, v) in props {
+                let hit = wanted.iter().any(|w| w.eq_ignore_ascii_case(&text(v)));
+                *score.entry(k).or_default() += usize::from(hit);
+            }
+        }
+        score.into_iter().max_by_key(|p| p.1).filter(|p| p.1 > 0).map(|p| p.0.clone())
+    });
+    let out: Vec<Land> = raw
+        .into_iter()
+        .map(|(id, props, rings)| {
+            let name = key
+                .as_ref()
+                .and_then(|k| if k == "id" { (!id.is_empty()).then_some(id.clone()) } else { props.get(k).map(text) })
+                .unwrap_or_else(|| {
+                    props
+                        .get("name")
+                        .or_else(|| props.get("NAME"))
+                        .map(text)
+                        .unwrap_or_else(|| id.clone())
+                });
+            Land { id, name, rings }
+        })
+        .collect();
     if out.is_empty() {
         Err("geo has no areas (Polygon or MultiPolygon)".into())
     } else {
@@ -420,22 +567,103 @@ fn lands(s: &Spec, wanted: &[String]) -> Res<Vec<Land>> {
     }
 }
 
-/// Longitude and latitude to the screen, with east–west true at the middle latitude.
-fn project(room: Area, p: impl Iterator<Item = Point> + Clone) -> Res<Frame> {
-    let (x0, x1) =
-        extent(p.clone().map(|p| p.0)).ok_or("there is no longitude and latitude to place")?;
-    let (y0, y1) = extent(p.map(|p| p.1)).ok_or("there is no longitude and latitude to place")?;
-    if x0 < -360.0 || x1 > 360.0 || y0 < -90.0 || y1 > 90.0 {
-        return Err("longitudes must be within ±360 and latitudes within ±90 degrees".into());
+/// The GeoJSON/TopoJSON in `geo` or cached via `geoRef`: areas with their id and display name.
+fn lands(s: &Spec, wanted: &[String]) -> Res<Vec<Land>> {
+    let key = s.str("key");
+    let obj = s.str("object");
+    if let Some(g) = s.o.get("geo") {
+        return parse_geo_features(g, wanted, key, obj);
     }
-    let wide = ((y0 + y1) / 2.0).to_radians().cos().max(0.1);
-    let (w, h) = (((x1 - x0) * wide).max(1e-6), (y1 - y0).max(1e-6));
+    if let Some(name) = s.str("geoRef") {
+        let cached = crate::get_geo(name)
+            .ok_or_else(|| format!("no registered map geometry named \"{name}\""))?;
+        return parse_geo_features(&cached, wanted, key, obj);
+    }
+    Ok(Vec::new())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Projection {
+    Equirectangular,
+    Identity,
+    Mercator,
+    NaturalEarth,
+}
+
+impl Projection {
+    fn named(name: Option<&str>) -> Self {
+        match name.map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("identity" | "screen" | "projected") => Self::Identity,
+            Some("mercator") => Self::Mercator,
+            Some("natural_earth" | "naturalearth" | "naturalearth1") => Self::NaturalEarth,
+            _ => Self::Equirectangular,
+        }
+    }
+
+    fn apply(self, lon: f64, lat: f64) -> Point {
+        match self {
+            Self::Identity => (lon, -lat),
+            Self::Equirectangular => (lon, lat),
+            Self::Mercator => {
+                let lat_c = lat.clamp(-85.0511, 85.0511).to_radians();
+                (lon.to_radians(), ((std::f64::consts::FRAC_PI_4 + lat_c / 2.0).tan()).ln())
+            }
+            Self::NaturalEarth => {
+                let phi = lat.clamp(-90.0, 90.0).to_radians();
+                let lam = lon.to_radians();
+                let p2 = phi * phi;
+                let p4 = p2 * p2;
+                let x = lam * (0.8707 - 0.131979 * p2 + p4 * (-0.013791 + p4 * (0.003971 * p2 - 0.001529 * p4)));
+                let y = phi * (1.007226 + p2 * (0.015085 + p4 * (-0.044475 + 0.028874 * p2 - 0.005916 * p4)));
+                (x, y)
+            }
+        }
+    }
+}
+
+/// Project longitude/latitude (or pre-projected coordinates) cleanly into `room`.
+fn project_with(
+    room: Area,
+    proj: Projection,
+    p: impl Iterator<Item = Point> + Clone,
+) -> Res<Frame> {
+    if proj == Projection::Equirectangular {
+        let (x0, x1) =
+            extent(p.clone().map(|p| p.0)).ok_or("there is no longitude and latitude to place")?;
+        let (y0, y1) = extent(p.map(|p| p.1)).ok_or("there is no longitude and latitude to place")?;
+        if x0 < -360.0 || x1 > 360.0 || y0 < -90.0 || y1 > 90.0 {
+            return Err("longitudes must be within ±360 and latitudes within ±90 degrees".into());
+        }
+        let wide = ((y0 + y1) / 2.0).to_radians().cos().max(0.1);
+        let (w, h) = (((x1 - x0) * wide).max(1e-6), (y1 - y0).max(1e-6));
+        let k = (room.w() / w).min(room.h() / h) * 0.97;
+        let c = room.mid();
+        return Ok(Frame {
+            area: room,
+            x: Axis {
+                dom: Dom::Num(x0, x0 + w / wide),
+                a: c.0 - w * k / 2.0,
+                b: c.0 + w * k / 2.0,
+            },
+            y: Axis {
+                dom: Dom::Num(y0, y0 + h),
+                a: c.1 + h * k / 2.0,
+                b: c.1 - h * k / 2.0,
+            },
+            y_right: None,
+        });
+    }
+    let (x0, x1) = extent(p.clone().map(|q| proj.apply(q.0, q.1).0))
+        .ok_or("there is no geometry to place")?;
+    let (y0, y1) = extent(p.map(|q| proj.apply(q.0, q.1).1))
+        .ok_or("there is no geometry to place")?;
+    let (w, h) = ((x1 - x0).max(1e-6), (y1 - y0).max(1e-6));
     let k = (room.w() / w).min(room.h() / h) * 0.97;
     let c = room.mid();
     Ok(Frame {
         area: room,
         x: Axis {
-            dom: Dom::Num(x0, x0 + w / wide),
+            dom: Dom::Num(x0, x0 + w),
             a: c.0 - w * k / 2.0,
             b: c.0 + w * k / 2.0,
         },
@@ -444,17 +672,43 @@ fn project(room: Area, p: impl Iterator<Item = Point> + Clone) -> Res<Frame> {
             a: c.1 + h * k / 2.0,
             b: c.1 - h * k / 2.0,
         },
+        y_right: None,
     })
 }
 
-fn draw_land(sc: &mut Scene, f: &Frame, l: &Land, fill: crate::scene::Color, tip: String) {
+fn map_at(f: &Frame, proj: Projection, lon: f64, lat: f64) -> Point {
+    if proj == Projection::Equirectangular {
+        f.at(lon, lat)
+    } else {
+        let (px, py) = proj.apply(lon, lat);
+        f.at(px, py)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_land(
+    sc: &mut Scene,
+    f: &Frame,
+    proj: Projection,
+    l: &Land,
+    fill: crate::scene::Color,
+    edge: crate::scene::Color,
+    edge_width: f64,
+    tip: String,
+    value: Option<f64>,
+) {
     let rings: Vec<Vec<Point>> = l
         .rings
         .iter()
-        .map(|r| r.iter().map(|p| f.at(p.0, p.1)).collect())
+        .map(|r| r.iter().map(|p| map_at(f, proj, p.0, p.1)).collect())
         .collect();
-    let edge = sc.theme.bg;
-    sc.shape(&rings, fill, Some(edge), tip);
+    let hit = Some(crate::scene::HitInfo {
+        feature_id: (!l.id.is_empty()).then(|| l.id.clone()),
+        feature_name: (!l.name.is_empty()).then(|| l.name.clone()),
+        y: value,
+        ..Default::default()
+    });
+    sc.shape_styled(&rings, fill, Some(edge), edge_width, tip, hit);
 }
 
 /// Areas coloured by value.
@@ -462,40 +716,78 @@ pub fn choropleth(s: &Spec, sc: &mut Scene) -> Res<()> {
     let (names, v) = (s.t.text(&s.label()?)?, s.t.num(&s.value()?)?);
     let land = lands(s, &names)?;
     if land.is_empty() {
-        return Err("a map needs its shapes: pass a GeoJSON FeatureCollection as \"geo\"".into());
+        return Err("a map needs its shapes: pass a GeoJSON/TopoJSON object as \"geo\" or register one with \"geoRef\"".into());
     }
-    let (lo, hi) = extent(v.iter().copied()).unwrap_or((0.0, 1.0));
-    let (th, both) = (sc.theme.clone(), lo < 0.0 && hi > 0.0);
-    let big = lo.abs().max(hi.abs());
-    let color = |v: f64| {
+    let proj = Projection::named(s.str("projection"));
+    let domain_opt = s
+        .o
+        .get("domain")
+        .and_then(Value::as_array)
+        .and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
+    let (lo, hi) = domain_opt.unwrap_or_else(|| extent(v.iter().copied()).unwrap_or((0.0, 1.0)));
+    let mode = s.str("scaleMode").unwrap_or("auto");
+    let th = sc.theme.clone();
+    let both = mode == "diverging" || (mode == "auto" && lo < 0.0 && hi > 0.0);
+    let big = lo.abs().max(hi.abs()).max(1e-300);
+    let color = |val: f64| {
         if both {
-            th.diverging(v / big)
+            th.diverging((val / big).clamp(-1.0, 1.0))
         } else {
-            th.ramp(0.15 + 0.85 * (v - lo) / (hi - lo).max(1e-300))
+            let mut t = ((val - lo) / (hi - lo).max(1e-300)).clamp(0.0, 1.0);
+            if mode == "sqrt" {
+                t = t.sqrt();
+            }
+            th.ramp(0.12 + 0.88 * t)
         }
     };
+    let missing_color = s
+        .str("missingColor")
+        .and_then(crate::scene::Color::parse)
+        .unwrap_or(th.grid);
+    let selected = s.str("selected").unwrap_or("");
+    let selected_color = s
+        .str("selectedColor")
+        .and_then(crate::scene::Color::parse)
+        .unwrap_or(th.text);
+
     let room = head(sc, s, &[]);
     let (a, b) = if both { (-big, big) } else { (lo, hi) };
     let room = scale_key(sc, room, &fmt(a), &fmt(b), |t| color(a + (b - a) * t));
-    let f = project(
+    let f = project_with(
         room,
+        proj,
         land.iter().flat_map(|l| l.rings.iter().flatten().copied()),
     )?;
+    let matches_land = |l: &Land, n: &str| {
+        l.name.eq_ignore_ascii_case(n) || (!l.id.is_empty() && l.id.eq_ignore_ascii_case(n))
+    };
     let row = |l: &Land| {
         names
             .iter()
-            .position(|n| n.eq_ignore_ascii_case(&l.name))
+            .position(|n| matches_land(l, n))
             .filter(|i| v[*i].is_finite())
     };
+    // Draw non-selected regions first, then selected region on top with a bold border.
+    let mut deferred: Vec<&Land> = Vec::new();
     for l in &land {
+        if !selected.is_empty() && matches_land(l, selected) {
+            deferred.push(l);
+            continue;
+        }
         match row(l) {
-            Some(i) => draw_land(sc, &f, l, color(v[i]), format!("{}: {}", l.name, fmt(v[i]))),
-            None => draw_land(sc, &f, l, th.grid, format!("{}: no data", l.name)),
+            Some(i) => draw_land(sc, &f, proj, l, color(v[i]), th.bg, 0.8, format!("{}: {}", l.name, fmt(v[i])), Some(v[i])),
+            None => draw_land(sc, &f, proj, l, missing_color, th.bg, 0.8, format!("{}: no data", l.name), None),
+        }
+    }
+    for l in deferred {
+        match row(l) {
+            Some(i) => draw_land(sc, &f, proj, l, color(v[i]), selected_color, 2.4, format!("{}: {}", l.name, fmt(v[i])), Some(v[i])),
+            None => draw_land(sc, &f, proj, l, missing_color, selected_color, 2.4, format!("{}: no data", l.name), None),
         }
     }
     let lost = names
         .iter()
-        .filter(|n| !land.iter().any(|l| l.name.eq_ignore_ascii_case(n)))
+        .filter(|n| !land.iter().any(|l| matches_land(l, n)))
         .count();
     if lost == names.len() {
         return Err(
@@ -535,6 +827,7 @@ pub fn point_map(s: &Spec, sc: &mut Scene) -> Res<()> {
         .map(|c| s.t.text(c))
         .transpose()?;
     let land = lands(s, &[])?;
+    let proj = Projection::named(s.str("projection"));
     let ok: Vec<usize> = (0..s.t.rows)
         .filter(|i| lon[*i].is_finite() && lat[*i].is_finite())
         .collect();
@@ -551,16 +844,16 @@ pub fn point_map(s: &Spec, sc: &mut Scene) -> Res<()> {
         );
     }
     let room = head(sc, s, &[]).inset(16.0);
-    let f = project(room, all.iter().copied())?;
+    let f = project_with(room, proj, all.iter().copied())?;
     let th = sc.theme.clone();
     land.iter()
-        .for_each(|l| draw_land(sc, &f, l, th.grid, l.name.clone()));
+        .for_each(|l| draw_land(sc, &f, proj, l, th.grid, th.bg, 0.8, l.name.clone(), None));
     let top = size
         .as_ref()
         .and_then(|z| extent(z.iter().copied()))
         .map_or(1.0, |e| e.1.max(1e-12));
     for i in ok {
-        let p = f.at(lon[i], lat[i]);
+        let p = map_at(&f, proj, lon[i], lat[i]);
         let who = label.as_ref().map_or_else(
             || format!("{}, {}", fmt(lat[i]), fmt(lon[i])),
             |l| l[i].clone(),
@@ -573,7 +866,7 @@ pub fn point_map(s: &Spec, sc: &mut Scene) -> Res<()> {
             .map(|t| (t.0[i], t.1[i]))
             .filter(|p| p.0.is_finite() && p.1.is_finite())
         {
-            let q = f.at(x, y);
+            let q = map_at(&f, proj, x, y);
             let m = (
                 (p.0 + q.0) / 2.0 + (q.1 - p.1) * 0.18,
                 (p.1 + q.1) / 2.0 - (q.0 - p.0) * 0.18,
@@ -589,7 +882,18 @@ pub fn point_map(s: &Spec, sc: &mut Scene) -> Res<()> {
         } else {
             3.0 + 19.0 * part.sqrt()
         };
-        sc.circle(p, r, s.color(0).alpha(0.7), tip);
+        sc.circle_hit(
+            p,
+            r,
+            s.color(0).alpha(0.7),
+            tip,
+            Some(crate::scene::HitInfo {
+                feature_name: Some(who.clone()),
+                index: Some(i),
+                y: big,
+                ..Default::default()
+            }),
+        );
         if label.is_some() && s.t.rows <= 60 {
             sc.text(
                 (p.0, p.1 - r - 7.0),

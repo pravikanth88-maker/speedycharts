@@ -19,9 +19,11 @@ import type {
   FlowData,
   FlowStats,
   FlowTape,
+  HoverInfo,
   LiveUpdate,
   IndicatorDef,
   IndicatorSpec,
+  PriceLine,
 } from "./protocol";
 import { StatsCollector, type FrameStats } from "./stats";
 import type { ChartEngine } from "./wasm/speedycharts_wasm.js";
@@ -52,6 +54,8 @@ export interface LoopHandle {
   live(update: LiveUpdate | null): void;
   /** Events marked on the price pane. */
   marks(marks: ChartMark[]): void;
+  /** Horizontal reference/target lines on the price pane. */
+  priceLines(lines: PriceLine[]): void;
   /** An option plan to the right of the last bar. */
   plan(plan: PlanOverlay | null): void;
   /** Order flow from the host. */
@@ -141,7 +145,7 @@ function drawLabels(ctx: TextContext, canvas: TextCanvas, flat: unknown[], dpr: 
 /** What linked charts need from this one. */
 export interface SyncEvents {
   /** The time under this chart's crosshair changed (null: the pointer left the plot). */
-  onHover?: (time: number | null) => void;
+  onHover?: (time: number | null, info?: HoverInfo | null) => void;
   /** The user panned or zoomed: the times at the plot's edges. */
   onView?: (left: number, right: number) => void;
 }
@@ -267,7 +271,9 @@ export function runLoop(
       const ht = Number.isNaN(h) ? null : h;
       if (ht !== hover) {
         hover = ht;
-        sync.onHover?.(ht);
+        const raw = ht !== null ? engine.hoverInfo() : "";
+        const info = raw ? (JSON.parse(raw) as HoverInfo) : null;
+        sync.onHover?.(ht, info);
       }
       const vv = engine.viewVersion();
       if (vv !== viewVersion) {
@@ -359,6 +365,7 @@ export function runLoop(
       hostLive.update(update);
     },
     marks: (m) => applyMarks(engine, m),
+    priceLines: (l) => applyPriceLines(engine, l),
     flow: (d) => applyFlow(engine, d),
     tape: (on) => (tapeOn = on),
     ask: async (q) => {
@@ -439,7 +446,15 @@ export function describeBar(engine: ChartEngine, time: number | null, step: numb
 }
 
 export function applyMarks(engine: ChartEngine, marks: ChartMark[]) {
+  if (marks.some((m) => (m.kind && m.kind !== "flag") || m.price !== undefined)) {
+    engine.setMarksJson(JSON.stringify(marks));
+    return;
+  }
   engine.setMarks(new Float64Array(marks.map((m) => m.time)), marks.map((m) => m.text), marks.map((m) => m.color));
+}
+
+export function applyPriceLines(engine: ChartEngine, lines: PriceLine[]) {
+  engine.setPriceLines(JSON.stringify(lines));
 }
 
 export function applyFlow(engine: ChartEngine, d: FlowData) {

@@ -16,7 +16,7 @@
     "check:size": "node scripts/size-budget.mjs",
     "build": "pnpm build:wasm && pnpm --filter @speedycharts/app build",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --filter @speedycharts/app --filter @speedycharts/widgets test",
+    "test": "pnpm --filter @speedycharts/app --filter @speedycharts/widgets --filter @speedycharts/grid test",
     "desktop": "pnpm --filter @speedycharts/desktop tauri dev"
   }
 }

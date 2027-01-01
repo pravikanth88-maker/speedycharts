@@ -165,13 +165,39 @@ export interface DescribedBar {
   text: string;
 }
 
-/** An event marked on the price pane: a futures roll, a price adjustment, a target hit. */
+/** Visual shape of a chart mark on the price pane. */
+export type ChartMarkKind = "flag" | "arrowUp" | "arrowDown" | "dot";
+
+/** An event marked on the price pane: a futures roll, a price adjustment, a signal arrow, a target hit. */
 export interface ChartMark {
   /** UTC seconds. */
   time: number;
   text: string;
   /** `#rrggbb`. */
   color: string;
+  kind?: ChartMarkKind;
+  /** Optional price anchor for arrow/dot marks. */
+  price?: number;
+}
+
+/** A horizontal reference/target line on the price pane. */
+export interface PriceLine {
+  price: number;
+  color?: string;
+  title?: string;
+  dashed?: boolean;
+}
+
+/** Structured OHLCV + indicator readout for the bar under the crosshair. */
+export interface HoverInfo {
+  time: number;
+  index: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  studies: Array<{ title: string; values: Array<number | null> }>;
 }
 
 export interface IndicatorParamDef {
@@ -580,6 +606,7 @@ export type ToWorker =
   /** Null: the live source is gone; the bars stay. */
   | { type: "live"; update: LiveUpdate | null }
   | { type: "marks"; marks: ChartMark[] }
+  | { type: "priceLines"; lines: PriceLine[] }
   | { type: "profileBars"; bars: BarColumns }
   | { type: "plan"; plan: PlanOverlay | null }
   | { type: "flow"; data: FlowData }
@@ -605,6 +632,6 @@ export type FromWorker =
   | { type: "error"; message: string }
   | { type: "stats"; stats: FrameStats }
   | { type: "cursor"; cursor: string }
-  | { type: "hover"; time: number | null }
+  | { type: "hover"; time: number | null; info?: HoverInfo | null }
   | { type: "tape"; tape: FlowTape }
   | { type: "view"; left: number; right: number };

@@ -4508,6 +4508,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "speedycharts-surface3d"
+version = "0.2.1"
+dependencies = [
+ "bytemuck",
+ "log",
+ "wgpu",
+]
+
+[[package]]
+name = "speedycharts-surface3d-wasm"
+version = "0.2.1"
+dependencies = [
+ "js-sys",
+ "speedycharts-surface3d",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
+]
+
+[[package]]
 name = "speedycharts-ta"
 version = "0.2.1"
 dependencies = [

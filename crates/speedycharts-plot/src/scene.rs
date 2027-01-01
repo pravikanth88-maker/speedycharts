@@ -56,6 +56,85 @@ pub enum Align {
 
 pub type Point = (f64, f64);
 
+/// Structured metadata for interactive click/hover hit-testing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HitInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_name: Option<String>,
+}
+
+/// Series descriptor for interactive legend toggling and crosshair readouts.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesMeta {
+    pub name: String,
+    pub color: Color,
+    pub axis: &'static str,
+    pub hidden: bool,
+}
+
+/// A single sample along a series for shared x-axis crosshair lookup.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrosshairPoint {
+    pub x: f64,
+    pub px: f32,
+    pub py: f32,
+    pub x_label: String,
+    pub y: f64,
+}
+
+/// Crosshair-searchable data for one visible series.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrosshairSeries {
+    pub name: String,
+    pub color: Color,
+    pub axis: &'static str,
+    pub points: Vec<CrosshairPoint>,
+}
+
+/// Cartesian plot geometry and axis bounds for zoom, pan, crosshair and legends.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlotMeta {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+    pub x_kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cats: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_max: Option<f64>,
+    pub y_log: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_right_min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_right_max: Option<f64>,
+    pub y_right_log: bool,
+    pub series: Vec<SeriesMeta>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub crosshair: Vec<CrosshairSeries>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Mark {
@@ -72,6 +151,9 @@ pub enum Mark {
         /// Shown under the pointer.
         #[serde(skip_serializing_if = "Option::is_none")]
         tip: Option<String>,
+        /// Structured metadata for click/hover callbacks.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hit: Option<HitInfo>,
     },
     Circle {
         x: f32,
@@ -80,6 +162,8 @@ pub enum Mark {
         fill: Color,
         #[serde(skip_serializing_if = "Option::is_none")]
         tip: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hit: Option<HitInfo>,
     },
     /// `y` is the middle of the text.
     Text {
@@ -124,6 +208,29 @@ impl Theme {
             .to_vec(),
         }
     }
+    /// Apply optional colour overrides from a JSON spec object.
+    pub fn with_overrides(mut self, o: &serde_json::Map<String, serde_json::Value>) -> Self {
+        let pick = |k: &str| o.get(k).and_then(|v| v.as_str()).and_then(Color::parse);
+        if let Some(c) = pick("background").or_else(|| pick("bg")) {
+            self.bg = c;
+        }
+        if let Some(c) = pick("textColor") {
+            self.text = c;
+        }
+        if let Some(c) = pick("mutedColor") {
+            self.muted = c;
+        }
+        if let Some(c) = pick("gridColor") {
+            self.grid = c;
+        }
+        if let Some(c) = pick("upColor") {
+            self.up = c;
+        }
+        if let Some(c) = pick("downColor") {
+            self.down = c;
+        }
+        self
+    }
     pub fn series(&self, i: usize) -> Color {
         self.palette[i % self.palette.len()]
     }
@@ -164,6 +271,9 @@ pub struct Scene {
     pub marks: Vec<Mark>,
     /// What a reader should know, such as how something was estimated.
     pub notes: Vec<String>,
+    /// Cartesian frame metadata for interactive zoom, pan, crosshair and legends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plot: Option<PlotMeta>,
 }
 
 fn at((x, y): Point) -> [f32; 2] {
@@ -179,7 +289,12 @@ impl Scene {
             theme,
             marks: Vec::new(),
             notes: Vec::new(),
+            plot: None,
         }
+    }
+
+    pub fn set_plot(&mut self, meta: PlotMeta) {
+        self.plot = Some(meta);
     }
 
     pub fn note(&mut self, s: impl Into<String>) {
@@ -193,6 +308,18 @@ impl Scene {
         edge: Option<Color>,
         tip: impl Into<Option<String>>,
     ) {
+        self.shape_styled(rings, fill, edge, 1.0, tip, None);
+    }
+
+    pub fn shape_styled(
+        &mut self,
+        rings: &[Vec<Point>],
+        fill: Color,
+        edge: Option<Color>,
+        edge_width: f64,
+        tip: impl Into<Option<String>>,
+        hit: Option<HitInfo>,
+    ) {
         let rings = rings
             .iter()
             .map(|r| r.iter().map(|p| at(*p)).collect())
@@ -202,9 +329,10 @@ impl Scene {
             closed: true,
             fill: Some(fill),
             stroke: edge,
-            width: 1.0,
+            width: edge_width as f32,
             dash: false,
             tip: tip.into(),
+            hit,
         });
     }
 
@@ -213,11 +341,37 @@ impl Scene {
     }
 
     pub fn rect(&mut self, a: Point, b: Point, fill: Color, tip: impl Into<Option<String>>) {
-        let ((x0, y0), (x1, y1)) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
-        self.poly(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)], fill, tip);
+        self.rect_hit(a, b, fill, tip, None);
     }
 
-    fn stroke(&mut self, pts: &[Point], color: Color, width: f64, dash: bool, tip: Option<String>) {
+    pub fn rect_hit(
+        &mut self,
+        a: Point,
+        b: Point,
+        fill: Color,
+        tip: impl Into<Option<String>>,
+        hit: Option<HitInfo>,
+    ) {
+        let ((x0, y0), (x1, y1)) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
+        self.shape_styled(
+            &[vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]],
+            fill,
+            None,
+            1.0,
+            tip,
+            hit,
+        );
+    }
+
+    fn stroke(
+        &mut self,
+        pts: &[Point],
+        color: Color,
+        width: f64,
+        dash: bool,
+        tip: Option<String>,
+        hit: Option<HitInfo>,
+    ) {
         if pts.len() > 1 {
             let rings = vec![pts.iter().map(|p| at(*p)).collect()];
             self.marks.push(Mark::Path {
@@ -228,23 +382,43 @@ impl Scene {
                 width: width as f32,
                 dash,
                 tip,
+                hit,
             });
         }
     }
 
     pub fn line(&mut self, pts: &[Point], color: Color, width: f64) {
-        self.stroke(pts, color, width, false, None);
+        self.stroke(pts, color, width, false, None, None);
+    }
+
+    pub fn line_styled(&mut self, pts: &[Point], color: Color, width: f64, dash: bool) {
+        self.stroke(pts, color, width, dash, None, None);
     }
 
     pub fn line_tip(&mut self, pts: &[Point], color: Color, width: f64, tip: String) {
-        self.stroke(pts, color, width, false, Some(tip));
+        self.stroke(pts, color, width, false, Some(tip), None);
     }
 
     pub fn dashed(&mut self, pts: &[Point], color: Color) {
-        self.stroke(pts, color, 1.0, true, None);
+        self.stroke(pts, color, 1.0, true, None, None);
+    }
+
+    pub fn dashed_w(&mut self, pts: &[Point], color: Color, width: f64) {
+        self.stroke(pts, color, width, true, None, None);
     }
 
     pub fn circle(&mut self, c: Point, r: f64, fill: Color, tip: impl Into<Option<String>>) {
+        self.circle_hit(c, r, fill, tip, None);
+    }
+
+    pub fn circle_hit(
+        &mut self,
+        c: Point,
+        r: f64,
+        fill: Color,
+        tip: impl Into<Option<String>>,
+        hit: Option<HitInfo>,
+    ) {
         let [x, y] = at(c);
         self.marks.push(Mark::Circle {
             x,
@@ -252,6 +426,7 @@ impl Scene {
             r: r as f32,
             fill,
             tip: tip.into(),
+            hit,
         });
     }
 
@@ -313,6 +488,7 @@ impl Scene {
                     width,
                     dash,
                     tip,
+                    ..
                 } => {
                     let mut d = String::new();
                     for r in rings {
@@ -336,7 +512,7 @@ impl Scene {
                         title(tip)
                     )
                 }
-                Mark::Circle { x, y, r, fill, tip } => {
+                Mark::Circle { x, y, r, fill, tip, .. } => {
                     write!(
                         o,
                         r#"<circle cx="{x}" cy="{y}" r="{r}" fill="{}">{}</circle>"#,

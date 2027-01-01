@@ -30,8 +30,8 @@ if (!dev) {
 }
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit", env });
 
-// The engine, and the other chart types, which a page loads only when it uses them.
-const crates = ["speedycharts-wasm", "speedycharts-plot-wasm"];
+// The engine, the other chart types, and the optional 3D surface viewer (each loaded on demand).
+const crates = ["speedycharts-wasm", "speedycharts-plot-wasm", "speedycharts-surface3d-wasm"];
 run("cargo", ["build", ...crates.flatMap((c) => ["-p", c]), "--target", "wasm32-unknown-unknown", "--profile", profile]);
 
 const out = join(root, "packages", "chart", "src", "wasm");

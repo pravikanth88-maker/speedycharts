@@ -887,52 +887,134 @@ impl Engine {
                 .draw(&frame, &mut self.back, &mut self.front, &mut self.labels);
         }
 
-        // Events: a faint line through the price pane and a flag at its foot.
+        // Horizontal reference/target price lines on the price pane.
+        if !self.price_lines.is_empty()
+            && let Some(mp) = self.panes.iter().position(|p| p.kind == PaneKind::Price)
+            && let Some(Some(PaneScale::Price(ps))) = scales.get(mp)
+            && rects[mp].1 > 0.0
+        {
+            let (top, h) = rects[mp];
+            for pl in &self.price_lines {
+                let y = ps.y_of(pl.price);
+                if !(top..=top + h).contains(&y) {
+                    continue;
+                }
+                let c = crate::theme::rgb(&pl.color).unwrap_or(t.crosshair);
+                if pl.dashed {
+                    let mut x = 0.0;
+                    while x < pw {
+                        let w = (pw - x).min(6.0);
+                        self.back.push(Rect {
+                            x: px(x),
+                            y: px(y - 0.5),
+                            w: px(w),
+                            h: px(1.0),
+                            color: [c[0], c[1], c[2], 0.85],
+                        });
+                        x += 10.0;
+                    }
+                } else {
+                    self.back.push(hline(y, 0.0, pw, [c[0], c[1], c[2], 0.85]));
+                }
+                let tag = if pl.title.is_empty() {
+                    axis_text(ps, pl.price, price_decimals)
+                } else {
+                    format!("{} {}", pl.title, axis_text(ps, pl.price, price_decimals))
+                };
+                self.labels.push(Label {
+                    background: Some(pl.color.clone().into()),
+                    ..label(pw + 4.0, y, tag, Align::Left, "#ffffff")
+                });
+            }
+        }
+
+        // Events: flags (vertical line + foot square), signal arrows, or shock dots.
         if !self.marks.is_empty()
             && let Some(mp) = self.panes.iter().position(|p| p.kind == PaneKind::Price)
             && rects[mp].1 > 0.0
         {
             let (top, h) = rects[mp];
+            let ps_opt = match scales.get(mp) {
+                Some(Some(PaneScale::Price(ps))) => Some(*ps),
+                _ => None,
+            };
             let times = &self.source.bars.time;
             let (from, to) = self.time.visible(n);
             let end = times.get(to).copied().unwrap_or(i64::MAX);
             let a = self
                 .marks
                 .partition_point(|m| m.time < times[from.min(n - 1)]);
-            let shown: Vec<(f64, &crate::Mark)> = self.marks[a..]
+            let shown: Vec<(usize, f64, &crate::Mark)> = self.marks[a..]
                 .iter()
                 .take_while(|m| m.time < end)
                 .filter_map(|m| {
                     let i = times.partition_point(|&t| t <= m.time).checked_sub(1)?;
-                    Some((self.time.x_of(i as f64), m))
+                    Some((i, self.time.x_of(i as f64), m))
                 })
-                .filter(|(x, _)| *x >= 0.0 && *x <= pw)
+                .filter(|(_, x, _)| *x >= 0.0 && *x <= pw)
                 .collect();
             // Text where it has room; always for the bar under the crosshair.
             let mut free = f64::NEG_INFINITY;
-            for (x, m) in shown {
+            for (i, x, m) in shown {
                 let c = crate::theme::rgb(&m.color).unwrap_or(t.crosshair);
-                self.back.push(vline(x, top, h, [c[0], c[1], c[2], 0.35]));
-                self.front.push(Rect {
-                    x: px(x - 3.0),
-                    y: px(top + h - 9.0),
-                    w: px(6.0),
-                    h: px(6.0),
-                    color: c,
-                });
-                let hovered = hover.is_some_and(|i| (self.time.x_of(i as f64) - x).abs() < 0.5);
-                if hovered || x > free {
-                    self.labels.push(Label {
-                        background: hovered.then(|| t.tag_bg.into()),
-                        ..label(
-                            x + 6.0,
-                            top + h - 16.0,
-                            m.text.clone(),
-                            Align::Left,
-                            t.text_strong,
-                        )
-                    });
-                    free = x + 14.0 + m.text.chars().count() as f64 * 7.0;
+                let hovered = hover.is_some_and(|hi| (self.time.x_of(hi as f64) - x).abs() < 0.5);
+                match m.kind {
+                    crate::MarkKind::Flag => {
+                        self.back.push(vline(x, top, h, [c[0], c[1], c[2], 0.35]));
+                        self.front.push(Rect {
+                            x: px(x - 3.0),
+                            y: px(top + h - 9.0),
+                            w: px(6.0),
+                            h: px(6.0),
+                            color: c,
+                        });
+                        if hovered || x > free {
+                            self.labels.push(Label {
+                                background: hovered.then(|| t.tag_bg.into()),
+                                ..label(
+                                    x + 6.0,
+                                    top + h - 16.0,
+                                    m.text.clone(),
+                                    Align::Left,
+                                    t.text_strong,
+                                )
+                            });
+                            free = x + 14.0 + m.text.chars().count() as f64 * 7.0;
+                        }
+                    }
+                    crate::MarkKind::ArrowUp | crate::MarkKind::ArrowDown | crate::MarkKind::Dot => {
+                        let Some(ps) = ps_opt else { continue };
+                        let anchor = m.price.unwrap_or_else(|| match m.kind {
+                            crate::MarkKind::ArrowUp => self.source.bars.low[i],
+                            _ => self.source.bars.high[i],
+                        });
+                        let y0 = ps.y_of(anchor);
+                        let (cy, glyph, dy_lab) = match m.kind {
+                            crate::MarkKind::ArrowUp => (y0 + 10.0, "▲", 14.0),
+                            crate::MarkKind::ArrowDown => (y0 - 10.0, "▼", -14.0),
+                            _ => (y0 - 8.0, "●", -12.0),
+                        };
+                        if !(top..=top + h).contains(&cy) {
+                            continue;
+                        }
+                        self.labels.push(Label {
+                            bold: true,
+                            ..label(x, cy, glyph.into(), Align::Center, m.color.clone())
+                        });
+                        if !m.text.is_empty() && (hovered || x > free) {
+                            self.labels.push(Label {
+                                background: hovered.then(|| t.tag_bg.into()),
+                                ..label(
+                                    x,
+                                    (cy + dy_lab).clamp(top + 8.0, top + h - 8.0),
+                                    m.text.clone(),
+                                    Align::Center,
+                                    t.text_strong,
+                                )
+                            });
+                            free = x + 12.0 + m.text.chars().count() as f64 * 6.5;
+                        }
+                    }
                 }
             }
         }

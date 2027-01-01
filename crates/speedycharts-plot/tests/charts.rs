@@ -372,3 +372,107 @@ fn a_single_top_is_the_root_itself() {
     assert_eq!(words.len(), 9, "{words:?}");
     assert_eq!(tips(find("org").unwrap().example()).len(), 9);
 }
+
+#[test]
+fn dual_axis_bands_ref_lines_and_null_gaps() {
+    let spec = json!({
+        "type": "line",
+        "x": "date",
+        "y": ["price", "yield"],
+        "yRight": ["yield"],
+        "dashed": ["yield"],
+        "bands": [{ "from": "2026-01-02", "to": "2026-01-04", "label": "Window" }],
+        "refLines": [{ "value": 105, "axis": "y", "label": "Target" }],
+        "data": [
+            { "date": "2026-01-01", "price": 100.0, "yield": 4.1 },
+            { "date": "2026-01-02", "price": 104.0, "yield": 4.3 },
+            { "date": "2026-01-03", "price": null,  "yield": 4.5 },
+            { "date": "2026-01-04", "price": 108.0, "yield": 4.7 },
+            { "date": "2026-01-05", "price": 110.0, "yield": 4.8 }
+        ]
+    });
+    let sc = draw(&spec).unwrap();
+    let meta = sc.plot.as_ref().expect("plot metadata should be populated");
+    assert_eq!(meta.x_kind, "time");
+    assert!(meta.y_right_min.is_some() && meta.y_right_max.is_some());
+    assert_eq!(meta.series.len(), 2);
+    assert_eq!(meta.series[0].axis, "left");
+    assert_eq!(meta.series[1].axis, "right");
+    assert_eq!(meta.crosshair.len(), 2);
+
+    // spanGaps defaults to false: "price" splits into two open line segments.
+    let price_segs = sc
+        .marks
+        .iter()
+        .filter(|m| matches!(m, Mark::Path { closed: false, width, dash: false, .. } if (*width - 2.0).abs() < 0.01))
+        .count();
+    assert_eq!(price_segs, 2, "expected 2 segments when spanGaps is false");
+
+    let mut bridged = spec.clone();
+    bridged["spanGaps"] = json!(true);
+    let sc_bridged = draw(&bridged).unwrap();
+    let bridged_segs = sc_bridged
+        .marks
+        .iter()
+        .filter(|m| matches!(m, Mark::Path { closed: false, width, dash: false, .. } if (*width - 2.0).abs() < 0.01))
+        .count();
+    assert_eq!(bridged_segs, 1, "expected 1 segment when spanGaps is true");
+
+    // Legend hidden series keeps legend entry while omitting crosshair readout.
+    let mut hidden = spec.clone();
+    hidden["hidden"] = json!(["yield"]);
+    let sc_hidden = draw(&hidden).unwrap();
+    let hm = sc_hidden.plot.as_ref().unwrap();
+    assert!(hm.series.iter().any(|s| s.name == "yield" && s.hidden));
+    assert_eq!(hm.crosshair.len(), 1);
+}
+
+#[test]
+fn topojson_projections_geo_cache_and_selected_highlight() {
+    let topo = json!({
+        "type": "Topology",
+        "transform": { "scale": [0.1, 0.1], "translate": [70.0, 10.0] },
+        "objects": {
+            "regions": {
+                "type": "GeometryCollection",
+                "geometries": [
+                    { "type": "Polygon", "id": "R1", "properties": { "name": "Alpha" }, "arcs": [[0, 1]] },
+                    { "type": "Polygon", "id": "R2", "properties": { "name": "Beta"  }, "arcs": [[-1, 2]] }
+                ]
+            }
+        },
+        "arcs": [
+            [[0, 0], [0, 50]],
+            [[0, 50], [-40, 0], [0, -50], [40, 0]],
+            [[0, 0], [40, 0], [0, 50], [-40, 0]]
+        ]
+    });
+    speedycharts_plot::register_geo("test_topo", topo);
+    assert!(speedycharts_plot::list_geo().contains(&"test_topo".to_string()));
+    for proj in ["equirectangular", "mercator", "natural_earth", "identity"] {
+        let sc = draw(&json!({
+            "type": "choropleth",
+            "geoRef": "test_topo",
+            "projection": proj,
+            "scaleMode": "sqrt",
+            "selected": "Alpha",
+            "selectedColor": "#ffffff",
+            "label": "region",
+            "value": "val",
+            "data": [{ "region": "Alpha", "val": 10 }, { "region": "Beta", "val": 40 }]
+        }))
+        .unwrap_or_else(|e| panic!("{proj}: {e}"));
+        check(&sc, proj, 1.0);
+        let hits: Vec<_> = sc
+            .marks
+            .iter()
+            .filter_map(|m| match m {
+                Mark::Path { hit: Some(h), width, .. } if h.feature_name.is_some() => Some((h.feature_name.clone().unwrap(), *width)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hits.len(), 2, "{proj}");
+        assert!(hits.iter().any(|(n, w)| n == "Alpha" && *w > 2.0), "selected border missing on {proj}");
+    }
+    assert!(speedycharts_plot::unregister_geo("test_topo"));
+}

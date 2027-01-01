@@ -1,0 +1,20 @@
+[package]
+name = "speedycharts-surface3d-wasm"
+description = "Browser WASM wrapper for speedycharts-surface3d (lazy-loaded separately from charts)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+speedycharts-surface3d = { path = "../speedycharts-surface3d" }
+wgpu.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = ["HtmlCanvasElement"] }
