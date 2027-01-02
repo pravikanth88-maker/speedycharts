@@ -12,6 +12,7 @@ publish = false
 wgpu.workspace = true
 bytemuck.workspace = true
 log.workspace = true
+lyon_tessellation = "1"
 
 [dev-dependencies]
 # Same naga as wgpu uses, to validate the WGSL in a plain `cargo test`.

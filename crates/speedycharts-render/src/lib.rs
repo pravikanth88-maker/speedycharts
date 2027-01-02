@@ -75,7 +75,9 @@ pub struct Segment {
     pub width: f32,
     /// Dash length, px (0 = solid).
     pub dash: f32,
-    pub _pad: [f32; 2],
+    /// Where a stroke goes on before the start and after the end: the direction halfway
+    /// between the two segments, as an angle from this one's, plus 10. 0 for an end.
+    pub cuts: [f32; 2],
     pub color: [f32; 4],
 }
 
@@ -319,6 +321,7 @@ pub struct Renderer {
     rect_pipeline: wgpu::RenderPipeline,
     seg_pipeline: wgpu::RenderPipeline,
     tri_pipeline: wgpu::RenderPipeline,
+    plot: Option<plot_gpu::PlotPipeline>,
     shape_buffer: wgpu::Buffer,
     shape_capacity: u64,
     uniform: wgpu::Buffer,
@@ -582,6 +585,7 @@ impl Renderer {
             rect_pipeline,
             seg_pipeline,
             tri_pipeline,
+            plot: None,
             shape_buffer,
             shape_capacity,
             uniform,
@@ -627,6 +631,11 @@ impl Renderer {
 
     pub fn msaa_samples(&self) -> u32 {
         self.msaa_samples
+    }
+
+    /// The widest or tallest canvas the GPU can paint, px.
+    pub fn max_size(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
     }
 
     fn shape_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
@@ -915,31 +924,68 @@ impl Renderer {
         Ok(())
     }
 
-    /// Render a [`plot_gpu::PlotGpuBatch`] directly onto the shared GPU surface.
+    /// Paint a [`plot_gpu::PlotGpuBatch`] over the whole surface.
     pub fn render_plot_batch(&mut self, batch: &plot_gpu::PlotGpuBatch) -> Result<(), RenderError> {
-        let [r, g, b, a] = batch.background;
-        let canvas = ViewUniform {
-            misc: [
-                0.0,
-                self.config.width as f32,
-                self.config.height as f32,
-                0.0,
-            ],
-            ..Default::default()
+        if std::mem::size_of_val(&batch.tris[..]) as u64 > self.device.limits().max_buffer_size {
+            return Err(RenderError::Surface("the plot has too many shapes".into()));
+        }
+        let target = self.acquire()?;
+        let view = target.texture.create_view(&Default::default());
+        let msaa_view = self
+            .msaa_texture
+            .as_ref()
+            .map(|t| t.create_view(&Default::default()));
+        let (color_view, resolve_target) = match &msaa_view {
+            Some(mv) => (mv, Some(&view)),
+            None => (&view, None),
         };
-        let frame = ChartFrame {
-            clear: [r as f64, g as f64, b as f64, a as f64],
-            canvas,
-            draws: &[],
-            back: &batch.rects,
-            front: &[],
-            shapes: Shapes {
-                tris: &batch.tris,
-                segs: &batch.segs,
-                clip: [0, 0, self.config.width, self.config.height],
-            },
-        };
-        self.render(&frame)
+        let (width, height) = (self.config.width, self.config.height);
+        let canvas = plot_gpu::view(batch, width, height);
+        self.queue
+            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&canvas));
+        let plot = self.plot.get_or_insert_with(|| {
+            plot_gpu::PlotPipeline::new(
+                &self.device,
+                &self.bgl,
+                self.config.format,
+                self.msaa_samples,
+            )
+        });
+        let depth = plot.prepare(&self.device, &self.queue, (width, height), &batch.tris);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let [r, g, b, a] = batch.background.map(f64::from);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("plot"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    depth_slice: None,
+                    resolve_target,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            if !batch.tris.is_empty() {
+                pass.set_pipeline(&plot.pipeline);
+                pass.set_bind_group(0, &self.bind_group, &[0]);
+                pass.set_vertex_buffer(0, plot.corners().slice(..));
+                pass.draw(0..batch.tris.len() as u32, 0..1);
+            }
+        }
+        self.queue.submit(Some(encoder.finish()));
+        self.queue.present(target);
+        Ok(())
     }
 
     fn acquire(&mut self) -> Result<wgpu::SurfaceTexture, RenderError> {

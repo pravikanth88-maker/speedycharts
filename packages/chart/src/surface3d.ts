@@ -51,9 +51,8 @@ let modulePromise: Promise<WasmSurfaceModule> | null = null;
 
 function loadModule(): Promise<WasmSurfaceModule> {
   if (!modulePromise) {
-    // Dynamic path avoids hard bundler failure before the optional WASM is built.
-    const spec = "./wasm/speedycharts_surface3d_wasm.js";
-    modulePromise = (import(/* @vite-ignore */ spec) as Promise<WasmSurfaceModule>).then(async (m) => {
+    // A plain path, so that bundlers take the module along.
+    modulePromise = (import("./wasm/speedycharts_surface3d_wasm.js") as unknown as Promise<WasmSurfaceModule>).then(async (m) => {
       await m.default();
       return m;
     });
@@ -74,7 +73,10 @@ export async function createSurface3D(container: HTMLElement, opts: Surface3DOpt
   canvas.width = w0;
   canvas.height = h0;
 
-  const wasm = await mod.createSurface3D(canvas, w0, h0);
+  const wasm = await mod.createSurface3D(canvas, w0, h0).catch((e: unknown) => {
+    canvas.remove();
+    throw e;
+  });
   const style: Required<Surface3DStyle> = {
     zScale: opts.style?.zScale ?? 0.24,
     baseY: opts.style?.baseY ?? -0.16,
@@ -92,19 +94,21 @@ export async function createSurface3D(container: HTMLElement, opts: Surface3DOpt
   let lastY = 0;
   let velAz = 0;
   let velEl = 0;
-  let hasGrid = false;
+  let lastMove = 0;
+  let grid: [number, number, Float32Array, Float32Array] | null = null;
 
   const drawFrame = () => {
     raf = 0;
     if (dead) return;
-    if (Math.abs(velAz) > 1e-4 || Math.abs(velEl) > 1e-4) {
+    // Glide on after the pointer lets go; until then the pointer itself turns the camera.
+    if (!dragging && (Math.abs(velAz) > 1e-4 || Math.abs(velEl) > 1e-4)) {
       wasm.orbit(velAz, velEl);
       velAz *= 0.86;
       velEl *= 0.86;
       opts.onCamera?.();
       schedule();
     }
-    if (!hasGrid) return;
+    if (!grid) return;
     try {
       wasm.render();
     } catch (e) {
@@ -119,6 +123,8 @@ export async function createSurface3D(container: HTMLElement, opts: Surface3DOpt
   const onDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
     dragging = true;
+    velAz = 0;
+    velEl = 0;
     lastX = e.clientX;
     lastY = e.clientY;
     canvas.setPointerCapture(e.pointerId);
@@ -130,15 +136,20 @@ export async function createSurface3D(container: HTMLElement, opts: Surface3DOpt
     const dy = e.clientY - lastY;
     lastX = e.clientX;
     lastY = e.clientY;
+    lastMove = e.timeStamp;
     velAz = -dx * 0.006;
     velEl = dy * 0.006;
     wasm.orbit(velAz, velEl);
     opts.onCamera?.();
     schedule();
   };
-  const onUp = () => {
+  const onUp = (e: PointerEvent) => {
+    if (!dragging) return;
     dragging = false;
     canvas.style.cursor = "grab";
+    // Held still before letting go: stay there.
+    if (e.timeStamp - lastMove > 80) velAz = velEl = 0;
+    schedule();
   };
   const onWheel = (e: WheelEvent) => {
     e.preventDefault();
@@ -180,12 +191,14 @@ export async function createSurface3D(container: HTMLElement, opts: Surface3DOpt
     },
     setGrid(cols, rows, heights, colorsRgb) {
       wasm.setGrid(cols, rows, heights, colorsRgb);
-      hasGrid = true;
+      grid = [cols, rows, heights, colorsRgb];
       schedule();
     },
     setStyle(next) {
       Object.assign(style, next);
       wasm.setStyle(style.zScale, style.baseY, style.wireStep, style.skirt, style.glowStrength, style.ambient);
+      // Heights, walls and wires are part of the mesh.
+      if (grid) wasm.setGrid(...grid);
       schedule();
     },
     setCamera(az, el, dist, target = [0, 0, 0]) {

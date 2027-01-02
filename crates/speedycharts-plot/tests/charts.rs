@@ -483,3 +483,56 @@ fn topojson_projections_geo_cache_and_selected_highlight() {
     }
     assert!(speedycharts_plot::unregister_geo("test_topo"));
 }
+
+#[test]
+fn labels_are_whole_and_clear_of_the_shapes() {
+    let scene = |id: &str, w: u32| {
+        let mut e = find(id).unwrap().example();
+        e["width"] = json!(w);
+        e["height"] = json!(320);
+        draw(&e).unwrap()
+    };
+    let texts = |sc: &Scene| -> Vec<(String, f32)> {
+        sc.marks
+            .iter()
+            .filter_map(|m| match m {
+                Mark::Text { text, x, .. } => Some((text.to_string(), *x)),
+                _ => None,
+            })
+            .collect()
+    };
+    for id in ["candlestick", "ohlc", "renko", "heikin_ashi"] {
+        for (t, _) in texts(&scene(id, 480)) {
+            assert!(!t.contains('…'), "{id}: {t}");
+        }
+    }
+    let t = texts(&scene("seasonality", 480));
+    let numbers = t.iter().filter(|t| t.0.parse::<f64>().is_ok()).count();
+    assert!(numbers >= 36, "every month has its number: {numbers}");
+    assert!(
+        texts(&scene("spread", 480))
+            .iter()
+            .all(|t| !t.0.contains("- -"))
+    );
+
+    let sc = scene("pyramid", 480);
+    let edge = sc
+        .marks
+        .iter()
+        .filter_map(|m| match m {
+            Mark::Path { rings, .. } => Some(rings),
+            _ => None,
+        })
+        .flatten()
+        .flatten()
+        .map(|p| p[0])
+        .fold(0.0, f32::max);
+    let (name, x) = texts(&sc)
+        .into_iter()
+        .find(|t| t.0 == "Technology")
+        .unwrap();
+    assert!(
+        x - name.len() as f32 * 3.6 > edge,
+        "{name} at {x}, shape to {edge}"
+    );
+}

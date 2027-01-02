@@ -40,12 +40,20 @@ impl Default for SurfaceStyle {
     }
 }
 
+/// What a frame is painted on before it reaches the surface.
+struct Targets {
+    depth: wgpu::TextureView,
+    /// The multisampled colours, if there are any.
+    color: Option<wgpu::TextureView>,
+}
+
 pub struct SurfaceRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    depth_view: wgpu::TextureView,
+    samples: u32,
+    targets: Targets,
     surf_pipeline: wgpu::RenderPipeline,
     wire_pipeline: wgpu::RenderPipeline,
     camera_buf: wgpu::Buffer,
@@ -81,7 +89,8 @@ impl SurfaceRenderer {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("speedycharts-surface3d"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
+                required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                    .using_resolution(adapter.limits()),
                 ..Default::default()
             })
             .await
@@ -90,8 +99,11 @@ impl SurfaceRenderer {
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
-            .first()
+            .iter()
             .copied()
+            // The shader's colours are ready for the screen; WebGL2 would brighten them again.
+            .find(|f| *f == f.remove_srgb_suffix())
+            .or(caps.formats.first().copied())
             .ok_or_else(|| "surface reports no formats".to_string())?;
         let width = width.max(1);
         let height = height.max(1);
@@ -112,7 +124,17 @@ impl SurfaceRenderer {
         };
         surface.configure(&device, &config);
 
-        let depth_view = make_depth(&device, width, height);
+        let flags = adapter.get_texture_format_features(format).flags;
+        let samples = if flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4) {
+            4
+        } else {
+            1
+        };
+        let multisample = wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        };
+        let targets = make_targets(&device, format, width, height, samples);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("surface3d.wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("surface.wgsl").into()),
@@ -190,7 +212,7 @@ impl SurfaceRenderer {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: Default::default(),
+            multisample,
             multiview_mask: None,
             cache: None,
         });
@@ -232,7 +254,7 @@ impl SurfaceRenderer {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: Default::default(),
+            multisample,
             multiview_mask: None,
             cache: None,
         });
@@ -242,7 +264,8 @@ impl SurfaceRenderer {
             queue,
             surface,
             config,
-            depth_view,
+            samples,
+            targets,
             surf_pipeline,
             wire_pipeline,
             camera_buf,
@@ -267,7 +290,7 @@ impl SurfaceRenderer {
         self.config.width = w;
         self.config.height = h;
         self.surface.configure(&self.device, &self.config);
-        self.depth_view = make_depth(&self.device, w, h);
+        self.targets = make_targets(&self.device, self.config.format, w, h, self.samples);
     }
 
     pub fn upload_grid(
@@ -360,9 +383,9 @@ impl SurfaceRenderer {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("surface3d-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: self.targets.color.as_ref().unwrap_or(&view),
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: self.targets.color.is_some().then_some(&view),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: bg[0] as f64,
@@ -374,10 +397,10 @@ impl SurfaceRenderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
+                    view: &self.targets.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                        store: wgpu::StoreOp::Discard,
                     }),
                     stencil_ops: None,
                 }),
@@ -402,21 +425,34 @@ impl SurfaceRenderer {
     }
 }
 
-fn make_depth(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
-    let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("surface3d-depth"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    tex.create_view(&wgpu::TextureViewDescriptor::default())
+fn make_targets(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+    samples: u32,
+) -> Targets {
+    let make = |label, format| {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default())
+    };
+    Targets {
+        depth: make("surface3d-depth", DEPTH_FORMAT),
+        color: (samples > 1).then(|| make("surface3d-color", format)),
+    }
 }

@@ -8,9 +8,10 @@
 struct View {
     // clip_x = index * xform.x + xform.y ; clip_y = rel_price * xform.z + xform.w
     xform: vec4<f32>,
-    // body half-width, wick half-width, minimum body height (all clip units), volume y scale
+    // body half-width, column half-width (volume, histograms), minimum body height (all
+    // clip units), volume y scale
     widths: vec4<f32>,
-    // volume y base (clip), canvas width px, canvas height px, unused
+    // volume y base (clip), canvas width px, canvas height px, plot layers + 1
     misc: vec4<f32>,
     up: vec4<f32>,
     down: vec4<f32>,
@@ -45,6 +46,35 @@ fn ymap(r: f32) -> f32 {
     return r * v.xform.z + v.xform.w;
 }
 
+// Bars stand on whole device pixels: edges between pixels would be smoothed into blurs.
+
+// The middle of the pixel a clip x falls in.
+fn mid_px(x: f32) -> f32 {
+    return (floor((x + 1.0) * 0.5 * v.line.y) + 0.5) / v.line.y * 2.0 - 1.0;
+}
+
+// A half-width (clip x) that makes the bar an odd number of pixels wide, so that it
+// has a middle pixel for the wick.
+fn odd_half(hw: f32) -> f32 {
+    return (2.0 * floor(max(hw * v.line.y - 0.4, 0.0) * 0.5) + 1.0) / v.line.y;
+}
+
+// Clip x to the nearest edge between pixels.
+fn edge_x(x: f32) -> f32 {
+    return round((x + 1.0) * 0.5 * v.line.y) / v.line.y * 2.0 - 1.0;
+}
+
+// Left and right (clip x) of a column around `cx`.
+fn column(cx: f32) -> vec2<f32> {
+    let l = edge_x(cx - v.widths.y);
+    return vec2<f32>(l, max(edge_x(cx + v.widths.y), l + 2.0 / v.line.y));
+}
+
+// Clip y to the nearest edge between pixels.
+fn edge_y(y: f32) -> f32 {
+    return 1.0 - round((1.0 - y) * 0.5 * v.line.z) / v.line.z * 2.0;
+}
+
 // Two triangles: (0,0) (1,0) (0,1) / (0,1) (1,0) (1,1)
 fn corner(k: u32) -> vec2<f32> {
     switch k {
@@ -62,13 +92,13 @@ fn corner(k: u32) -> vec2<f32> {
 fn bar_quad(q: u32, cx: f32, o: f32, h: f32, l: f32, c: f32) -> vec4<f32> {
     let none = vec4<f32>(cx, cx, 0.0, 0.0);
     let kind = u32(v.style.x + 0.5);
-    let bw = max(v.widths.x, v.widths.y); // body half-width
-    let ww = v.widths.y;                  // wick half-width (half a device pixel)
+    let bw = odd_half(v.widths.x); // body half-width
+    let ww = 1.0 / v.line.y;       // wick half-width (half a device pixel)
     let top = max(o, c);
     let bot = min(o, c);
     if (kind == 2u) {
         // OHLC: high-low line, open tick to the left, close tick to the right.
-        let lw = v.style.y;
+        let lw = odd_half(v.style.y);
         let th = v.style.z * 0.5;
         switch q {
             case 0u: { return vec4<f32>(cx - lw, cx + lw, l, h); }
@@ -104,14 +134,13 @@ fn vs_candle(
     @location(0) idx: f32,
     @location(1) ohlc: vec4<f32>,
 ) -> VOut {
-    let cx = idx * v.xform.x + v.xform.y;
+    let cx = mid_px(idx * v.xform.x + v.xform.y);
     let y = vec4<f32>(ymap(ohlc.x), ymap(ohlc.y), ymap(ohlc.z), ymap(ohlc.w));
     var r = bar_quad(vi / 6u, cx, y.x, y.y, y.z, y.w);
     // Never thinner than one device pixel, so doji and flat bars stay visible.
-    if (r.y > r.x && r.w - r.z < v.widths.z) {
-        let m = (r.z + r.w) * 0.5;
-        r.z = m - v.widths.z * 0.5;
-        r.w = m + v.widths.z * 0.5;
+    if (r.y > r.x) {
+        r.z = edge_y(r.z);
+        r.w = max(edge_y(r.w), r.z + 2.0 / v.line.z);
     }
     let k = corner(vi % 6u);
     var out: VOut;
@@ -127,13 +156,12 @@ fn vs_volume(
     @location(1) ohlc: vec4<f32>,
     @location(2) vol: f32,
 ) -> VOut {
-    let cx = idx * v.xform.x + v.xform.y;
-    let hw = max(v.widths.x, v.widths.y);
-    let y0 = v.misc.x;
-    let y1 = max(vol * v.widths.w + v.misc.x, y0 + v.widths.z);
+    let x = column(idx * v.xform.x + v.xform.y);
+    let y0 = edge_y(v.misc.x);
+    let y1 = max(edge_y(vol * v.widths.w + v.misc.x), y0 + 2.0 / v.line.z);
     let k = corner(vi % 6u);
     var out: VOut;
-    out.pos = vec4<f32>(mix(cx - hw, cx + hw, k.x), mix(y0, y1, k.y), 0.0, 1.0);
+    out.pos = vec4<f32>(mix(x.x, x.y, k.x), mix(y0, y1, k.y), 0.0, 1.0);
     out.color = select(v.vol_down, v.vol_up, ohlc.w >= ohlc.x);
     return out;
 }
@@ -249,15 +277,15 @@ fn vs_histogram(
         out.color = vec4<f32>(0.0);
         return out;
     }
-    let cx = series_x(ii);
-    let hw = max(v.widths.x, v.widths.y);
-    let y0 = ymap(-v.yaxis.y); // zero, relative to the origin
-    var y1 = ymap(a);
-    if (abs(y1 - y0) < v.widths.z) {
-        y1 = y0 + select(-v.widths.z, v.widths.z, y1 >= y0);
+    let x = column(series_x(ii));
+    let y0 = edge_y(ymap(-v.yaxis.y)); // zero, relative to the origin
+    var y1 = edge_y(ymap(a));
+    let one = 2.0 / v.line.z;
+    if (abs(y1 - y0) < one * 0.5) {
+        y1 = y0 + select(-one, one, ymap(a) >= ymap(-v.yaxis.y));
     }
     let k = corner(vi % 6u);
-    out.pos = vec4<f32>(mix(cx - hw, cx + hw, k.x), mix(y0, y1, k.y), 0.0, 1.0);
+    out.pos = vec4<f32>(mix(x.x, x.y, k.x), mix(y0, y1, k.y), 0.0, 1.0);
     out.color = select(v.fill_bottom, v.fill_top, a + v.yaxis.y >= 0.0);
     return out;
 }
@@ -302,7 +330,7 @@ fn fs_fill(in: FillOut) -> @location(0) vec4<f32> {
     return in.color;
 }
 
-// Rectangles in physical pixels of the whole canvas (y down).
+// Rectangles in physical pixels of the whole canvas (y down), moved to whole pixels.
 @vertex
 fn vs_rect(
     @builtin(vertex_index) vi: u32,
@@ -310,7 +338,9 @@ fn vs_rect(
     @location(1) color: vec4<f32>,
 ) -> VOut {
     let k = corner(vi % 6u);
-    let px = vec2<f32>(rect.x + rect.z * k.x, rect.y + rect.w * k.y);
+    let p0 = round(rect.xy);
+    let p1 = max(round(rect.xy + rect.zw), p0 + sign(max(rect.zw, vec2<f32>(0.0))));
+    let px = mix(p0, p1, k);
     var out: VOut;
     out.pos = vec4<f32>(px.x / v.misc.y * 2.0 - 1.0, 1.0 - px.y / v.misc.z * 2.0, 0.0, 1.0);
     out.color = color;
@@ -335,7 +365,18 @@ struct SegOut {
     @location(1) local: vec2<f32>,
     // Half-width, dash length, segment length, unused.
     @location(2) @interpolate(flat) params: vec4<f32>,
+    // Directions across which the stroke goes on before the start (xy) and after the
+    // end (zw), in the same axes as `local`; zero where it does not.
+    @location(3) @interpolate(flat) cuts: vec4<f32>,
 };
+
+// The direction stored as an angle plus 10 (0: none).
+fn cut(angle: f32) -> vec2<f32> {
+    if (angle < 1.0) {
+        return vec2<f32>(0.0);
+    }
+    return vec2<f32>(cos(angle - 10.0), sin(angle - 10.0));
+}
 
 // One instance per segment: a quad around the capsule from a to b, one pixel wider
 // than the stroke for the anti-aliased edge.
@@ -364,6 +405,7 @@ fn vs_seg(
     out.color = color;
     out.local = vec2<f32>(along, across);
     out.params = vec4<f32>(hw, style.y, len, 0.0);
+    out.cuts = vec4<f32>(cut(style.z), cut(style.w));
     return out;
 }
 
@@ -374,6 +416,13 @@ fn fs_seg(in: SegOut) -> @location(0) vec4<f32> {
     let t = clamp(in.local.x, 0.0, len);
     let dist = length(vec2<f32>(in.local.x - t, in.local.y));
     var alpha = clamp(hw + 0.5 - dist, 0.0, 1.0);
+    // Where two segments of a stroke meet, each paints its side of the line halfway
+    // between them, so that no pixel is painted twice. (The 0.01 breaks ties.)
+    let before = dot(in.local, in.cuts.xy);
+    let after = dot(in.local - vec2<f32>(len, 0.0), in.cuts.zw);
+    if ((any(in.cuts.xy != vec2<f32>(0.0)) && before < 0.01) || (any(in.cuts.zw != vec2<f32>(0.0)) && after >= 0.01)) {
+        alpha = 0.0;
+    }
     let dash = in.params.y;
     if (dash > 0.0) {
         // On for one dash length, off for the next, with soft ends.
@@ -387,6 +436,20 @@ fn fs_seg(in: SegOut) -> @location(0) vec4<f32> {
 fn vs_tri(@location(0) p: vec4<f32>, @location(1) color: vec4<f32>) -> VOut {
     var out: VOut;
     out.pos = px_to_clip(p.xy);
+    out.color = color;
+    return out;
+}
+
+// ---- Plot scenes: triangles in painting order, later layers nearer ----
+
+@vertex
+fn vs_plot(
+    @location(0) p: vec2<f32>,
+    @location(1) layer: f32,
+    @location(2) color: vec4<f32>,
+) -> VOut {
+    var out: VOut;
+    out.pos = vec4<f32>(px_to_clip(p).xy, 1.0 - layer / v.misc.w, 1.0);
     out.color = color;
     return out;
 }

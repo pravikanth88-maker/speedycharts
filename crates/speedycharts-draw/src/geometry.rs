@@ -1378,6 +1378,9 @@ pub struct Seg {
     pub width: f32,
     /// Dash length, px (0 = solid).
     pub dash: f32,
+    /// Where a stroke goes on before the start and after the end, so that see-through
+    /// strokes do not double up at the joints: see `speedycharts_render::Segment`.
+    pub cuts: [f32; 2],
     pub color: [f32; 4],
 }
 
@@ -1450,6 +1453,7 @@ impl Scene {
                         LineStyle::Dashed => 4.0 + 2.0 * width,
                         LineStyle::Dotted => width.max(1.5),
                     },
+                    cuts: [0.0; 2],
                     color,
                 }),
                 Prim::Stroke {
@@ -1461,21 +1465,41 @@ impl Scene {
                     let base = rgb.unwrap_or([color[0], color[1], color[2]]);
                     let c = [base[0], base[1], base[2], *alpha];
                     let w = w.map_or(width, |w| w + if emph { 1.0 } else { 0.0 });
+                    let mut pts: Vec<[f32; 2]> = pts.iter().map(|&p| f(p)).collect();
+                    pts.dedup();
                     if pts.len() == 1 {
                         self.segs.push(Seg {
-                            a: f(pts[0]),
-                            b: f(pts[0]),
+                            a: pts[0],
+                            b: pts[0],
                             width: w,
                             dash: 0.0,
+                            cuts: [0.0; 2],
                             color: c,
                         });
                     }
-                    for s in pts.windows(2) {
+                    let dir: Vec<f32> = pts
+                        .windows(2)
+                        .map(|s| (s[1][1] - s[0][1]).atan2(s[1][0] - s[0][0]))
+                        .collect();
+                    // Half the turn at the joint after segment `i`.
+                    let half = |i: usize| {
+                        use std::f32::consts::{PI, TAU};
+                        ((dir[i + 1] - dir[i] + PI).rem_euclid(TAU) - PI) / 2.0
+                    };
+                    for (i, s) in pts.windows(2).enumerate() {
                         self.segs.push(Seg {
-                            a: f(s[0]),
-                            b: f(s[1]),
+                            a: s[0],
+                            b: s[1],
                             width: w,
                             dash: 0.0,
+                            cuts: [
+                                if i > 0 { 10.0 - half(i - 1) } else { 0.0 },
+                                if i + 1 < dir.len() {
+                                    10.0 + half(i)
+                                } else {
+                                    0.0
+                                },
+                            ],
                             color: c,
                         });
                     }
@@ -1581,6 +1605,7 @@ impl Scene {
                     b: p,
                     width,
                     dash: 0.0,
+                    cuts: [0.0; 2],
                     color,
                 });
             }
@@ -1852,5 +1877,47 @@ mod declutter_tests {
         assert_eq!(y[3], 100.0);
         assert_eq!(y[4], 300.0);
         assert_eq!(y[5], 300.0, "nothing movable to collide with");
+    }
+
+    #[test]
+    fn a_strokes_segments_share_the_line_halfway_through_each_joint() {
+        let mut sc = Scene::default();
+        let pts = vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+        ];
+        let pr = Prim::Stroke {
+            pts,
+            width: Some(6.0),
+            alpha: 0.3,
+            rgb: None,
+        };
+        sc.add(
+            &crate::geometry::tests::drawing(1, Kind::Highlighter, &[]),
+            &[pr],
+            false,
+            "#fff",
+        );
+        assert_eq!(sc.segs.len(), 3, "a repeated point makes no segment");
+        // The same direction seen from both sides of the joint.
+        for (a, b) in [(0, 1), (1, 2)] {
+            let dir = |s: &Seg| (s.b[1] - s.a[1]).atan2(s.b[0] - s.a[0]);
+            let (a, b) = (&sc.segs[a], &sc.segs[b]);
+            let (p, q) = (dir(a) + a.cuts[1] - 10.0, dir(b) + b.cuts[0] - 10.0);
+            assert!((p.sin() - q.sin()).abs() < 1e-5 && (p.cos() - q.cos()).abs() < 1e-5);
+        }
+        assert_eq!((sc.segs[0].cuts[0], sc.segs[2].cuts[1]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn saved_numbers_come_back_exactly() {
+        for i in 0..2000 {
+            let v = 100.0 + (i as f64 * 0.7153).sin() * 37.123456789;
+            let s = serde_json::to_string(&v).unwrap();
+            assert_eq!(serde_json::from_str::<f64>(&s).unwrap(), v);
+        }
     }
 }

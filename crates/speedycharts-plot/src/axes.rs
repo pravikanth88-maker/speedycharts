@@ -479,9 +479,9 @@ pub fn frame_dual(
         .iter()
         .map(|t| text_width(&t.1, 11.0))
         .fold(0.0, f64::max);
-    // Long category names are cut to about nine letters before any is left out.
+    // Long category names are cut to about twelve letters before any is left out.
     let skip = if columns {
-        every(xa.band(), longest.min(62.0) + 6.0)
+        every(xa.band(), longest.min(80.0) + 6.0)
     } else {
         1
     };

@@ -1,6 +1,4 @@
-//! Convert a `PlotScene` JSON payload into a `PlotGpuBatch` rendered on the shared
-//! `wgpu::Device` (4x MSAA on WebGPU, capsule SDF `fs_seg` anti-aliasing on both
-//! WebGPU and WebGL2).
+//! Turn the marks of a `PlotScene`, as JSON, into a `PlotGpuBatch`.
 
 use serde_json::Value;
 use speedycharts_render::plot_gpu::PlotGpuBatch;
@@ -77,16 +75,11 @@ pub fn parse_color(raw: &str) -> [f32; 4] {
 }
 
 fn axis_aligned_rect(ring: &[[f32; 2]]) -> Option<[f32; 4]> {
-    let n = if ring.len() == 5
-        && (ring[0][0] - ring[4][0]).abs() < 0.05
-        && (ring[0][1] - ring[4][1]).abs() < 0.05
-    {
-        4
-    } else if ring.len() == 4 {
-        4
-    } else {
+    let same = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.05 && (a[1] - b[1]).abs() < 0.05;
+    let n = 4;
+    if ring.len() != n && !(ring.len() == 5 && same(ring[0], ring[4])) {
         return None;
-    };
+    }
     let mut xs = [ring[0][0]; 4];
     let mut ys = [ring[0][1]; 4];
     for i in 0..n {
@@ -107,91 +100,117 @@ fn axis_aligned_rect(ring: &[[f32; 2]]) -> Option<[f32; 4]> {
     Some([min_x, min_y, max_x - min_x, max_y - min_y])
 }
 
-/// Build a [`PlotGpuBatch`] from a serialized `PlotScene` JSON object at pixel `scale`.
-pub fn batch_from_scene_json(
-    scene: &Value,
-    scale: f32,
-) -> Result<(PlotGpuBatch, u32, u32), String> {
-    let w = scene
-        .get("width")
-        .and_then(Value::as_f64)
-        .ok_or("scene missing width")?;
-    let h = scene
-        .get("height")
-        .and_then(Value::as_f64)
-        .ok_or("scene missing height")?;
-    let pw = ((w * scale as f64).round() as u32).max(1);
-    let ph = ((h * scale as f64).round() as u32).max(1);
-    let bg = scene
-        .get("theme")
-        .and_then(|t| t.get("bg"))
+/// The size of the scene in physical pixels at `scale`.
+pub fn scene_size(scene: &Value, scale: f32) -> Result<(u32, u32), String> {
+    let side = |name: &str| {
+        let v = scene.get(name).and_then(Value::as_f64);
+        v.map(|v| ((v * scale as f64).round() as u32).max(1))
+            .ok_or_else(|| format!("scene missing {name}"))
+    };
+    Ok((side("width")?, side("height")?))
+}
+
+/// How many times larger than shown to paint, so that every shown pixel averages about
+/// 16 samples on an ordinary screen and no fewer than 4 on a sharp one.
+pub fn oversample(scale: f32, msaa: u32, (width, height): (u32, u32), max_size: u32) -> u32 {
+    const MAX_PIXELS: u64 = 16 << 20;
+    let mut k = if scale < 2.0 { 2 } else { 1 } * if msaa < 4 { 2 } else { 1 };
+    while k > 1
+        && (width.max(height) * k > max_size
+            || width as u64 * height as u64 * (k * k) as u64 > MAX_PIXELS)
+    {
+        k /= 2;
+    }
+    k
+}
+
+/// Build a [`PlotGpuBatch`] from the scene's shapes; text is left to the caller.
+pub fn batch_from_scene(scene: &Value, scale: f32) -> PlotGpuBatch {
+    let mut batch = PlotGpuBatch::default();
+    batch.background = scene
+        .pointer("/theme/bg")
         .and_then(Value::as_str)
-        .map(parse_color)
-        .unwrap_or([0.067, 0.075, 0.094, 1.0]);
-    let mut batch = PlotGpuBatch {
-        background: bg,
-        ..Default::default()
-    };
-    let Some(marks) = scene.get("marks").and_then(Value::as_array) else {
-        return Ok((batch, pw, ph));
-    };
-    for m in marks {
+        .map_or([0.067, 0.075, 0.094, 1.0], parse_color);
+    let marks = scene.get("marks").and_then(Value::as_array);
+    for m in marks.into_iter().flatten() {
+        let num = |name: &str, or: f64| m.get(name).and_then(Value::as_f64).unwrap_or(or) as f32;
+        let flag = |name: &str| m.get(name).and_then(Value::as_bool).unwrap_or(false);
+        let color = |name: &str| m.get(name).and_then(Value::as_str).map(parse_color);
         match m.get("kind").and_then(Value::as_str) {
             Some("circle") => {
-                let x = m.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32 * scale;
-                let y = m.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32 * scale;
-                let r = m.get("r").and_then(Value::as_f64).unwrap_or(0.0) as f32 * scale;
-                if let Some(fill) = m.get("fill").and_then(Value::as_str) {
-                    batch.push_disc(x, y, r, parse_color(fill));
+                if let Some(fill) = color("fill") {
+                    let center = [num("x", 0.0) * scale, num("y", 0.0) * scale];
+                    batch.push_disc(center, num("r", 0.0) * scale, fill);
                 }
             }
             Some("path") => {
-                let closed = m.get("closed").and_then(Value::as_bool).unwrap_or(false);
-                let dash = if m.get("dash").and_then(Value::as_bool).unwrap_or(false) {
-                    4.0 * scale
-                } else {
-                    0.0
-                };
-                let stroke_w = m.get("width").and_then(Value::as_f64).unwrap_or(1.0) as f32 * scale;
-                let fill = m.get("fill").and_then(Value::as_str).map(parse_color);
-                let stroke = m.get("stroke").and_then(Value::as_str).map(parse_color);
-                let Some(rings) = m.get("rings").and_then(Value::as_array) else {
-                    continue;
-                };
-                for r_val in rings {
-                    let Some(arr) = r_val.as_array() else {
-                        continue;
-                    };
-                    let mut pts: Vec<[f32; 2]> =
-                        Vec::with_capacity(arr.len() + usize::from(closed));
-                    for p in arr {
-                        if let Some(xy) = p.as_array()
-                            && xy.len() >= 2
-                            && let (Some(x), Some(y)) = (xy[0].as_f64(), xy[1].as_f64())
-                        {
-                            pts.push([x as f32 * scale, y as f32 * scale]);
+                let rings: Vec<Vec<[f32; 2]>> = m
+                    .get("rings")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_array)
+                    .map(|ring| {
+                        ring.iter()
+                            .filter_map(|p| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?]))
+                            .map(|p| p.map(|v| v as f32 * scale))
+                            .collect()
+                    })
+                    .collect();
+                if let Some(fill) = color("fill") {
+                    match &rings[..] {
+                        [ring] if let Some(rect) = axis_aligned_rect(ring) => {
+                            batch.push_rect(rect, fill);
                         }
+                        _ => batch.push_rings(&rings, fill),
                     }
-                    if pts.is_empty() {
-                        continue;
-                    }
-                    if let Some(fc) = fill {
-                        if let Some([rx, ry, rw, rh]) = axis_aligned_rect(&pts) {
-                            batch.push_rect(rx, ry, rw, rh, fc);
-                        } else {
-                            batch.push_poly(&pts, fc);
-                        }
-                    }
-                    if let Some(sc) = stroke {
-                        if closed && pts.len() >= 2 {
-                            pts.push(pts[0]);
-                        }
-                        batch.push_polyline(&pts, stroke_w, dash, sc);
-                    }
+                }
+                if let Some(stroke) = color("stroke") {
+                    let dash = if flag("dash") { 4.0 * scale } else { 0.0 };
+                    let width = num("width", 1.0) * scale;
+                    batch.push_lines(&rings, flag("closed"), width, dash, stroke);
                 }
             }
             _ => {}
         }
     }
-    Ok((batch, pw, ph))
+    batch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_keep_their_order_and_text_is_left_out() {
+        let scene = serde_json::json!({
+            "width": 100.4, "height": 50, "theme": { "bg": "#000000" },
+            "marks": [
+                { "kind": "path", "rings": [[[0, 5], [9, 5]]], "closed": false, "stroke": "#333", "width": 1, "dash": false },
+                { "kind": "path", "rings": [[[0, 0], [9, 0], [9, 9], [0, 9]]], "closed": true, "fill": "#f00", "width": 1, "dash": false },
+                { "kind": "text", "x": 1, "y": 1, "text": "a" },
+                { "kind": "circle", "x": 5, "y": 5, "r": 2, "fill": "#00ff00" },
+            ],
+        });
+        assert_eq!(scene_size(&scene, 2.0), Ok((201, 100)));
+        let batch = batch_from_scene(&scene, 2.0);
+        assert_eq!(batch.layers(), 3);
+        let colors: Vec<_> = [1.0, 2.0, 3.0]
+            .iter()
+            .map(|l| batch.tris.iter().find(|v| v.layer == *l).unwrap().color)
+            .collect();
+        assert_eq!(
+            colors,
+            [[51, 51, 51, 255], [255, 0, 0, 255], [0, 255, 0, 255]]
+        );
+    }
+
+    #[test]
+    fn oversampling_suits_the_screen_and_the_gpu() {
+        assert_eq!(oversample(1.0, 4, (1000, 400), 8192), 2);
+        assert_eq!(oversample(2.0, 4, (2000, 800), 8192), 1);
+        assert_eq!(oversample(1.0, 1, (1000, 400), 8192), 4);
+        assert_eq!(oversample(1.0, 4, (5000, 400), 8192), 1);
+        assert_eq!(oversample(1.0, 1, (3800, 2000), 16384), 1);
+    }
 }

@@ -948,6 +948,23 @@ pub fn cells(
     let f = frame(sc, s, room, Dom::Band(xs.to_vec()), Dom::Band(ys.to_vec()));
     let (w, h) = (f.x.band() / 2.0, f.y.band() / 2.0);
     let gap = if w.min(h) > 4.0 { 0.75 } else { 0.0 };
+    // As many decimals as leave room for the longest number.
+    let round = |v: f64, d: i32| fmt((v * 10f64.powi(d)).round() / 10f64.powi(d));
+    let fits = |t: &str| w * 2.0 > t.len() as f64 * 7.0;
+    let least = if big >= 2.0 { 0 } else { 1 };
+    let d = if big >= 100.0 {
+        0
+    } else {
+        (least..=2)
+            .rev()
+            .find(|&d| {
+                v.iter()
+                    .flatten()
+                    .filter(|v| v.is_finite())
+                    .all(|v| fits(&round(*v, d)))
+            })
+            .unwrap_or(least)
+    };
     for (j, r) in v.iter().enumerate() {
         for (i, v) in r.iter().enumerate().filter(|v| v.1.is_finite()) {
             let c = f.at(i as f64, j as f64);
@@ -957,12 +974,8 @@ pub fn cells(
                 color(*v),
                 format!("{}, {}: {}{unit}", ys[j], xs[i], fmt(*v)),
             );
-            let t = if big >= 100.0 {
-                fmt(v.round())
-            } else {
-                fmt((v * 100.0).round() / 100.0)
-            };
-            if h > 8.0 && w * 2.0 > t.len() as f64 * 7.0 {
+            let t = round(*v, d);
+            if h > 8.0 && fits(&t) {
                 sc.text(c, t, 11.0, Align::Center, color(*v).ink());
             }
         }

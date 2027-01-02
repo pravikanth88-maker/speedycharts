@@ -546,16 +546,17 @@ fn stages(s: &Spec, sc: &mut Scene, up: bool) -> Res<()> {
     }
     let room = head(sc, s, &[]);
     let top = extent(p.iter().map(|p| p.1)).map_or(1.0, |e| e.1);
-    let (h, mid) = (room.h() / p.len() as f64, room.l + room.w() * 0.42);
-    let wide = |v: f64| room.w() * 0.4 * v / top;
+    let (h, mid) = (room.h() / p.len() as f64, room.l + room.w() * 0.36);
+    let half = room.w() * 0.34;
+    let wide = |v: f64| half * v / top;
     let th = sc.theme.clone();
     for (i, (name, v)) in p.iter().enumerate() {
         let y = room.t + h * i as f64;
         let (a, b) = if up {
             // A true pyramid: the shape's sides are straight, its slices equally tall.
             (
-                room.w() * 0.4 * i as f64 / p.len() as f64,
-                room.w() * 0.4 * (i + 1) as f64 / p.len() as f64,
+                half * i as f64 / p.len() as f64,
+                half * (i + 1) as f64 / p.len() as f64,
             )
         } else {
             (wide(*v), wide(p.get(i + 1).map_or(*v, |n| n.1)))

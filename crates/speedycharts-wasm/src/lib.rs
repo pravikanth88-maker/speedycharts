@@ -7,7 +7,7 @@
 //! The host (TypeScript in `packages/chart`) owns the frame loop and input; this
 //! module only creates the engine and runs frames. See docs/ARCHITECTURE.md section 3.
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod plot_bridge;
 #[cfg(target_arch = "wasm32")]
 mod web;

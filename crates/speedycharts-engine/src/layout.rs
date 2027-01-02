@@ -14,6 +14,14 @@ use std::borrow::Cow;
 const LEGEND_H: f64 = 44.0;
 /// Height of each overlay indicator's legend line.
 const LEGEND_ROW: f64 = 19.0;
+/// Most of a pane's height the legend may keep clear of prices; past it they run under the text.
+const LEGEND_MAX: f64 = 1.0 / 3.0;
+
+/// Height kept clear of prices for the legend of a pane `height` high.
+fn legend_room(overlays: usize, height: f64) -> f64 {
+    (LEGEND_H + LEGEND_ROW * overlays as f64).min(height * LEGEND_MAX)
+}
+
 /// Share of the price pane used by overlaid volume.
 const VOLUME_OVERLAY: f64 = 0.17;
 /// Opacity factor for values on the forming (provisional) bar.
@@ -30,6 +38,15 @@ enum PaneScale {
 
 fn with_alpha(c: [f32; 4], a: f32) -> [f32; 4] {
     [c[0], c[1], c[2], a]
+}
+
+/// How many device pixels wide candle bodies are, for bars `bar` pixels apart. Always odd,
+/// so that the wick is in the middle; 3 as soon as there is room, to tell the two apart.
+fn body_px(bar: f64) -> f64 {
+    if bar < 2.5 {
+        return 1.0;
+    }
+    (((bar * 0.72 - 0.4) / 2.0).floor() * 2.0 + 1.0).max(3.0)
 }
 
 fn label(x: f64, y: f64, text: String, align: Align, color: impl Into<Cow<'static, str>>) -> Label {
@@ -189,7 +206,6 @@ impl Engine {
         let is_line = self.chart_type.is_line();
         let overlay_volume = self.volume_mode == VolumeMode::Overlay && self.has_volume;
         let overlays: Vec<&Study> = self.studies.iter().filter(|s| s.overlay).collect();
-        let legend_h = LEGEND_H + LEGEND_ROW * overlays.len() as f64;
 
         // The pyramid level whose groups are a few pixels wide.
         let level = drawn.pyramid.level_for(self.time.spacing, LOD_MIN_PX);
@@ -218,11 +234,14 @@ impl Engine {
         let snap = |css: f64| ((css * dpr).round() / dpr).max(1.0 / dpr);
         // Footprints stand to the right of a narrow candle.
         let beside = self.flow.candle(self.time.spacing).filter(|_| k == 1);
-        let body_css = snap(beside.map_or(self.time.spacing * k as f64 * 0.72, |b| b.0));
+        let bar_px = self.time.spacing * k as f64 * dpr;
+        let body_css = beside.map_or(body_px(bar_px) / dpr, |b| snap(b.0));
+        // Volume and histogram columns keep a pixel between them where there is room.
+        let column_css = (bar_px * 0.72).min(bar_px - 1.0).max(1.0) / dpr;
         let line_css = snap(body_css * 0.14);
         let base_view = ViewUniform {
             xform: [0.0; 4],
-            widths: [(body_css / pw) as f32, (1.0 / (dpr * pw)) as f32, 0.0, 0.0],
+            widths: [(body_css / pw) as f32, (column_css / pw) as f32, 0.0, 0.0],
             misc: [0.0, cw as f32, ch as f32, 0.0],
             up: t.up,
             down: t.down,
@@ -274,7 +293,8 @@ impl Engine {
             let clip_y = |y: f64| 1.0 - 2.0 * (y - top) / height;
             let mut view = base_view;
             view.widths[2] = (2.0 / (height * dpr)) as f32;
-            view.line[2] = (height * dpr) as f32;
+            view.line[1] = viewport[2] as f32;
+            view.line[2] = viewport[3] as f32;
             let camera_for = |ps: &PriceScale| {
                 let span = (ps.max - ps.min).max(1e-12);
                 let ys = 2.0 * (ps.bottom - ps.top) / (span * height);
@@ -301,7 +321,12 @@ impl Engine {
 
             match pane.kind {
                 PaneKind::Price => {
-                    let area_top = top + if pi == 0 { legend_h } else { 10.0 };
+                    let area_top = top
+                        + if pi == 0 {
+                            legend_room(overlays.len(), height)
+                        } else {
+                            10.0
+                        };
                     let area_bottom = (top + height
                         - if overlay_volume {
                             height * (VOLUME_OVERLAY + 0.03)
@@ -1161,5 +1186,25 @@ impl Engine {
             }
         }
         canvas
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_long_legend_leaves_a_short_pane_to_the_prices() {
+        assert_eq!(super::legend_room(2, 600.0), 82.0);
+        assert_eq!(super::legend_room(5, 99.0), 33.0);
+    }
+
+    #[test]
+    fn bodies_have_a_middle_pixel_and_fit_between_their_neighbours() {
+        for i in 5..2000 {
+            let bar = i as f64 * 0.1;
+            let w = super::body_px(bar);
+            assert_eq!(w % 2.0, 1.0, "{bar}");
+            assert!(w <= bar.round().max(1.0), "{w} at {bar}");
+            assert!(bar < 2.5 || w >= 3.0);
+        }
     }
 }

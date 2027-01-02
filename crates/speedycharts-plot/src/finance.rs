@@ -753,7 +753,13 @@ pub fn spread(s: &Spec, sc: &mut Scene) -> Res<()> {
         sc,
         &c.t,
         lines,
-        &format!("{} - {} × {}", c.names[0], fmt(k), c.names[1]),
+        &format!(
+            "{} {} {} × {}",
+            c.names[0],
+            if k < 0.0 { "+" } else { "-" },
+            fmt(k.abs()),
+            c.names[1]
+        ),
         business::line,
     )
 }

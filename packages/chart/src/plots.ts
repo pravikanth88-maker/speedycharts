@@ -155,7 +155,14 @@ function trace(ctx: CanvasRenderingContext2D, m: Extract<PlotMark, { kind: "path
   }
 }
 
-let gpuModPromise: Promise<{ renderPlotSceneGpu(json: string, scale: number): Promise<{ bitmap: ImageBitmap; backend: string; msaa: number }> } | null> | null = null;
+interface GpuPlot {
+  bitmap: ImageBitmap;
+  backend: string;
+  msaa: number;
+  oversample: number;
+}
+
+let gpuModPromise: Promise<{ renderPlotSceneGpu(json: string, scale: number): Promise<GpuPlot> } | null> | null = null;
 let gpuQueue: Promise<unknown> = Promise.resolve();
 let gpuFailed = false;
 
@@ -166,7 +173,7 @@ function loadGpuPlotModule() {
       await m.default();
       return {
         renderPlotSceneGpu: (json: string, scale: number) =>
-          (m as unknown as { renderPlotSceneGpu(j: string, s: number): Promise<{ bitmap: ImageBitmap; backend: string; msaa: number }> }).renderPlotSceneGpu(json, scale),
+          (m as unknown as { renderPlotSceneGpu(j: string, s: number): Promise<GpuPlot> }).renderPlotSceneGpu(json, scale),
       };
     })
     .catch(() => {
@@ -176,55 +183,68 @@ function loadGpuPlotModule() {
   return gpuModPromise;
 }
 
+function paintText(ctx: CanvasRenderingContext2D, m: Extract<PlotMark, { kind: "text" }>) {
+  ctx.font = `${m.bold ? 600 : 400} ${m.size}px system-ui, "Segoe UI", sans-serif`;
+  ctx.textAlign = m.align;
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = m.color;
+  ctx.fillText(m.text, m.x, m.y);
+}
+
+/** Shrink shapes painted `over` times too large onto the canvas, then write the text sharp. */
+function finish(canvas: HTMLCanvasElement, scene: PlotScene, scale: number, shapes: CanvasImageSource, over: number) {
+  canvas.width = Math.round(scene.width * scale);
+  canvas.height = Math.round(scene.height * scale);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  // Halving with "low" averages exactly four pixels, so shrink by halves.
+  for (; over > 2; over /= 2) {
+    const half = document.createElement("canvas");
+    half.width = (canvas.width * over) / 2;
+    half.height = (canvas.height * over) / 2;
+    const h = half.getContext("2d");
+    if (!h) break;
+    h.imageSmoothingQuality = "low";
+    h.drawImage(shapes, 0, 0, half.width, half.height);
+    shapes = half;
+  }
+  ctx.imageSmoothingEnabled = over > 1;
+  ctx.imageSmoothingQuality = "low";
+  ctx.drawImage(shapes, 0, 0, canvas.width, canvas.height);
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  for (const m of scene.marks) if (m.kind === "text") paintText(ctx, m);
+}
+
 /**
- * Paint a `PlotScene` on the shared WebGPU/WebGL2 device (4x MSAA on WebGPU,
- * capsule SDF `fs_seg` anti-aliasing on both backends), compositing crisp text
- * marks on top. Falls back cleanly to `paintPlot` (Canvas 2D) if unavailable.
+ * Paint a `PlotScene` on the GPU (WebGPU or WebGL2), with Canvas 2D if there is none.
+ * Shapes are painted larger than shown and shrunk, so lines stay smooth on ordinary
+ * screens too; text is written at the exact size. `scale` is canvas pixels per scene unit.
  */
 export async function paintPlotGpu(
   canvas: HTMLCanvasElement,
   scene: PlotScene,
   scale = globalThis.devicePixelRatio || 1,
 ): Promise<{ gpu: boolean; backend: string; msaa: number }> {
-  const mod = await loadGpuPlotModule();
-  if (!mod) {
-    paintPlot(canvas, scene, scale);
-    return { gpu: false, backend: "Canvas2D", msaa: 1 };
-  }
-  const run = async (): Promise<{ gpu: boolean; backend: string; msaa: number }> => {
+  const shapes = { ...scene, marks: scene.marks.filter((m) => m.kind !== "text") };
+  const run = async () => {
+    const mod = await loadGpuPlotModule();
     try {
-      const res = await mod.renderPlotSceneGpu(JSON.stringify(scene), scale);
-      canvas.width = res.bitmap.width;
-      canvas.height = res.bitmap.height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        res.bitmap.close();
-        return { gpu: false, backend: "Canvas2D", msaa: 1 };
+      if (mod) {
+        // What the pointer shows is of no use to the painter.
+        const json = JSON.stringify(shapes, (k, v: unknown) => (k === "tip" || k === "hit" || k === "plot" ? undefined : v));
+        const { bitmap, backend, msaa, oversample } = await mod.renderPlotSceneGpu(json, scale);
+        finish(canvas, scene, scale, bitmap, oversample);
+        bitmap.close();
+        (globalThis as unknown as { __SPEEDY_GPU_PLOT__?: { backend: string; msaa: number } }).__SPEEDY_GPU_PLOT__ = { backend, msaa };
+        return { gpu: true, backend, msaa };
       }
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(res.bitmap, 0, 0);
-      res.bitmap.close();
-      // Draw crisp text labels at exact pixel scale on top of the GPU-rendered geometry.
-      ctx.setTransform(scale, 0, 0, scale, 0, 0);
-      ctx.textBaseline = "middle";
-      for (const m of scene.marks) {
-        if (m.kind === "text") {
-          ctx.font = `${m.bold ? 600 : 400} ${m.size}px system-ui, "Segoe UI", sans-serif`;
-          ctx.textAlign = m.align;
-          ctx.fillStyle = m.color;
-          ctx.fillText(m.text, m.x, m.y);
-        }
-      }
-      (globalThis as unknown as { __SPEEDY_GPU_PLOT__?: { backend: string; msaa: number } }).__SPEEDY_GPU_PLOT__ = {
-        backend: res.backend,
-        msaa: res.msaa,
-      };
-      return { gpu: true, backend: res.backend, msaa: res.msaa };
-    } catch {
-      paintPlot(canvas, scene, scale);
-      return { gpu: false, backend: "Canvas2D", msaa: 1 };
+    } catch (e) {
+      console.warn("SpeedyCharts: painting this plot without the GPU:", e);
     }
+    const large = document.createElement("canvas");
+    paintPlot(large, shapes, scale * 2);
+    finish(canvas, scene, scale, large, 2);
+    return { gpu: false, backend: "Canvas2D", msaa: 1 };
   };
   const job = gpuQueue.then(run, run);
   gpuQueue = job.catch(() => {});
@@ -244,13 +264,9 @@ export function paintPlot(canvas: HTMLCanvasElement, scene: PlotScene, scale = M
   ctx.fillRect(0, 0, scene.width, scene.height);
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
-  ctx.textBaseline = "middle";
   for (const m of scene.marks) {
     if (m.kind === "text") {
-      ctx.font = `${m.bold ? 600 : 400} ${m.size}px system-ui, "Segoe UI", sans-serif`;
-      ctx.textAlign = m.align;
-      ctx.fillStyle = m.color;
-      ctx.fillText(m.text, m.x, m.y);
+      paintText(ctx, m);
     } else if (m.kind === "circle") {
       ctx.beginPath();
       ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);

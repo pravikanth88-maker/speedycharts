@@ -974,29 +974,33 @@ async fn ensure_plot_renderer() -> Result<(), JsValue> {
     Ok(())
 }
 
-/// Render a `PlotScene` JSON payload on the shared WebGPU/WebGL2 device
-/// (4x MSAA on WebGPU, capsule SDF `fs_seg` anti-aliasing on both backends)
-/// and return `{ bitmap: ImageBitmap, backend: string, msaa: number }`.
+/// Paint the shapes of a `PlotScene` (JSON, without its text) on the shared GPU device and
+/// return `{ bitmap: ImageBitmap, backend: string, msaa: number, oversample: number }`. The
+/// bitmap is `oversample` times larger than `scale` asks for; shrink it for smooth edges.
 #[wasm_bindgen(js_name = renderPlotSceneGpu)]
 pub async fn render_plot_scene_gpu(scene_json: String, scale: f32) -> Result<JsValue, JsValue> {
-    let val: serde_json::Value = serde_json::from_str(&scene_json).map_err(err)?;
-    let (batch, pw, ph) =
-        crate::plot_bridge::batch_from_scene_json(&val, scale.max(1.0)).map_err(err)?;
+    use crate::plot_bridge::{batch_from_scene, oversample, scene_size};
+    let scene: serde_json::Value = serde_json::from_str(&scene_json).map_err(err)?;
+    let size = scene_size(&scene, scale).map_err(err)?;
     ensure_plot_renderer().await?;
-    let (bitmap, backend, msaa) = PLOT_SURFACE.with_borrow_mut(|slot| -> Result<_, JsValue> {
-        let Some((canvas, renderer)) = slot.as_mut() else {
-            return Err(JsValue::from_str("GPU plot surface unavailable"));
-        };
-        if canvas.width() != pw || canvas.height() != ph {
-            canvas.set_width(pw);
-            canvas.set_height(ph);
-            renderer.resize(pw, ph);
-        }
-        renderer.render_plot_batch(&batch).map_err(err)?;
-        let bitmap = canvas.transfer_to_image_bitmap()?;
-        let info = renderer.info().clone();
-        Ok((bitmap, info.backend, renderer.msaa_samples()))
-    })?;
+    let (bitmap, backend, msaa, over) =
+        PLOT_SURFACE.with_borrow_mut(|slot| -> Result<_, JsValue> {
+            let Some((canvas, renderer)) = slot.as_mut() else {
+                return Err(JsValue::from_str("GPU plot surface unavailable"));
+            };
+            let over = oversample(scale, renderer.msaa_samples(), size, renderer.max_size());
+            let (pw, ph) = (size.0 * over, size.1 * over);
+            let batch = batch_from_scene(&scene, scale * over as f32);
+            if canvas.width() != pw || canvas.height() != ph {
+                canvas.set_width(pw);
+                canvas.set_height(ph);
+                renderer.resize(pw, ph);
+            }
+            renderer.render_plot_batch(&batch).map_err(err)?;
+            let bitmap = canvas.transfer_to_image_bitmap()?;
+            let info = renderer.info().clone();
+            Ok((bitmap, info.backend, renderer.msaa_samples(), over))
+        })?;
     let obj = js_sys::Object::new();
     let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("bitmap"), &bitmap);
     let _ = js_sys::Reflect::set(
@@ -1008,6 +1012,11 @@ pub async fn render_plot_scene_gpu(scene_json: String, scale: f32) -> Result<JsV
         &obj,
         &JsValue::from_str("msaa"),
         &JsValue::from_f64(msaa as f64),
+    );
+    let _ = js_sys::Reflect::set(
+        &obj,
+        &JsValue::from_str("oversample"),
+        &JsValue::from_f64(over as f64),
     );
     Ok(obj.into())
 }

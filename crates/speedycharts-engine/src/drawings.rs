@@ -465,7 +465,7 @@ impl DrawState {
             b: at(g.b),
             width: g.width * s,
             dash: g.dash * s,
-            _pad: [0.0; 2],
+            cuts: g.cuts,
             color: g.color,
         }));
         self.tris
