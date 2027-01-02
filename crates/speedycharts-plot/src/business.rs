@@ -315,10 +315,10 @@ fn lines(s: &Spec, sc: &mut Scene, join: Join, fill: bool) -> Res<()> {
             tmp.sort_by(|a, b| a.0.total_cmp(&b.0));
             tmp
         };
-        let step = (finite.len() / 2000).max(1);
-        let pts = finite
+        let max_ch = (s.num("maxPoints", 2000.0).clamp(64.0, 20_000.0)) as usize;
+        let sampled = crate::decimate::lttb(&finite, max_ch);
+        let pts = sampled
             .iter()
-            .step_by(step)
             .map(|(xv, yv)| {
                 let pt = map_pt((*xv, *yv));
                 CrosshairPoint {

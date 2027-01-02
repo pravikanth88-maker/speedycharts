@@ -70,3 +70,16 @@ Don't use `pnpm build:wasm:dev`: its engine is about a hundred times larger and 
 ## Frame pacing
 
 The app has a second bench, SpeedyCharts only: worker and main thread, WebGPU and WebGL2, with and without a busy page. Open the app with `?bench=1`; raw results go to `bench/results/`, which git ignores.
+
+## Plot, LTTB & density benchmark (Rust release)
+
+2027-01-02, Windows 11, single run of `cargo run --release -p speedycharts-plot --example bench_suite` (CPU path, matching `shaders/density.wgsl` math):
+
+| Workload | Measured time | Output |
+|---|---|---|
+| LTTB `100,000 -> 2,000` pts | 0.18 ms | 2,000 pts |
+| LTTB `1,000,000 -> 2,000` pts | 1.77 ms | 2,000 pts |
+| `bin_density` `100,000 -> 128x64` | 0.53 ms | 8,192 bins |
+| `bin_density` `1,000,000 -> 128x64` | 5.36 ms | 8,192 bins |
+| `scatter_density` scene (`50,000` pts, JSON) | 35.15 ms | 3,108 marks |
+| 12-chart dashboard scene build | 1.21 ms | 958 marks |

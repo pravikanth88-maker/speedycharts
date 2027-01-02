@@ -165,6 +165,10 @@ export interface ChartOptions {
   onView?: (left: number, right: number) => void;
   /** Trades and the order book of a Binance feed with `flow`, a few times a second, after `setTape(true)`. */
   onTape?: (tape: FlowTape) => void;
+  /** Fired when the GPU device or WebGL context is lost before recovery attempts start. */
+  onDeviceLost?: (reason: string) => void;
+  /** Fired after automatic recovery re-creates the GPU surface and restores chart state. */
+  onDeviceRecovered?: (info: RendererInfo, attempt: number) => void;
 }
 
 export interface ChartHandle {
@@ -435,18 +439,195 @@ export function createChart(container: HTMLElement, opts: ChartOptions = {}): Ch
   const host: HostKind = opts.host ?? "worker";
   const backend: Backend = opts.backend ?? "auto";
 
-  const wrap = document.createElement("div");
-  wrap.style.cssText = "position:relative;width:100%;height:100%;overflow:hidden;";
-  const canvas = document.createElement("canvas");
-  canvas.style.cssText = "position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:none;cursor:crosshair;outline:none;";
-  canvas.tabIndex = 0; // focusable, for keyboard pan and zoom
-  canvas.setAttribute("aria-label", "Price chart. Drag or arrow keys to pan, wheel or up and down arrows to zoom, Home and End to jump.");
-  const text = document.createElement("canvas");
-  text.style.cssText = "position:absolute;inset:0;display:block;width:100%;height:100%;pointer-events:none;";
-  wrap.append(canvas, text);
-  container.appendChild(wrap);
+  const makeInner = (wrappedOpts: ChartOptions): { handle: ChartHandle; wrap: HTMLElement } => {
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "position:relative;width:100%;height:100%;overflow:hidden;";
+    const canvas = document.createElement("canvas");
+    canvas.style.cssText = "position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:none;cursor:crosshair;outline:none;";
+    canvas.tabIndex = 0; // focusable, for keyboard pan and zoom
+    canvas.setAttribute("aria-label", "Price chart. Drag or arrow keys to pan, wheel or up and down arrows to zoom, Home and End to jump.");
+    const text = document.createElement("canvas");
+    text.style.cssText = "position:absolute;inset:0;display:block;width:100%;height:100%;pointer-events:none;";
+    wrap.append(canvas, text);
+    container.appendChild(wrap);
+    const handle = host === "worker" ? workerHost(wrap, canvas, text, backend, wrappedOpts) : mainThreadHost(wrap, canvas, text, backend, wrappedOpts);
+    return { handle, wrap };
+  };
 
-  return host === "worker" ? workerHost(wrap, canvas, text, backend, opts) : mainThreadHost(wrap, canvas, text, backend, opts);
+  // State snapshot for automatic recovery after GPU device / WebGL context loss.
+  const MAX_RECOVER = 3;
+  const BACKOFF_MS = [250, 1000, 3000];
+  let cachedBars: BarData | null = null;
+  let cachedSynth: { count: number; seed: number; intraday: boolean } | null = null;
+  let cachedLook: ChartLook | undefined = opts.look ? { ...opts.look } : undefined;
+  let cachedMarks: ChartMark[] | null = null;
+  let cachedPriceLines: PriceLine[] | null = null;
+  const cachedIndicators = new Map<number, IndicatorSpec>();
+  let cachedView: [number, number] | null = null;
+  let cachedFeed: FeedSpec | null = null;
+  let cachedDrawDoc: string | null = null;
+  let cachedDrawKey: string | null = null;
+  let recovering = false;
+  let attempts = 0;
+  let destroyed = false;
+  let recoverTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cloneBars = (d: BarData): BarData => ({
+    symbol: d.symbol,
+    detail: d.detail,
+    utcOffsetSecs: d.utcOffsetSecs,
+    time: d.time.slice(),
+    open: d.open.slice(),
+    high: d.high.slice(),
+    low: d.low.slice(),
+    close: d.close.slice(),
+    volume: d.volume.slice(),
+  });
+
+  const wrappedOpts: ChartOptions = {
+    ...opts,
+    onDrawings: (st) => {
+      try {
+        cachedDrawDoc = JSON.stringify(st.doc);
+        cachedDrawKey = st.key;
+      } catch {
+        // ignore serialization issues
+      }
+      opts.onDrawings?.(st);
+    },
+    onView: (l, r) => {
+      cachedView = [l, r];
+      opts.onView?.(l, r);
+    },
+    onStats: (s) => {
+      opts.onStats?.(s);
+      if (s.deviceLost && !recovering && !destroyed && attempts < MAX_RECOVER) {
+        const reason = s.deviceLost;
+        recovering = true;
+        opts.onDeviceLost?.(reason);
+        const delay = BACKOFF_MS[attempts] ?? 3000;
+        const attempt = ++attempts;
+        recoverTimer = setTimeout(() => {
+          recoverTimer = null;
+          if (destroyed) return;
+          try {
+            current.handle.destroy();
+          } catch {
+            // already dead
+          }
+          current = makeInner(wrappedOpts);
+          const h = current.handle;
+          if (cachedLook) h.setLook(cachedLook);
+          if (cachedBars) h.setBars(cloneBars(cachedBars));
+          else if (cachedSynth) h.setSyntheticBars(cachedSynth.count, cachedSynth.seed, cachedSynth.intraday);
+          else if (cachedFeed) h.setFeed(cachedFeed);
+          if (cachedMarks) h.setMarks(cachedMarks);
+          if (cachedPriceLines) h.setPriceLines(cachedPriceLines);
+          cachedIndicators.forEach((spec, id) => h.setIndicator(id, spec));
+          if (cachedDrawDoc) h.drawing({ op: "load", doc: cachedDrawDoc, key: cachedDrawKey ?? undefined });
+          if (cachedView) h.setViewTimes(cachedView[0], cachedView[1]);
+          h.ready
+            .then((info) => {
+              recovering = false;
+              opts.onDeviceRecovered?.(info, attempt);
+            })
+            .catch(() => {
+              recovering = false;
+            });
+        }, delay);
+      }
+    },
+  };
+
+  let current = makeInner(wrappedOpts);
+
+  return {
+    get host() {
+      return current.handle.host;
+    },
+    get ready() {
+      return current.handle.ready;
+    },
+    get sharedInput() {
+      return current.handle.sharedInput;
+    },
+    get indicatorCatalog() {
+      return current.handle.indicatorCatalog;
+    },
+    get drawingCatalog() {
+      return current.handle.drawingCatalog;
+    },
+    setBars: (d) => {
+      // Skip cloning for huge series (>250k bars) to avoid doubling peak RAM.
+      cachedBars = d.time.length <= 250_000 ? cloneBars(d) : null;
+      cachedSynth = null;
+      cachedFeed = null;
+      current.handle.setBars(d);
+    },
+    pushFlow: (d) => current.handle.pushFlow(d),
+    setTape: (on) => current.handle.setTape(on),
+    flowStats: () => current.handle.flowStats(),
+    setSyntheticBars: (count, seed, intraday) => {
+      cachedBars = null;
+      cachedFeed = null;
+      cachedSynth = { count, seed: seed ?? 1, intraday: intraday ?? false };
+      current.handle.setSyntheticBars(count, seed, intraday);
+    },
+    setFeed: (spec) => {
+      cachedFeed = spec;
+      if (spec) {
+        cachedBars = null;
+        cachedSynth = null;
+      }
+      current.handle.setFeed(spec);
+    },
+    updateLive: (u) => current.handle.updateLive(u),
+    describe: (t, step) => current.handle.describe(t, step),
+    setMarks: (m) => {
+      cachedMarks = m.slice();
+      current.handle.setMarks(m);
+    },
+    setPriceLines: (l) => {
+      cachedPriceLines = l.slice();
+      current.handle.setPriceLines(l);
+    },
+    capture: () => current.handle.capture(),
+    indexOf: (t) => current.handle.indexOf(t),
+    timeAt: (i) => current.handle.timeAt(i),
+    setPlan: (p) => current.handle.setPlan(p),
+    setProfileBars: (b) => current.handle.setProfileBars(b),
+    setLook: (l) => {
+      cachedLook = { ...(cachedLook ?? {}), ...l };
+      current.handle.setLook(l);
+    },
+    setIndicator: (id, spec) => {
+      cachedIndicators.set(id, spec);
+      current.handle.setIndicator(id, spec);
+    },
+    removeIndicator: (id) => {
+      cachedIndicators.delete(id);
+      current.handle.removeIndicator(id);
+    },
+    setSymbol: (n, b, t) => current.handle.setSymbol(n, b, t),
+    drawing: (c) => current.handle.drawing(c),
+    setLinkedTime: (t) => current.handle.setLinkedTime(t),
+    setViewTimes: (l, r) => {
+      cachedView = [l, r];
+      current.handle.setViewTimes(l, r);
+    },
+    zoom: (s) => current.handle.zoom(s),
+    resetView: () => current.handle.resetView(),
+    setContinuous: (on) => current.handle.setContinuous(on),
+    setPaused: (on) => current.handle.setPaused(on),
+    destroy: () => {
+      destroyed = true;
+      if (recoverTimer !== null) {
+        clearTimeout(recoverTimer);
+        recoverTimer = null;
+      }
+      current.handle.destroy();
+    },
+  };
 }
 
 function transferables(d: BarData): Transferable[] {

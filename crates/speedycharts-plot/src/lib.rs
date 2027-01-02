@@ -18,6 +18,7 @@
 
 mod axes;
 mod business;
+pub mod decimate;
 mod examples;
 pub mod finance;
 mod flow;

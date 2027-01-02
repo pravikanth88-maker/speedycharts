@@ -11,6 +11,9 @@
 //! (a dynamic offset into one uniform buffer), so f32 stays precise for any series
 //! length and price level (ARCHITECTURE.md 5.3, 5.5).
 
+pub mod compute;
+pub mod plot_gpu;
+
 use std::sync::{Arc, Mutex};
 
 /// Information about the GPU path actually in use, shown in the debug overlay.
@@ -305,6 +308,8 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
+    msaa_samples: u32,
+    msaa_texture: Option<wgpu::Texture>,
     candle_pipeline: wgpu::RenderPipeline,
     volume_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
@@ -393,6 +398,20 @@ impl Renderer {
         };
         surface.configure(&device, &config);
 
+        // Enable 4x MSAA on WebGPU and native GPU backends; keep 1x on WebGL2 for compatibility.
+        let msaa_samples = if matches!(ainfo.backend, wgpu::Backend::Gl) {
+            1
+        } else {
+            let flags = adapter.get_texture_format_features(format).flags;
+            if flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4) {
+                4
+            } else {
+                1
+            }
+        };
+        let msaa_texture =
+            Self::make_msaa_texture(&device, format, config.width, config.height, msaa_samples);
+
         let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/chart.wgsl"));
         let view_size = std::mem::size_of::<ViewUniform>() as u64;
         let align = device.limits().min_uniform_buffer_offset_alignment as u64;
@@ -474,7 +493,11 @@ impl Renderer {
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
+                multisample: wgpu::MultisampleState {
+                    count: msaa_samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
                 multiview_mask: None,
                 cache: None,
             })
@@ -491,9 +514,9 @@ impl Renderer {
             "fs_main",
             &[Some(bar_layout.clone())],
         );
-        let line_pipeline = make("line", "vs_line", "fs_main", &segment);
+        let line_pipeline = make("line", "vs_line", "fs_line_aa", &segment);
         let fill_pipeline = make("fill", "vs_fill", "fs_fill", &segment);
-        let series_pipeline = make("series", "vs_series", "fs_main", &series_segment);
+        let series_pipeline = make("series", "vs_series", "fs_line_aa", &series_segment);
         let histogram_pipeline = make(
             "histogram",
             "vs_histogram",
@@ -548,6 +571,8 @@ impl Renderer {
             device,
             queue,
             config,
+            msaa_samples,
+            msaa_texture,
             candle_pipeline,
             volume_pipeline,
             line_pipeline,
@@ -571,6 +596,37 @@ impl Renderer {
             info,
             lost,
         })
+    }
+
+    fn make_msaa_texture(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        samples: u32,
+    ) -> Option<wgpu::Texture> {
+        if samples <= 1 {
+            return None;
+        }
+        Some(device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("msaa-color"),
+            size: wgpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        }))
+    }
+
+    pub fn msaa_samples(&self) -> u32 {
+        self.msaa_samples
     }
 
     fn shape_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
@@ -603,6 +659,8 @@ impl Renderer {
         }
         self.config.width = w;
         self.config.height = h;
+        self.msaa_texture =
+            Self::make_msaa_texture(&self.device, self.config.format, w, h, self.msaa_samples);
         self.surface.configure(&self.device, &self.config);
     }
 
@@ -714,6 +772,14 @@ impl Renderer {
         let view = target
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let msaa_view = self
+            .msaa_texture
+            .as_ref()
+            .map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
+        let (color_view, resolve_target) = match msaa_view.as_ref() {
+            Some(mv) => (mv, Some(&view)),
+            None => (&view, None),
+        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -724,9 +790,9 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: color_view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
                         store: wgpu::StoreOp::Store,
@@ -847,6 +913,33 @@ impl Renderer {
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(target);
         Ok(())
+    }
+
+    /// Render a [`plot_gpu::PlotGpuBatch`] directly onto the shared GPU surface.
+    pub fn render_plot_batch(&mut self, batch: &plot_gpu::PlotGpuBatch) -> Result<(), RenderError> {
+        let [r, g, b, a] = batch.background;
+        let canvas = ViewUniform {
+            misc: [
+                0.0,
+                self.config.width as f32,
+                self.config.height as f32,
+                0.0,
+            ],
+            ..Default::default()
+        };
+        let frame = ChartFrame {
+            clear: [r as f64, g as f64, b as f64, a as f64],
+            canvas,
+            draws: &[],
+            back: &batch.rects,
+            front: &[],
+            shapes: Shapes {
+                tris: &batch.tris,
+                segs: &batch.segs,
+                clip: [0, 0, self.config.width, self.config.height],
+            },
+        };
+        self.render(&frame)
     }
 
     fn acquire(&mut self) -> Result<wgpu::SurfaceTexture, RenderError> {

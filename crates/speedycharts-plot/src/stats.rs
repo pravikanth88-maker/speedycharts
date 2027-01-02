@@ -1007,6 +1007,66 @@ pub fn heatmap(s: &Spec, sc: &mut Scene) -> Res<()> {
 }
 
 /// Counts of points over a grid.
+/// High-density scatter plot: bins `(x, y)` pairs into a `cols × rows` grid matching
+/// `speedycharts-render/src/shaders/density.wgsl` and shades cells with a log1p perceptual ramp.
+pub fn scatter_density(s: &Spec, sc: &mut Scene) -> Res<()> {
+    let p = pairs(s)?;
+    let cols = s.num("cols", s.num("bins", 64.0)).clamp(4.0, 256.0) as usize;
+    let rows = s
+        .num("rows", (cols as f64 * 0.75).round())
+        .clamp(4.0, 256.0) as usize;
+    let grid = crate::decimate::bin_density(&p, cols, rows)
+        .ok_or("scatter_density needs at least one finite (x, y) point")?;
+    let top = grid.max_count.max(1) as f64;
+    let log_top = top.ln_1p().max(1e-9);
+    let pad_dom = |lo: f64, hi: f64| {
+        if (hi - lo).abs() < 1e-12 {
+            (lo - 0.5, hi + 0.5)
+        } else {
+            (lo, hi)
+        }
+    };
+    let (dom_x0, dom_x1) = pad_dom(grid.x_min, grid.x_max);
+    let (dom_y0, dom_y1) = pad_dom(grid.y_min, grid.y_max);
+    let dx = (dom_x1 - dom_x0) / grid.cols as f64;
+    let dy = (dom_y1 - dom_y0) / grid.rows as f64;
+    let th = sc.theme.clone();
+    let room = head(sc, s, &[]);
+    let room = scale_key(sc, room, "1", &grid.max_count.to_string(), |t| th.ramp(t));
+    let f = frame(
+        sc,
+        s,
+        room,
+        Dom::Num(dom_x0, dom_x1),
+        Dom::Num(dom_y0, dom_y1),
+    );
+    for r in 0..grid.rows {
+        for c in 0..grid.cols {
+            let count = grid.bins[r * grid.cols + c];
+            if count == 0 {
+                continue;
+            }
+            let t = (count as f64).ln_1p() / log_top;
+            let x0 = dom_x0 + c as f64 * dx;
+            let y0 = dom_y0 + r as f64 * dy;
+            sc.rect(
+                f.at(x0, y0),
+                f.at(x0 + dx, y0 + dy),
+                th.ramp(t),
+                format!(
+                    "{} to {}, {} to {}\n{} points",
+                    fmt(x0),
+                    fmt(x0 + dx),
+                    fmt(y0),
+                    fmt(y0 + dy),
+                    count
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn histogram2d(s: &Spec, sc: &mut Scene) -> Res<()> {
     let p = pairs(s)?;
     let n = s.num("bins", 20.0).clamp(2.0, 100.0);

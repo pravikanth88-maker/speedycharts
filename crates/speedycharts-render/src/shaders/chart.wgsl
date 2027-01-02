@@ -138,16 +138,27 @@ fn vs_volume(
     return out;
 }
 
-// Line stroke: one quad per segment, a.xy -> b.xy, widened in pixel space and
-// extended by half the thickness at both ends so joints have no gaps.
+struct LineOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    // Signed perpendicular distance from line centre (px).
+    @location(1) across: f32,
+    // Half-width of the stroke (px).
+    @location(2) @interpolate(flat) hw: f32,
+};
+
+// Line stroke: one quad per segment, a.xy -> b.xy, widened in pixel space with
+// a 1 px feather margin for smooth analytical anti-aliasing on WebGPU and WebGL2.
 @vertex
 fn vs_line(
     @builtin(vertex_index) vi: u32,
     @location(0) a: vec3<f32>,
     @location(1) b: vec3<f32>,
-) -> VOut {
-    var out: VOut;
+) -> LineOut {
+    var out: LineOut;
     out.color = v.line_color;
+    out.hw = v.line.x;
+    out.across = 0.0;
     if (a.z < 0.5 || b.z < 0.5) {
         out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0); // gap: off screen, zero area
         return out;
@@ -163,10 +174,22 @@ fn vs_line(
     }
     let n = vec2<f32>(-d.y, d.x);
     let hw = v.line.x;
+    let r = hw + 1.0;
     let k = corner(vi % 6u);
-    let p = mix(s0 - d * hw, s1 + d * hw, k.x) + n * hw * (k.y * 2.0 - 1.0);
+    let side = k.y * 2.0 - 1.0;
+    let p = mix(s0 - d * hw, s1 + d * hw, k.x) + n * r * side;
     out.pos = vec4<f32>(p / half_vp, 0.0, 1.0);
+    out.across = r * side;
     return out;
+}
+
+@fragment
+fn fs_line_aa(in: LineOut) -> @location(0) vec4<f32> {
+    let alpha = clamp(in.hw + 0.5 - abs(in.across), 0.0, 1.0);
+    if (alpha <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(in.color.rgb, in.color.a * alpha);
 }
 
 // Indicator series: one value per point (relative to the chunk origin; huge = gap).
@@ -185,9 +208,11 @@ fn vs_series(
     @builtin(instance_index) ii: u32,
     @location(0) a: f32,
     @location(1) b: f32,
-) -> VOut {
-    var out: VOut;
+) -> LineOut {
+    var out: LineOut;
     out.color = v.line_color;
+    out.hw = v.line.x;
+    out.across = 0.0;
     if (is_gap(a) || is_gap(b)) {
         out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
         return out;
@@ -203,9 +228,12 @@ fn vs_series(
     }
     let n = vec2<f32>(-d.y, d.x);
     let hw = v.line.x;
+    let r = hw + 1.0;
     let k = corner(vi % 6u);
-    let p = mix(s0 - d * hw, s1 + d * hw, k.x) + n * hw * (k.y * 2.0 - 1.0);
+    let side = k.y * 2.0 - 1.0;
+    let p = mix(s0 - d * hw, s1 + d * hw, k.x) + n * r * side;
     out.pos = vec4<f32>(p / half_vp, 0.0, 1.0);
+    out.across = r * side;
     return out;
 }
 
