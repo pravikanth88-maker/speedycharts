@@ -6,7 +6,9 @@
 
 pub mod math;
 
-pub use math::{CameraUniform, OrbitCamera, SurfaceMesh, SurfaceVertex, WireVertex, build_surface_mesh};
+pub use math::{
+    CameraUniform, OrbitCamera, SurfaceMesh, SurfaceVertex, WireVertex, build_surface_mesh,
+};
 
 use wgpu::util::DeviceExt;
 
@@ -286,23 +288,31 @@ impl SurfaceRenderer {
             self.style.skirt,
             self.style.skirt_color,
         )?;
-        self.vertex_buf = Some(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("surface3d-vb"),
-            contents: bytemuck::cast_slice(&mesh.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        }));
-        self.index_buf = Some(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("surface3d-ib"),
-            contents: bytemuck::cast_slice(&mesh.indices),
-            usage: wgpu::BufferUsages::INDEX,
-        }));
+        self.vertex_buf = Some(
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("surface3d-vb"),
+                    contents: bytemuck::cast_slice(&mesh.vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+        );
+        self.index_buf = Some(
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("surface3d-ib"),
+                    contents: bytemuck::cast_slice(&mesh.indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                }),
+        );
         self.index_count = mesh.indices.len() as u32;
         if !mesh.wire.is_empty() {
-            self.wire_buf = Some(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("surface3d-wb"),
-                contents: bytemuck::cast_slice(&mesh.wire),
-                usage: wgpu::BufferUsages::VERTEX,
-            }));
+            self.wire_buf = Some(self.device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("surface3d-wb"),
+                    contents: bytemuck::cast_slice(&mesh.wire),
+                    usage: wgpu::BufferUsages::VERTEX,
+                },
+            ));
             self.wire_count = mesh.wire.len() as u32;
         } else {
             self.wire_buf = None;
@@ -319,7 +329,8 @@ impl SurfaceRenderer {
             fog_color: self.style.background,
             params: [4.8, 10.5, self.style.glow_strength, self.style.ambient],
         };
-        self.queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
+        self.queue
+            .write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
 
         let frame = {
             use wgpu::CurrentSurfaceTexture as C;
@@ -336,10 +347,14 @@ impl SurfaceRenderer {
                 _ => return Err("could not acquire a surface texture".into()),
             }
         };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("surface3d-enc"),
-        });
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("surface3d-enc"),
+            });
         {
             let bg = self.style.background;
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {

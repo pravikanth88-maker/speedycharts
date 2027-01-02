@@ -233,7 +233,11 @@ pub fn build_surface_mesh(
         vertices.push(SurfaceVertex {
             pos: p,
             normal: normals[i],
-            color: [colors_rgb[i * 3], colors_rgb[i * 3 + 1], colors_rgb[i * 3 + 2]],
+            color: [
+                colors_rgb[i * 3],
+                colors_rgb[i * 3 + 1],
+                colors_rgb[i * 3 + 2],
+            ],
             glow,
         });
     }
@@ -284,7 +288,11 @@ pub fn build_surface_mesh(
             vertices.push(SurfaceVertex {
                 pos: [p[0], base_y, p[2]],
                 normal: n,
-                color: [skirt_color[0] * 0.55, skirt_color[1] * 0.55, skirt_color[2] * 0.55],
+                color: [
+                    skirt_color[0] * 0.55,
+                    skirt_color[1] * 0.55,
+                    skirt_color[2] * 0.55,
+                ],
                 glow: 0.0,
             });
         }
@@ -337,7 +345,18 @@ mod tests {
         let (cols, rows) = (5, 5);
         let heights = vec![0.25f32; cols * rows];
         let colors = vec![0.5f32; cols * rows * 3];
-        let mesh = build_surface_mesh(cols, rows, &heights, &colors, 0.2, -0.15, 2, true, [0.05, 0.07, 0.12]).unwrap();
+        let mesh = build_surface_mesh(
+            cols,
+            rows,
+            &heights,
+            &colors,
+            0.2,
+            -0.15,
+            2,
+            true,
+            [0.05, 0.07, 0.12],
+        )
+        .unwrap();
         assert!(mesh.vertices.len() > cols * rows);
         assert!(mesh.indices.len() > (cols - 1) * (rows - 1) * 6);
         assert!(!mesh.wire.is_empty());

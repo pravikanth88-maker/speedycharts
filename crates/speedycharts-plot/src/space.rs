@@ -408,7 +408,11 @@ fn stitch_arc_ring(arcs: &[Vec<Point>], indices: &[Value]) -> Vec<Point> {
     let mut out = Vec::new();
     for v in indices {
         let Some(raw) = v.as_i64() else { continue };
-        let (rev, idx) = if raw < 0 { (true, (!raw) as usize) } else { (false, raw as usize) };
+        let (rev, idx) = if raw < 0 {
+            (true, (!raw) as usize)
+        } else {
+            (false, raw as usize)
+        };
         let Some(seg) = arcs.get(idx) else { continue };
         if rev {
             for (k, p) in seg.iter().rev().enumerate() {
@@ -429,8 +433,10 @@ fn stitch_arc_ring(arcs: &[Vec<Point>], indices: &[Value]) -> Vec<Point> {
     out
 }
 
+type RawGeoFeature = (String, serde_json::Map<String, Value>, Vec<Vec<Point>>);
+
 /// Convert a TopoJSON Topology object (or its named object) into GeoJSON-like feature entries.
-fn expand_topojson(topo: &Value, object_name: Option<&str>) -> Res<Vec<(String, serde_json::Map<String, Value>, Vec<Vec<Point>>)>> {
+fn expand_topojson(topo: &Value, object_name: Option<&str>) -> Res<Vec<RawGeoFeature>> {
     let objects = topo
         .get("objects")
         .and_then(Value::as_object)
@@ -445,14 +451,15 @@ fn expand_topojson(topo: &Value, object_name: Option<&str>) -> Res<Vec<(String, 
             .ok_or("TopoJSON \"objects\" is empty")?,
     };
     let arcs = decode_topojson_arcs(topo);
-    let geoms: Vec<&Value> = if obj.get("type").and_then(Value::as_str) == Some("GeometryCollection") {
-        obj.get("geometries")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().collect())
-            .unwrap_or_default()
-    } else {
-        vec![obj]
-    };
+    let geoms: Vec<&Value> =
+        if obj.get("type").and_then(Value::as_str) == Some("GeometryCollection") {
+            obj.get("geometries")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().collect())
+                .unwrap_or_default()
+        } else {
+            vec![obj]
+        };
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
     let mut out = Vec::new();
     for g in geoms {
@@ -492,46 +499,50 @@ fn expand_topojson(topo: &Value, object_name: Option<&str>) -> Res<Vec<(String, 
 }
 
 /// Extract lands from GeoJSON FeatureCollection or TopoJSON Topology.
-fn parse_geo_features(g: &Value, wanted: &[String], key_opt: Option<&str>, object_opt: Option<&str>) -> Res<Vec<Land>> {
+fn parse_geo_features(
+    g: &Value,
+    wanted: &[String],
+    key_opt: Option<&str>,
+    object_opt: Option<&str>,
+) -> Res<Vec<Land>> {
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
-    let raw: Vec<(String, serde_json::Map<String, Value>, Vec<Vec<Point>>)> =
-        if g.get("type").and_then(Value::as_str) == Some("Topology") {
-            expand_topojson(g, object_opt)?
-        } else {
-            let list = g
-                .get("features")
-                .and_then(Value::as_array)
-                .ok_or("geo must be a GeoJSON FeatureCollection or TopoJSON Topology")?;
-            let mut out = Vec::new();
-            for f in list {
-                let id = f.get("id").map(text).unwrap_or_default();
-                let props = f
-                    .get("properties")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                let Some(geo) = f.get("geometry") else {
-                    continue;
-                };
-                let c = geo.get("coordinates").and_then(Value::as_array);
-                let rings: Vec<Vec<Point>> = match geo.get("type").and_then(Value::as_str) {
-                    Some("Polygon") => c.into_iter().flatten().map(ring).collect(),
-                    Some("MultiPolygon") => c
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_array)
-                        .flatten()
-                        .map(ring)
-                        .collect(),
-                    _ => continue,
-                };
-                let rings: Vec<_> = rings.into_iter().filter(|r| r.len() > 2).collect();
-                if !rings.is_empty() {
-                    out.push((id, props, rings));
-                }
+    let raw: Vec<RawGeoFeature> = if g.get("type").and_then(Value::as_str) == Some("Topology") {
+        expand_topojson(g, object_opt)?
+    } else {
+        let list = g
+            .get("features")
+            .and_then(Value::as_array)
+            .ok_or("geo must be a GeoJSON FeatureCollection or TopoJSON Topology")?;
+        let mut out = Vec::new();
+        for f in list {
+            let id = f.get("id").map(text).unwrap_or_default();
+            let props = f
+                .get("properties")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let Some(geo) = f.get("geometry") else {
+                continue;
+            };
+            let c = geo.get("coordinates").and_then(Value::as_array);
+            let rings: Vec<Vec<Point>> = match geo.get("type").and_then(Value::as_str) {
+                Some("Polygon") => c.into_iter().flatten().map(ring).collect(),
+                Some("MultiPolygon") => c
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .map(ring)
+                    .collect(),
+                _ => continue,
+            };
+            let rings: Vec<_> = rings.into_iter().filter(|r| r.len() > 2).collect();
+            if !rings.is_empty() {
+                out.push((id, props, rings));
             }
-            out
-        };
+        }
+        out
+    };
 
     // Choose the property (or feature id) matching most wanted names, unless `key` specifies it.
     let key = key_opt.map(String::from).or_else(|| {
@@ -542,14 +553,24 @@ fn parse_geo_features(g: &Value, wanted: &[String], key_opt: Option<&str>, objec
                 *score.entry(k).or_default() += usize::from(hit);
             }
         }
-        score.into_iter().max_by_key(|p| p.1).filter(|p| p.1 > 0).map(|p| p.0.clone())
+        score
+            .into_iter()
+            .max_by_key(|p| p.1)
+            .filter(|p| p.1 > 0)
+            .map(|p| p.0.clone())
     });
     let out: Vec<Land> = raw
         .into_iter()
         .map(|(id, props, rings)| {
             let name = key
                 .as_ref()
-                .and_then(|k| if k == "id" { (!id.is_empty()).then_some(id.clone()) } else { props.get(k).map(text) })
+                .and_then(|k| {
+                    if k == "id" {
+                        (!id.is_empty()).then_some(id.clone())
+                    } else {
+                        props.get(k).map(text)
+                    }
+                })
                 .unwrap_or_else(|| {
                     props
                         .get("name")
@@ -606,15 +627,22 @@ impl Projection {
             Self::Equirectangular => (lon, lat),
             Self::Mercator => {
                 let lat_c = lat.clamp(-85.0511, 85.0511).to_radians();
-                (lon.to_radians(), ((std::f64::consts::FRAC_PI_4 + lat_c / 2.0).tan()).ln())
+                (
+                    lon.to_radians(),
+                    ((std::f64::consts::FRAC_PI_4 + lat_c / 2.0).tan()).ln(),
+                )
             }
             Self::NaturalEarth => {
                 let phi = lat.clamp(-90.0, 90.0).to_radians();
                 let lam = lon.to_radians();
                 let p2 = phi * phi;
                 let p4 = p2 * p2;
-                let x = lam * (0.8707 - 0.131979 * p2 + p4 * (-0.013791 + p4 * (0.003971 * p2 - 0.001529 * p4)));
-                let y = phi * (1.007226 + p2 * (0.015085 + p4 * (-0.044475 + 0.028874 * p2 - 0.005916 * p4)));
+                let x = lam
+                    * (0.8707 - 0.131979 * p2
+                        + p4 * (-0.013791 + p4 * (0.003971 * p2 - 0.001529 * p4)));
+                let y = phi
+                    * (1.007226
+                        + p2 * (0.015085 + p4 * (-0.044475 + 0.028874 * p2 - 0.005916 * p4)));
                 (x, y)
             }
         }
@@ -630,7 +658,8 @@ fn project_with(
     if proj == Projection::Equirectangular {
         let (x0, x1) =
             extent(p.clone().map(|p| p.0)).ok_or("there is no longitude and latitude to place")?;
-        let (y0, y1) = extent(p.map(|p| p.1)).ok_or("there is no longitude and latitude to place")?;
+        let (y0, y1) =
+            extent(p.map(|p| p.1)).ok_or("there is no longitude and latitude to place")?;
         if x0 < -360.0 || x1 > 360.0 || y0 < -90.0 || y1 > 90.0 {
             return Err("longitudes must be within ±360 and latitudes within ±90 degrees".into());
         }
@@ -653,10 +682,10 @@ fn project_with(
             y_right: None,
         });
     }
-    let (x0, x1) = extent(p.clone().map(|q| proj.apply(q.0, q.1).0))
-        .ok_or("there is no geometry to place")?;
-    let (y0, y1) = extent(p.map(|q| proj.apply(q.0, q.1).1))
-        .ok_or("there is no geometry to place")?;
+    let (x0, x1) =
+        extent(p.clone().map(|q| proj.apply(q.0, q.1).0)).ok_or("there is no geometry to place")?;
+    let (y0, y1) =
+        extent(p.map(|q| proj.apply(q.0, q.1).1)).ok_or("there is no geometry to place")?;
     let (w, h) = ((x1 - x0).max(1e-6), (y1 - y0).max(1e-6));
     let k = (room.w() / w).min(room.h() / h) * 0.97;
     let c = room.mid();
@@ -719,11 +748,10 @@ pub fn choropleth(s: &Spec, sc: &mut Scene) -> Res<()> {
         return Err("a map needs its shapes: pass a GeoJSON/TopoJSON object as \"geo\" or register one with \"geoRef\"".into());
     }
     let proj = Projection::named(s.str("projection"));
-    let domain_opt = s
-        .o
-        .get("domain")
-        .and_then(Value::as_array)
-        .and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
+    let domain_opt =
+        s.o.get("domain")
+            .and_then(Value::as_array)
+            .and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
     let (lo, hi) = domain_opt.unwrap_or_else(|| extent(v.iter().copied()).unwrap_or((0.0, 1.0)));
     let mode = s.str("scaleMode").unwrap_or("auto");
     let th = sc.theme.clone();
@@ -775,14 +803,54 @@ pub fn choropleth(s: &Spec, sc: &mut Scene) -> Res<()> {
             continue;
         }
         match row(l) {
-            Some(i) => draw_land(sc, &f, proj, l, color(v[i]), th.bg, 0.8, format!("{}: {}", l.name, fmt(v[i])), Some(v[i])),
-            None => draw_land(sc, &f, proj, l, missing_color, th.bg, 0.8, format!("{}: no data", l.name), None),
+            Some(i) => draw_land(
+                sc,
+                &f,
+                proj,
+                l,
+                color(v[i]),
+                th.bg,
+                0.8,
+                format!("{}: {}", l.name, fmt(v[i])),
+                Some(v[i]),
+            ),
+            None => draw_land(
+                sc,
+                &f,
+                proj,
+                l,
+                missing_color,
+                th.bg,
+                0.8,
+                format!("{}: no data", l.name),
+                None,
+            ),
         }
     }
     for l in deferred {
         match row(l) {
-            Some(i) => draw_land(sc, &f, proj, l, color(v[i]), selected_color, 2.4, format!("{}: {}", l.name, fmt(v[i])), Some(v[i])),
-            None => draw_land(sc, &f, proj, l, missing_color, selected_color, 2.4, format!("{}: no data", l.name), None),
+            Some(i) => draw_land(
+                sc,
+                &f,
+                proj,
+                l,
+                color(v[i]),
+                selected_color,
+                2.4,
+                format!("{}: {}", l.name, fmt(v[i])),
+                Some(v[i]),
+            ),
+            None => draw_land(
+                sc,
+                &f,
+                proj,
+                l,
+                missing_color,
+                selected_color,
+                2.4,
+                format!("{}: no data", l.name),
+                None,
+            ),
         }
     }
     let lost = names

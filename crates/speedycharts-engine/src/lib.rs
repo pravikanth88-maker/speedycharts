@@ -799,9 +799,18 @@ impl Engine {
         if b.is_empty() {
             return None;
         }
-        let i = b.time.partition_point(|&x| (x as f64) <= t).checked_sub(1)?;
+        let i = b
+            .time
+            .partition_point(|&x| (x as f64) <= t)
+            .checked_sub(1)?;
         let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-        let num = |v: f64| if v.is_finite() { format!("{v}") } else { "null".into() };
+        let num = |v: f64| {
+            if v.is_finite() {
+                format!("{v}")
+            } else {
+                "null".into()
+            }
+        };
         let mut studies = Vec::new();
         for s in &self.studies {
             let vals: Vec<String> = s
@@ -809,7 +818,11 @@ impl Engine {
                 .iter()
                 .map(|c| c.get(i).copied().map(num).unwrap_or_else(|| "null".into()))
                 .collect();
-            studies.push(format!(r#"{{"title":"{}","values":[{}]}}"#, esc(&s.title()), vals.join(",")));
+            studies.push(format!(
+                r#"{{"title":"{}","values":[{}]}}"#,
+                esc(&s.title()),
+                vals.join(",")
+            ));
         }
         Some(format!(
             r#"{{"time":{},"index":{},"open":{},"high":{},"low":{},"close":{},"volume":{},"studies":[{}]}}"#,

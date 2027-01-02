@@ -36,7 +36,8 @@ pub fn plot_svg(json: &str) -> Result<String, JsError> {
 /// Register a GeoJSON FeatureCollection or TopoJSON Topology under `name` for reuse via `geoRef`.
 #[wasm_bindgen(js_name = registerGeo)]
 pub fn register_geo(name: &str, json: &str) -> Result<(), JsError> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
     speedycharts_plot::register_geo(name, v);
     Ok(())
 }

@@ -1,7 +1,11 @@
 //! Bars, lines, areas and their relatives.
 
-use crate::axes::{Area, Dom, Frame, draw_bands, draw_ref_lines, extent, frame, frame_dual, head, named};
-use crate::scene::{Align, CrosshairPoint, CrosshairSeries, HitInfo, Point, Scene, SeriesMeta, fit, text_width};
+use crate::axes::{
+    Area, Dom, Frame, draw_bands, draw_ref_lines, extent, frame, frame_dual, head, named,
+};
+use crate::scene::{
+    Align, CrosshairPoint, CrosshairSeries, HitInfo, Point, Scene, SeriesMeta, fit, text_width,
+};
 use crate::spec::{Kind, Matrix, Res, Series, Spec, date_text, fmt, parse_time, unique};
 
 pub fn x_text(s: &Series, x: f64) -> String {
@@ -108,7 +112,11 @@ pub fn dots_dual(
             } else {
                 color(i).alpha(0.0)
             };
-            let pt = if is_right { f.at_right(p.0, p.1) } else { f.at(p.0, p.1) };
+            let pt = if is_right {
+                f.at_right(p.0, p.1)
+            } else {
+                f.at(p.0, p.1)
+            };
             let xl = x_text(s, p.0);
             sc.circle_hit(
                 pt,
@@ -228,7 +236,11 @@ fn lines(s: &Spec, sc: &mut Scene, join: Join, fill: bool) -> Res<()> {
     let x_dom = if let (None, Some(lo), Some(hi)) = (&d.cats, x_min_opt, x_max_opt)
         && hi > lo
     {
-        if is_time { Dom::Time(lo, hi) } else { Dom::Num(lo, hi) }
+        if is_time {
+            Dom::Time(lo, hi)
+        } else {
+            Dom::Num(lo, hi)
+        }
     } else {
         Dom::of_x(
             d.kind,
@@ -243,7 +255,8 @@ fn lines(s: &Spec, sc: &mut Scene, join: Join, fill: bool) -> Res<()> {
     draw_bands(sc, s, &f);
 
     let join = if s.flag("smooth") { Join::Smooth } else { join };
-    let mut visible_lines: Vec<(String, Vec<(f64, f64, usize)>)> = Vec::new();
+    type VisibleLine = (String, Vec<(f64, f64, usize)>);
+    let mut visible_lines: Vec<VisibleLine> = Vec::new();
     let mut crosshair_data: Vec<CrosshairSeries> = Vec::new();
     let mut series_meta: Vec<SeriesMeta> = Vec::new();
 
@@ -262,7 +275,11 @@ fn lines(s: &Spec, sc: &mut Scene, join: Join, fill: bool) -> Res<()> {
         let col = series_colors[i];
         let dashed = is_dashed(name);
         let map_pt = |p: (f64, f64)| {
-            if right { f.at_right(p.0, p.1) } else { f.at(p.0, p.1) }
+            if right {
+                f.at_right(p.0, p.1)
+            } else {
+                f.at(p.0, p.1)
+            }
         };
         for run in runs(l, span_gaps) {
             let px: Vec<Point> = run.iter().map(|p| map_pt(*p)).collect();
@@ -275,7 +292,11 @@ fn lines(s: &Spec, sc: &mut Scene, join: Join, fill: bool) -> Res<()> {
                 sc.circle(px[0], 3.0, col, None);
             }
             if fill && px.len() > 1 {
-                let y_ax = if right { f.y_right.as_ref().unwrap_or(&f.y) } else { &f.y };
+                let y_ax = if right {
+                    f.y_right.as_ref().unwrap_or(&f.y)
+                } else {
+                    &f.y
+                };
                 let base = y_ax.at(0.0).clamp(f.area.t, f.area.b);
                 let mut p = px.clone();
                 p.push((px[px.len() - 1].0, base));
@@ -286,7 +307,11 @@ fn lines(s: &Spec, sc: &mut Scene, join: Join, fill: bool) -> Res<()> {
         }
         // Downsample crosshair points cleanly so huge series stay fast.
         let finite: Vec<(f64, f64)> = {
-            let mut tmp: Vec<(f64, f64)> = l.iter().filter(|p| p.1.is_finite()).map(|p| (p.0, p.1)).collect();
+            let mut tmp: Vec<(f64, f64)> = l
+                .iter()
+                .filter(|p| p.1.is_finite())
+                .map(|p| (p.0, p.1))
+                .collect();
             tmp.sort_by(|a, b| a.0.total_cmp(&b.0));
             tmp
         };
@@ -975,7 +1000,18 @@ pub fn pareto(s: &Spec, sc: &mut Scene) -> Res<()> {
             fmt(v / total * 100.0),
             fmt(sum / total * 100.0)
         );
-        bar_at(sc, &f, false, i, 0.08, 0.92, (0.0, *v), s.color(0), share, None);
+        bar_at(
+            sc,
+            &f,
+            false,
+            i,
+            0.08,
+            0.92,
+            (0.0, *v),
+            s.color(0),
+            share,
+            None,
+        );
         p.push(f.at(i as f64, sum));
     }
     sc.line(&p, s.color(1), 2.0);

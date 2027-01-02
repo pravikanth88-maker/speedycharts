@@ -512,7 +512,9 @@ impl Scene {
                         title(tip)
                     )
                 }
-                Mark::Circle { x, y, r, fill, tip, .. } => {
+                Mark::Circle {
+                    x, y, r, fill, tip, ..
+                } => {
                     write!(
                         o,
                         r#"<circle cx="{x}" cy="{y}" r="{r}" fill="{}">{}</circle>"#,

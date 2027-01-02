@@ -33,20 +33,32 @@ pub async fn create_surface_3d(
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::BROWSER_WEBGPU;
         let probe = wgpu::Instance::new(desc);
-        if probe.request_adapter(&wgpu::RequestAdapterOptions::default()).await.is_ok() {
+        if probe
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+            .is_ok()
+        {
             let mut desc2 = wgpu::InstanceDescriptor::new_without_display_handle();
             desc2.backends = wgpu::Backends::BROWSER_WEBGPU;
             let inst = wgpu::Instance::new(desc2);
-            let surf = inst.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone())).map_err(err)?;
-            let renderer = SurfaceRenderer::new(&inst, surf, width, height).await.map_err(err)?;
+            let surf = inst
+                .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+                .map_err(err)?;
+            let renderer = SurfaceRenderer::new(&inst, surf, width, height)
+                .await
+                .map_err(err)?;
             return Ok(Surface3DHandle { renderer });
         }
     }
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = wgpu::Backends::GL;
     let inst = wgpu::Instance::new(desc);
-    let surf = inst.create_surface(wgpu::SurfaceTarget::Canvas(canvas)).map_err(err)?;
-    let renderer = SurfaceRenderer::new(&inst, surf, width, height).await.map_err(err)?;
+    let surf = inst
+        .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+        .map_err(err)?;
+    let renderer = SurfaceRenderer::new(&inst, surf, width, height)
+        .await
+        .map_err(err)?;
     Ok(Surface3DHandle { renderer })
 }
 

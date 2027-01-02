@@ -28,7 +28,10 @@ pub mod spec;
 pub mod stats;
 mod tree;
 
-pub use scene::{Align, Color, CrosshairPoint, CrosshairSeries, HitInfo, Mark, PlotMeta, Scene, SeriesMeta, Theme};
+pub use scene::{
+    Align, Color, CrosshairPoint, CrosshairSeries, HitInfo, Mark, PlotMeta, Scene, SeriesMeta,
+    Theme,
+};
 use serde_json::{Value, json};
 use spec::{Res, Spec, Table};
 use std::collections::HashMap;
@@ -146,7 +149,8 @@ pub fn draw(v: &Value) -> Res<Scene> {
             .clamp(160.0, 4000.0)
             .round()
     };
-    let theme = Theme::named(o.get("theme").and_then(Value::as_str).unwrap_or("dark")).with_overrides(&o);
+    let theme =
+        Theme::named(o.get("theme").and_then(Value::as_str).unwrap_or("dark")).with_overrides(&o);
     let mut sc = Scene::new(side("width", 900.0), side("height", 540.0), theme.clone());
     let s = Spec {
         t: Table::parse(&data)?,

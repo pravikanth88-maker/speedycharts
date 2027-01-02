@@ -256,6 +256,12 @@ importers:
         specifier: ^7.1.2
         version: 7.1.2
 
+  packages/grid:
+    devDependencies:
+      typescript:
+        specifier: ^7.1.2
+        version: 7.1.2
+
   packages/react:
     dependencies:
       '@speedycharts/chart':

@@ -155,16 +155,19 @@ function trace(ctx: CanvasRenderingContext2D, m: Extract<PlotMark, { kind: "path
   }
 }
 
-/** Paint a scene over the whole canvas; `scale` is canvas pixels per scene unit. */
-export function paintPlot(canvas: HTMLCanvasElement, scene: PlotScene, scale = globalThis.devicePixelRatio || 1): void {
+/** Paint a scene over the whole canvas; `scale` is canvas pixels per scene unit (min 2x for crisp lines/text). */
+export function paintPlot(canvas: HTMLCanvasElement, scene: PlotScene, scale = Math.max(2, globalThis.devicePixelRatio || 1)): void {
   canvas.width = Math.round(scene.width * scale);
   canvas.height = Math.round(scene.height * scale);
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
   ctx.fillStyle = scene.theme.bg;
   ctx.fillRect(0, 0, scene.width, scene.height);
   ctx.lineJoin = "round";
+  ctx.lineCap = "round";
   ctx.textBaseline = "middle";
   for (const m of scene.marks) {
     if (m.kind === "text") {
@@ -335,7 +338,7 @@ export function mountPlot(container: HTMLElement, initialSpec: PlotSpec, opts: M
     try {
       scene = apiRef.draw(merged);
       paintPlot(canvas, scene);
-      const scale = globalThis.devicePixelRatio || 1;
+      const scale = Math.max(2, globalThis.devicePixelRatio || 1);
       overlay.width = Math.round(scene.width * scale);
       overlay.height = Math.round(scene.height * scale);
       tipEl.style.background = scene.theme.bg;
@@ -388,7 +391,7 @@ export function mountPlot(container: HTMLElement, initialSpec: PlotSpec, opts: M
 
     const p = scene.plot;
     if (opts.crosshair && p?.crosshair?.length && x >= p.left && x <= p.right && y >= p.top && y <= p.bottom) {
-      const scale = globalThis.devicePixelRatio || 1;
+      const scale = Math.max(2, globalThis.devicePixelRatio || 1);
       const ctx = overlay.getContext("2d");
       if (ctx) {
         ctx.setTransform(scale, 0, 0, scale, 0, 0);

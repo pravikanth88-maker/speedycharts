@@ -382,7 +382,12 @@ pub fn frame_dual(
     let title = |k: &str| s.str(k).map(String::from);
     let (xt, yt, yrt) = (title("xTitle"), title("yTitle"), title("yRightTitle"));
     let mut a = Area {
-        t: room.t + if yt.is_some() || yrt.is_some() { 18.0 } else { 4.0 },
+        t: room.t
+            + if yt.is_some() || yrt.is_some() {
+                18.0
+            } else {
+                4.0
+            },
         b: room.b - if xt.is_some() { 38.0 } else { 20.0 },
         ..room
     };
@@ -569,18 +574,40 @@ pub fn draw_bands(sc: &mut Scene, s: &Spec, f: &Frame) {
             let (p0, p1) = (ax.at(from_v), ax.at(to_v));
             let (x0, x1) = (p0.min(p1).max(f.area.l), p0.max(p1).min(f.area.r));
             if x1 > x0 {
-                sc.rect((x0, f.area.t), (x1, f.area.b), fill, label.map(String::from));
+                sc.rect(
+                    (x0, f.area.t),
+                    (x1, f.area.b),
+                    fill,
+                    label.map(String::from),
+                );
                 if let Some(lab) = label {
-                    sc.text(((x0 + x1) / 2.0, f.area.t + 9.0), fit(lab, 10.0, x1 - x0 - 4.0), 10.0, Align::Center, th.muted);
+                    sc.text(
+                        ((x0 + x1) / 2.0, f.area.t + 9.0),
+                        fit(lab, 10.0, x1 - x0 - 4.0),
+                        10.0,
+                        Align::Center,
+                        th.muted,
+                    );
                 }
             }
         } else {
             let (p0, p1) = (ax.at(from_v), ax.at(to_v));
             let (y0, y1) = (p0.min(p1).max(f.area.t), p0.max(p1).min(f.area.b));
             if y1 > y0 {
-                sc.rect((f.area.l, y0), (f.area.r, y1), fill, label.map(String::from));
+                sc.rect(
+                    (f.area.l, y0),
+                    (f.area.r, y1),
+                    fill,
+                    label.map(String::from),
+                );
                 if let Some(lab) = label {
-                    sc.text((f.area.l + 6.0, (y0 + y1) / 2.0), lab, 10.0, Align::Left, th.muted);
+                    sc.text(
+                        (f.area.l + 6.0, (y0 + y1) / 2.0),
+                        lab,
+                        10.0,
+                        Align::Left,
+                        th.muted,
+                    );
                 }
             }
         }
@@ -611,7 +638,11 @@ pub fn draw_ref_lines(sc: &mut Scene, s: &Spec, f: &Frame) {
             .and_then(Color::parse)
             .unwrap_or(th.muted);
         let dash = o.get("dash").and_then(|v| v.as_bool()).unwrap_or(true);
-        let width = o.get("width").and_then(|v| v.as_f64()).unwrap_or(1.2).clamp(0.5, 6.0);
+        let width = o
+            .get("width")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.2)
+            .clamp(0.5, 6.0);
         let label = o.get("label").and_then(|v| v.as_str());
         if axis_name == "x" {
             let px = ax.at(val);

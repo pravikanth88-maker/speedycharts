@@ -982,7 +982,9 @@ impl Engine {
                             free = x + 14.0 + m.text.chars().count() as f64 * 7.0;
                         }
                     }
-                    crate::MarkKind::ArrowUp | crate::MarkKind::ArrowDown | crate::MarkKind::Dot => {
+                    crate::MarkKind::ArrowUp
+                    | crate::MarkKind::ArrowDown
+                    | crate::MarkKind::Dot => {
                         let Some(ps) = ps_opt else { continue };
                         let anchor = m.price.unwrap_or_else(|| match m.kind {
                             crate::MarkKind::ArrowUp => self.source.bars.low[i],

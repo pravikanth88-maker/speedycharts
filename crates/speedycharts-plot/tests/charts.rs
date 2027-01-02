@@ -467,12 +467,19 @@ fn topojson_projections_geo_cache_and_selected_highlight() {
             .marks
             .iter()
             .filter_map(|m| match m {
-                Mark::Path { hit: Some(h), width, .. } if h.feature_name.is_some() => Some((h.feature_name.clone().unwrap(), *width)),
+                Mark::Path {
+                    hit: Some(h),
+                    width,
+                    ..
+                } if h.feature_name.is_some() => Some((h.feature_name.clone().unwrap(), *width)),
                 _ => None,
             })
             .collect();
         assert_eq!(hits.len(), 2, "{proj}");
-        assert!(hits.iter().any(|(n, w)| n == "Alpha" && *w > 2.0), "selected border missing on {proj}");
+        assert!(
+            hits.iter().any(|(n, w)| n == "Alpha" && *w > 2.0),
+            "selected border missing on {proj}"
+        );
     }
     assert!(speedycharts_plot::unregister_geo("test_topo"));
 }

@@ -805,8 +805,17 @@ impl ChartEngine {
                     Some("dot" | "shock") => MarkKind::Dot,
                     _ => MarkKind::Flag,
                 };
-                let price = v.get("price").and_then(|x| x.as_f64()).filter(|p| p.is_finite());
-                Some(Mark { time, text, color, kind, price })
+                let price = v
+                    .get("price")
+                    .and_then(|x| x.as_f64())
+                    .filter(|p| p.is_finite());
+                Some(Mark {
+                    time,
+                    text,
+                    color,
+                    kind,
+                    price,
+                })
             })
             .collect();
         self.engine.set_marks(marks);
@@ -828,7 +837,12 @@ impl ChartEngine {
                     .into();
                 let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").into();
                 let dashed = v.get("dashed").and_then(|x| x.as_bool()).unwrap_or(true);
-                Some(PriceLine { price, color, title, dashed })
+                Some(PriceLine {
+                    price,
+                    color,
+                    title,
+                    dashed,
+                })
             })
             .collect();
         self.engine.set_price_lines(lines);
