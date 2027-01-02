@@ -8,6 +8,8 @@
 //! module only creates the engine and runs frames. See docs/ARCHITECTURE.md section 3.
 
 #[cfg(target_arch = "wasm32")]
+mod plot_bridge;
+#[cfg(target_arch = "wasm32")]
 mod web;
 
 pub mod catalog;

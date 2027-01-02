@@ -155,6 +155,82 @@ function trace(ctx: CanvasRenderingContext2D, m: Extract<PlotMark, { kind: "path
   }
 }
 
+let gpuModPromise: Promise<{ renderPlotSceneGpu(json: string, scale: number): Promise<{ bitmap: ImageBitmap; backend: string; msaa: number }> } | null> | null = null;
+let gpuQueue: Promise<unknown> = Promise.resolve();
+let gpuFailed = false;
+
+function loadGpuPlotModule() {
+  if (gpuFailed) return Promise.resolve(null);
+  gpuModPromise ??= import("./wasm/speedycharts_wasm.js")
+    .then(async (m) => {
+      await m.default();
+      return {
+        renderPlotSceneGpu: (json: string, scale: number) =>
+          (m as unknown as { renderPlotSceneGpu(j: string, s: number): Promise<{ bitmap: ImageBitmap; backend: string; msaa: number }> }).renderPlotSceneGpu(json, scale),
+      };
+    })
+    .catch(() => {
+      gpuFailed = true;
+      return null;
+    });
+  return gpuModPromise;
+}
+
+/**
+ * Paint a `PlotScene` on the shared WebGPU/WebGL2 device (4x MSAA on WebGPU,
+ * capsule SDF `fs_seg` anti-aliasing on both backends), compositing crisp text
+ * marks on top. Falls back cleanly to `paintPlot` (Canvas 2D) if unavailable.
+ */
+export async function paintPlotGpu(
+  canvas: HTMLCanvasElement,
+  scene: PlotScene,
+  scale = globalThis.devicePixelRatio || 1,
+): Promise<{ gpu: boolean; backend: string; msaa: number }> {
+  const mod = await loadGpuPlotModule();
+  if (!mod) {
+    paintPlot(canvas, scene, scale);
+    return { gpu: false, backend: "Canvas2D", msaa: 1 };
+  }
+  const run = async (): Promise<{ gpu: boolean; backend: string; msaa: number }> => {
+    try {
+      const res = await mod.renderPlotSceneGpu(JSON.stringify(scene), scale);
+      canvas.width = res.bitmap.width;
+      canvas.height = res.bitmap.height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        res.bitmap.close();
+        return { gpu: false, backend: "Canvas2D", msaa: 1 };
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(res.bitmap, 0, 0);
+      res.bitmap.close();
+      // Draw crisp text labels at exact pixel scale on top of the GPU-rendered geometry.
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      ctx.textBaseline = "middle";
+      for (const m of scene.marks) {
+        if (m.kind === "text") {
+          ctx.font = `${m.bold ? 600 : 400} ${m.size}px system-ui, "Segoe UI", sans-serif`;
+          ctx.textAlign = m.align;
+          ctx.fillStyle = m.color;
+          ctx.fillText(m.text, m.x, m.y);
+        }
+      }
+      (globalThis as unknown as { __SPEEDY_GPU_PLOT__?: { backend: string; msaa: number } }).__SPEEDY_GPU_PLOT__ = {
+        backend: res.backend,
+        msaa: res.msaa,
+      };
+      return { gpu: true, backend: res.backend, msaa: res.msaa };
+    } catch {
+      paintPlot(canvas, scene, scale);
+      return { gpu: false, backend: "Canvas2D", msaa: 1 };
+    }
+  };
+  const job = gpuQueue.then(run, run);
+  gpuQueue = job.catch(() => {});
+  return job;
+}
+
 /** Paint a scene over the whole canvas; `scale` is canvas pixels per scene unit (min 2x for crisp lines/text). */
 export function paintPlot(canvas: HTMLCanvasElement, scene: PlotScene, scale = Math.max(2, globalThis.devicePixelRatio || 1)): void {
   canvas.width = Math.round(scene.width * scale);
@@ -336,14 +412,15 @@ export function mountPlot(container: HTMLElement, initialSpec: PlotSpec, opts: M
       ...(xMin !== null && xMax !== null ? { xMin, xMax } : { xMin: undefined, xMax: undefined }),
     };
     try {
-      scene = apiRef.draw(merged);
-      paintPlot(canvas, scene);
-      const scale = Math.max(2, globalThis.devicePixelRatio || 1);
-      overlay.width = Math.round(scene.width * scale);
-      overlay.height = Math.round(scene.height * scale);
-      tipEl.style.background = scene.theme.bg;
-      tipEl.style.color = scene.theme.text;
-      tipEl.style.border = `1px solid ${scene.theme.grid}`;
+      const nextScene = apiRef.draw(merged);
+      scene = nextScene;
+      const scale = globalThis.devicePixelRatio || 1;
+      void paintPlotGpu(canvas, nextScene, scale);
+      overlay.width = Math.round(nextScene.width * scale);
+      overlay.height = Math.round(nextScene.height * scale);
+      tipEl.style.background = nextScene.theme.bg;
+      tipEl.style.color = nextScene.theme.text;
+      tipEl.style.border = `1px solid ${nextScene.theme.grid}`;
       paintLegend();
     } catch (e) {
       opts.onError?.(e instanceof Error ? e : new Error(String(e)));
@@ -391,7 +468,7 @@ export function mountPlot(container: HTMLElement, initialSpec: PlotSpec, opts: M
 
     const p = scene.plot;
     if (opts.crosshair && p?.crosshair?.length && x >= p.left && x <= p.right && y >= p.top && y <= p.bottom) {
-      const scale = Math.max(2, globalThis.devicePixelRatio || 1);
+      const scale = globalThis.devicePixelRatio || 1;
       const ctx = overlay.getContext("2d");
       if (ctx) {
         ctx.setTransform(scale, 0, 0, scale, 0, 0);

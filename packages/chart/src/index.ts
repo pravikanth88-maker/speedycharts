@@ -73,7 +73,7 @@ export { loadFormulas } from "./formula";
 export type { FormulaError, FormulaInfo, FormulasApi, SymbolBook } from "./formula";
 export { createSurface3D } from "./surface3d";
 export type { Surface3DHandle, Surface3DOptions, Surface3DStyle } from "./surface3d";
-export { loadPlots, mountPlot, paintPlot, plotHit, plotTip } from "./plots";
+export { loadPlots, mountPlot, paintPlot, paintPlotGpu, plotHit, plotTip } from "./plots";
 export type {
   MountPlotOptions,
   MountedPlot,

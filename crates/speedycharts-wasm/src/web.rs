@@ -914,6 +914,131 @@ impl ChartEngine {
     }
 }
 
+thread_local! {
+    /// Single reusable OffscreenCanvas + Renderer shared by every Cartesian plot
+    /// rendered on the GPU (prevents per-chart WebGL/WebGPU context exhaustion).
+    static PLOT_SURFACE: std::cell::RefCell<Option<(web_sys::OffscreenCanvas, Renderer)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+async fn ensure_plot_renderer() -> Result<(), JsValue> {
+    let alive = PLOT_SURFACE.with_borrow(|slot| {
+        slot.as_ref()
+            .is_some_and(|(_, r)| r.device_lost().is_none())
+    });
+    if alive {
+        return Ok(());
+    }
+    PLOT_SURFACE.set(None);
+    let canvas = web_sys::OffscreenCanvas::new(16, 16)?;
+    let target = Target::Offscreen(canvas.clone());
+    // Reuse the shared WebGPU device if already created by a trading chart.
+    let shared = GPU
+        .with_borrow(|g| g.clone())
+        .filter(|(_, gpu)| !gpu.is_lost());
+    let renderer = if let Some((instance, gpu)) = shared {
+        let surface = instance
+            .create_surface(target.surface_target())
+            .map_err(err)?;
+        Renderer::with_gpu(&gpu, surface, 16, 16).map_err(err)?
+    } else {
+        let usable = if webgpu_exposed() {
+            let probe = instance_for(wgpu::Backends::BROWSER_WEBGPU);
+            probe
+                .request_adapter(&wgpu::RequestAdapterOptions::default())
+                .await
+                .is_ok()
+        } else {
+            false
+        };
+        if usable {
+            let instance = instance_for(wgpu::Backends::BROWSER_WEBGPU);
+            let surface = instance
+                .create_surface(target.surface_target())
+                .map_err(err)?;
+            let gpu = Gpu::request(&instance, &surface).await.map_err(err)?;
+            let r = Renderer::with_gpu(&gpu, surface, 16, 16).map_err(err)?;
+            GPU.set(Some((instance, gpu)));
+            r
+        } else {
+            let instance = instance_for(wgpu::Backends::GL);
+            let surface = instance
+                .create_surface(target.surface_target())
+                .map_err(err)?;
+            Renderer::new(&instance, surface, 16, 16)
+                .await
+                .map_err(err)?
+        }
+    };
+    PLOT_SURFACE.set(Some((canvas, renderer)));
+    Ok(())
+}
+
+/// Render a `PlotScene` JSON payload on the shared WebGPU/WebGL2 device
+/// (4x MSAA on WebGPU, capsule SDF `fs_seg` anti-aliasing on both backends)
+/// and return `{ bitmap: ImageBitmap, backend: string, msaa: number }`.
+#[wasm_bindgen(js_name = renderPlotSceneGpu)]
+pub async fn render_plot_scene_gpu(scene_json: String, scale: f32) -> Result<JsValue, JsValue> {
+    let val: serde_json::Value = serde_json::from_str(&scene_json).map_err(err)?;
+    let (batch, pw, ph) =
+        crate::plot_bridge::batch_from_scene_json(&val, scale.max(1.0)).map_err(err)?;
+    ensure_plot_renderer().await?;
+    let (bitmap, backend, msaa) = PLOT_SURFACE.with_borrow_mut(|slot| -> Result<_, JsValue> {
+        let Some((canvas, renderer)) = slot.as_mut() else {
+            return Err(JsValue::from_str("GPU plot surface unavailable"));
+        };
+        if canvas.width() != pw || canvas.height() != ph {
+            canvas.set_width(pw);
+            canvas.set_height(ph);
+            renderer.resize(pw, ph);
+        }
+        renderer.render_plot_batch(&batch).map_err(err)?;
+        let bitmap = canvas.transfer_to_image_bitmap()?;
+        let info = renderer.info().clone();
+        Ok((bitmap, info.backend, renderer.msaa_samples()))
+    })?;
+    let obj = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("bitmap"), &bitmap);
+    let _ = js_sys::Reflect::set(
+        &obj,
+        &JsValue::from_str("backend"),
+        &JsValue::from_str(&backend),
+    );
+    let _ = js_sys::Reflect::set(
+        &obj,
+        &JsValue::from_str("msaa"),
+        &JsValue::from_f64(msaa as f64),
+    );
+    Ok(obj.into())
+}
+
+/// Inspect active GPU plot renderer backend and MSAA sample count (if initialized).
+#[wasm_bindgen(js_name = gpuPlotInfo)]
+pub fn gpu_plot_info() -> JsValue {
+    PLOT_SURFACE.with_borrow(|slot| match slot {
+        Some((_, r)) => {
+            let obj = js_sys::Object::new();
+            let _ = js_sys::Reflect::set(
+                &obj,
+                &JsValue::from_str("backend"),
+                &JsValue::from_str(&r.info().backend),
+            );
+            let _ = js_sys::Reflect::set(
+                &obj,
+                &JsValue::from_str("msaa"),
+                &JsValue::from_f64(r.msaa_samples() as f64),
+            );
+            let _ = js_sys::Reflect::set(
+                &obj,
+                &JsValue::from_str("adapter"),
+                &JsValue::from_str(&r.info().adapter),
+            );
+            obj.into()
+        }
+        None => JsValue::NULL,
+    })
+}
+
 fn trades_of<'a>(
     time_ms: &'a [f64],
     price: &'a [f64],

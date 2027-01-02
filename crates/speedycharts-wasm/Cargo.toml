@@ -29,6 +29,7 @@ js-sys.workspace = true
 web-sys = { workspace = true, features = [
     "OffscreenCanvas",
     "HtmlCanvasElement",
+    "ImageBitmap",
     "Navigator",
     "WorkerNavigator",
     "WorkerGlobalScope",
